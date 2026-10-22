@@ -229,10 +229,11 @@ test artifact. Data parallelism replicates weights and optimizer state on
 each device. The smaller smoke batch reduces activation memory; actual TPU memory and throughput still require the hardware run.
 
 The default dataset is `protodotdesign/magicbox-v1`, revision
-`8b93d47f2d5d19931d6bd2e623630309c4552dcf`. It contains 447,422 records across
-151 Parquet shards, including 308,404 training records. This revision adds
-judged document-extraction records and structured role-map records, gives 30%
-of templated training extraction questions a short label-style instruction,
+`a56277ef07859818b081288681f61a65597c8afc`. It contains 461,434 records across
+159 Parquet shards, including 322,119 training records. This revision adds
+judged document-extraction records, structured role-map extraction and choice
+records, and judged product-style requests; 60% of templated training
+questions carry only their field label or description,
 adds verified "not stated" email and URL questions to Nemotron-PII training
 windows, keeps 5% of the Nemotron-PII test groups, and keeps 10% of the Nemotron-PII and
 PubMedAbstractsNER training groups; its dataset card has details. The notebook downloads

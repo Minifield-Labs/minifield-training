@@ -40,7 +40,7 @@ FP32 and NF4 device bundles at the end (see [the MagicBox
 guide](../../docs/magicbox.md#decoding-and-export)).
 
 By default, both modes download `protodotdesign/magicbox-v1` at revision
-`8b93d47f2d5d19931d6bd2e623630309c4552dcf`. Set `DATASET` to a completed local
+`a56277ef07859818b081288681f61a65597c8afc`. Set `DATASET` to a completed local
 directory to use an attached dataset. Both modes train the joint pointer model
 (see [the MagicBox guide](../../docs/magicbox.md#joint-pointer-model)). With
 `SEQUENCE_TOKENS = None` and `QUESTIONS = None`, the notebook measures the
