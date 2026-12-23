@@ -98,3 +98,11 @@ outputs and every master gradient with the former unrolled schedule in FP32
 and BF16. That comparison disables CPU excess precision to enforce the
 declared BF16 rounding in both graphs. See
 [the training guide](../../../docs/magicbox.md).
+
+## Liquid d1-Omni
+
+`d1_omni.pretrained.BASE` pins the config, tokenizer, and BF16 checkpoint
+for `LiquidAI/d1-Omni-2B` at revision
+`a0b7ef8eb06a45718a171cf08ac774a5d34432b8`. The model components retain
+their original `model.*` names. Pass the release and required component
+shapes to `strategies.pretrained.load_frozen` to skip unrelated towers.

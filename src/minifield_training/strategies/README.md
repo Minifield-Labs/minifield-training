@@ -108,3 +108,12 @@ student. A tiny NF4 pointer model halves both losses in 40 updates on CPU.
 `schema_fields.make_step(..., terms=...)` accepts another objective's
 `terms(outputs, batch)`. Passing `objectives.pointer.terms` binds the joint
 pointer formulation to the same single-program update.
+
+## Frozen pretrained components
+
+`pretrained.load_frozen(directory, source, shapes, prefixes=("tower.",))`
+checks the pinned config, tokenizer and model hashes, then loads a complete
+subset of a BF16 checkpoint for adapter training. The caller supplies
+model-owned shapes and component prefixes. The return value is a flat
+parameter mapping, with optional `dtype=jnp.float32` for parity studies.
+The d1-Omni experiment omits the vision and audio generation towers.

@@ -1,14 +1,48 @@
 """Verified pretrained admission through caller-supplied model adapters."""
 
+from collections.abc import Mapping
 import json
 from pathlib import Path
 from typing import cast
 
 import jax
+import jax.numpy as jnp
 
 from minifield_training.checkpoints import tensors
 from minifield_training.core import json_io
+from minifield_training.kernels import types
 from minifield_training.models import contracts
+
+
+def _verify_metadata(
+    directory: Path, source: contracts.PretrainedSource
+) -> Path:
+    config_path = directory / "config.json"
+    tokenizer_path = directory / "tokenizer.json"
+    if json_io.digest_file(config_path) != source.config_sha256:
+        raise ValueError("Pretrained config SHA-256 mismatch")
+    if json_io.digest_file(tokenizer_path) != source.tokenizer_sha256:
+        raise ValueError("Pretrained tokenizer SHA-256 mismatch")
+    return config_path
+
+
+def load_frozen(
+    directory: Path,
+    source: contracts.PretrainedSource,
+    shapes: Mapping[str, tuple[int, ...]],
+    *,
+    prefixes: tuple[str, ...],
+    dtype: types.DType = jnp.bfloat16,
+) -> types.Parameters:
+    """Verify a pinned BF16 model and read only the selected components."""
+    _verify_metadata(directory, source)
+    return tensors.load_frozen(
+        directory / "model.safetensors",
+        shapes,
+        prefixes=prefixes,
+        sha256=source.weights_sha256,
+        dtype=dtype,
+    )
 
 
 def load_verified[ConfigT](
@@ -21,19 +55,13 @@ def load_verified[ConfigT](
     This warm start requires an explicit source and model adapter. It does not
     initialize task heads or restore a training-state checkpoint.
     """
-    config_path = directory / "config.json"
-    tokenizer_path = directory / "tokenizer.json"
-    weights_path = directory / "model.safetensors"
-    if json_io.digest_file(config_path) != source.config_sha256:
-        raise ValueError("Pretrained config SHA-256 mismatch")
-    if json_io.digest_file(tokenizer_path) != source.tokenizer_sha256:
-        raise ValueError("Pretrained tokenizer SHA-256 mismatch")
+    config_path = _verify_metadata(directory, source)
     config_value: object = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(config_value, dict):
         raise ValueError("Pretrained config must be an object")
     cfg = model.parse_config(cast(dict[str, object], config_value))
     parameters = tensors.load_masters(
-        weights_path,
+        directory / "model.safetensors",
         model.expected_shapes(cfg),
         source_dtype=model.source_dtype,
         sha256=source.weights_sha256,
