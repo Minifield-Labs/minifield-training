@@ -66,6 +66,18 @@ def _cache(root: Path) -> None:
         )
 
 
+def test_revision_field_requires_full_commit() -> None:
+    """Keep form input out of paths and Git arguments until validated."""
+    settings = _cells()[0]
+    line = next(
+        row for row in settings.splitlines() if row.startswith("REVISION = ")
+    )
+    assert line.endswith('# @param {type:"string"}')
+    with pytest.raises(ValueError, match="pinned revision"):
+        # pylint: disable-next=exec-used
+        exec(settings.replace(line, 'REVISION = "../main"'), {})
+
+
 @pytest.mark.parametrize(
     "stage",
     (
@@ -173,8 +185,9 @@ def test_stage_boundaries(
         assert ("--limit" in args) == (
             stage in ("features-smoke", "teacher-smoke")
         )
+        assert ("--trace-phases" in args) == (stage == "tpu-probe")
         if stage == "tpu-probe":
-            assert args[-2:] == ["--max-steps", "2"]
+            assert args[-3:] == ["--trace-phases", "--max-steps", "2"]
         if stage == "cpu-smoke":
             assert "--smoke" in args and str(root) not in repr(args)
 

@@ -18,7 +18,12 @@ The credential-bearing data download uses a separate input pipe.
 ## Prepare the experiment
 
 The notebook checks out a pinned Git commit before installing the
-Minifield training library. It uses uv 0.11.30 and separate environments
+Minifield training library. To switch versions, set `REVISION` in the
+first cell to a reviewed 40-character lowercase commit hash on the
+experiment branch and rerun all cells. Each revision gets a separate
+checkout. The notebook checks its commit and rejects local edits.
+
+It uses uv 0.11.30 and separate environments
 for each runtime type. Only the parity environment inherits
 Torch from Colab. Select a runtime with the matching Torch, torchvision
 and torchaudio packages. Use a high-memory CPU runtime for FP32 parity.
@@ -50,7 +55,7 @@ hardware before processing the full corpus.
 | `teacher` | TPU | [Streaming targets](prepare.md) in `teacher-labels` |
 | `features` | TPU | Frozen audio vectors and targets in `datasets/features` |
 | `tpu-smoke` | TPU | Synthetic update and restore on the data mesh |
-| `tpu-probe` | TPU | Up to 2 real updates on the planned schedule |
+| `tpu-probe` | TPU | Trace up to 2 real updates on the planned schedule |
 | `tpu-train` | TPU | Resume the run, validate each epoch and export the selected adapter |
 | `tpu-test` | TPU | Compare the selected adapter with the base model on held-out conversations |
 
@@ -65,6 +70,11 @@ Rerun interrupted preparation stages to reuse verified sessions.
 The [training guide](training.md) describes the rank-32 recipe and
 checkpoint identities. Keep the same device count for probe and resume.
 The rank selector changes the adapter size and run directory together.
+
+Only `tpu-probe` passes `--trace-phases`. Check its Drive log to see
+which phase was compiling or running if an update stalls. The probe
+waits for the device between phases. Measure throughput in `tpu-train`,
+which resumes the checkpoint with tracing off.
 
 Check `checkpoints/lora/rank-32/events.jsonl`, the `evaluations/`
 traces and the `adapter/` export in the same run. Use validation for
