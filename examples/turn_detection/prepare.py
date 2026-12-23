@@ -1,0 +1,328 @@
+"""Cache streaming teacher outputs and d1 features in separate runtimes."""
+
+import argparse
+from collections.abc import Callable
+import dataclasses
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+
+from examples.turn_detection import audio_cache
+from examples.turn_detection import train_data
+from minifield_training.artifacts import files
+from minifield_training.core import json_io
+from minifield_training.models.d1_omni import audio
+from minifield_training.models.d1_omni import pretrained
+from minifield_training.strategies import pretrained as loading
+
+type Samples = npt.NDArray[np.float32]
+type Arrays = dict[str, npt.NDArray[np.generic]]
+type Encoder = Callable[[Samples], Samples]
+
+
+@dataclasses.dataclass(frozen=True)
+class Session:
+    """A single speaker perspective and the exact supervised horizon."""
+
+    key: str
+    pcm: Samples
+    playing: npt.NDArray[np.bool_]
+    labels: npt.NDArray[np.int32]
+    identity: str
+
+
+def _sessions(raw: Path, limit: int | None) -> list[str]:
+    manifest = files.contained_file(raw, "manifest.json")
+    records = json.loads(manifest.read_text(encoding="utf-8"))["sessions"]
+    expected = sorted(
+        str(record["split"]) + "/" + name + ".npz"
+        for record in records.values()
+        for name in record["playing_steps"]
+    )
+    selected = []
+    for split in train_data.SPLITS:
+        keys = sorted(
+            f"{split}/{path.name}" for path in (raw / split).glob("*.npz")
+        )
+        if not keys:
+            raise ValueError(f"Empty raw split: {split}")
+        selected.extend(keys[:limit])
+    if (
+        sorted(path.relative_to(raw).as_posix() for path in raw.glob("*/*.npz"))
+        != expected
+    ):
+        raise ValueError("Raw cache does not match the corpus manifest")
+    return selected
+
+
+def _read(raw: Path, key: str, steps: int | None, pin: str) -> Session:
+    path = files.contained_file(raw, key)
+    with np.load(path, allow_pickle=False) as archive:
+        wave = np.asarray(archive["pcm"])
+        playing = np.asarray(archive["playing"])
+        labels = archive.get("labels", np.full(playing.size, -1, np.int32))
+    if (
+        wave.dtype != np.float32
+        or wave.shape != (5120 * playing.size + 240,)
+        or not np.isfinite(wave).all()
+        or playing.dtype != np.bool_
+        or playing.ndim != 1
+        or not playing.size
+        or labels.dtype != np.int32
+        or labels.shape != playing.shape
+        or np.any((labels < -1) | (labels > 7))
+    ):
+        raise ValueError(f"Invalid recording: {key}")
+    count = min(steps or playing.size, playing.size)
+    identity = json_io.canonical(
+        ["turn-v1", key, json_io.digest_file(path), pin, count]
+    )
+    return Session(
+        key,
+        wave[: count * 5120 + 240],
+        playing[:count],
+        labels[:count],
+        identity,
+    )
+
+
+def infer(engine: Any, session: Session) -> Arrays:
+    """Start each session fresh, preserving automatic context resets."""
+    engine.reset()
+    order = tuple(engine.turn_names)
+    if len(set(order)) != 8 or len(order) != 8:
+        raise ValueError("Expected eight distinct turn states")
+    rows = []
+    fed = 0
+    for index, playing in enumerate(session.playing):
+        end = (index + 1) * 5120 + 240
+        result = engine.step(session.pcm[fed:end], playing=bool(playing))
+        if result.chunk != index:
+            raise ValueError("Teacher output lost stream alignment")
+        rows.append(result)
+        fed = end
+    logits = np.asarray([row.logits for row in rows], dtype=np.float32)
+    if logits.shape != (len(rows), 8) or not np.isfinite(logits).all():
+        raise ValueError("Invalid teacher logits")
+    return {
+        "logits": logits,
+        "aggregated": np.asarray(
+            [order.index(row.aggregated_token) for row in rows], np.int32
+        ),
+        "decoded": np.asarray(
+            [order.index(row.decoded_token) for row in rows], np.int32
+        ),
+        "ctx_chunk": np.asarray([row.ctx_chunk for row in rows], np.int32),
+        "reset_reason": np.asarray(
+            [row.reset_due.reason if row.reset_due else "" for row in rows]
+        ),
+        "reset_prefix": np.asarray(
+            [
+                order.index(row.reset_due.prefix) if row.reset_due else -1
+                for row in rows
+            ],
+            np.int32,
+        ),
+    }
+
+
+def _teacher(model: Path, pin: str) -> Any:
+    """Verify local runtime assets before loading the offline engine."""
+    manifest = files.verify(model, [files.FileEntry("SHA256SUMS", pin)])[
+        "SHA256SUMS"
+    ]
+    entries = []
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        digest, name = line.split(maxsplit=1)
+        if "/" not in name and name.endswith((".safetensors", ".json", ".py")):
+            entries.append(files.FileEntry(name, digest))
+    expected = frozenset(
+        path.name
+        for path in model.iterdir()
+        if path.suffix in (".py", ".json", ".safetensors")
+    )
+    verified = files.verify(model, entries, expected_paths=expected)
+    names = json.loads(verified["config.json"].read_text(encoding="utf-8"))[
+        "turn_detection"
+    ]["turn_token_names"]
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    # The teacher runtime alone requires its version of Transformers.
+    # pylint: disable-next=import-outside-toplevel
+    from transformers import dynamic_module_utils
+
+    factory = dynamic_module_utils.get_class_from_dynamic_module(
+        "streaming_engine.AtdStreamingEngine",
+        str(model.resolve()),
+        local_files_only=True,
+    )
+    engine = factory(model, device="cuda", preroll_chunks=4, auto_reset=True)
+    if list(engine.turn_names) != names:
+        raise ValueError("Teacher changed the checkpoint's class order")
+    engine.warmup()
+    return engine
+
+
+def _encoder(model: Path) -> tuple[Encoder, str]:
+    # Resolve the installed filter implementation only in the feature runtime.
+    # pylint: disable-next=import-outside-toplevel
+    from transformers import audio_utils
+
+    filters = audio_utils.mel_filter_bank(
+        201, 128, 0.0, 8000.0, 16000, norm="slaney", mel_scale="slaney"
+    ).astype(np.float32)
+    base = loading.load_frozen(
+        model,
+        pretrained.BASE,
+        audio.encoder_shapes(),
+        prefixes=("model.audio_encoder.",),
+        dtype=jnp.float32,
+    )
+    recipe = json_io.canonical(
+        [
+            "d1-fp32-v1",
+            pretrained.BASE.weights_sha256,
+            hashlib.sha256(filters.tobytes()).hexdigest(),
+        ]
+    )
+    return lambda wave: audio_cache.extract(base, wave, filters), recipe
+
+
+def _load(path: Path, identity: str) -> Arrays:
+    with np.load(path, allow_pickle=False) as archive:
+        if archive["identity"].item() != identity:
+            raise ValueError(
+                f"Cache inputs changed: {path}. Use a new directory."
+            )
+        return {
+            name: archive[name] for name in archive.files if name != "identity"
+        }
+
+
+def _save(path: Path, identity: str, arrays: Arrays) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+        staged = Path(staging) / path.name
+        np.savez(
+            staged, identity=np.asarray(identity), allow_pickle=False, **arrays
+        )
+        staged.replace(path)
+
+
+def run(
+    raw: Path,
+    targets: Path,
+    pin: str,
+    *,
+    engine: Any = None,
+    features: Path | None = None,
+    encode: Encoder | None = None,
+    recipe: str = "",
+    limit: int | None = None,
+    steps: int | None = None,
+) -> None:
+    """Publish one completed session at a time, then the whole inventory."""
+    if (limit is not None and limit < 1) or (steps is not None and steps < 1):
+        raise ValueError("Smoke limits must be positive")
+    keys = _sessions(raw, limit)
+    destination = features or targets
+    if len({raw.resolve(), targets.resolve(), destination.resolve()}) != (
+        3 if features else 2
+    ):
+        raise ValueError("Use distinct cache directories")
+    if features:
+        if encode is None or not recipe:
+            raise ValueError("Feature extraction requires a versioned encoder")
+        hashes = train_data.verified_manifest(targets)
+        if set(hashes) != set(keys):
+            raise ValueError("Teacher cache has different sessions")
+    elif engine is None:
+        raise ValueError("Teacher inference requires a streaming engine")
+    if (destination / "manifest.json").exists():
+        previous = train_data.verified_manifest(destination)
+        if set(previous) != set(keys):
+            raise ValueError("Completed cache has different sessions")
+    completed = {}
+    for number, key in enumerate(keys, 1):
+        session = _read(raw, key, steps, pin)
+        path = destination / key
+        identity = session.identity
+        if features:
+            identity = json_io.canonical([identity, recipe, hashes[key]])
+        if path.exists():
+            _load(files.contained_file(destination, key), identity)
+            status = "reused"
+        else:
+            if encode:
+                target = _load(targets / key, session.identity)
+                vectors = encode(session.pcm)
+                if (
+                    vectors.shape != (session.playing.size, 4, 768)
+                    or not np.isfinite(vectors).all()
+                ):
+                    raise ValueError(f"Invalid d1 features: {key}")
+                arrays: Arrays = dict(
+                    audio=vectors,
+                    playing=session.playing,
+                    logits=target["logits"],
+                    labels=session.labels,
+                )
+            else:
+                arrays = infer(engine, session)
+            _save(path, identity, arrays)
+            status = "written"
+        completed[key] = json_io.digest_file(path)
+        print(
+            f"{number}/{len(keys)} {key} {session.playing.size} steps {status}",
+            flush=True,
+        )
+    if set(completed) != {
+        file.relative_to(destination).as_posix()
+        for file in destination.glob("*/*.npz")
+    }:
+        raise ValueError("Unexpected sessions in the output cache")
+    with tempfile.TemporaryDirectory(dir=destination) as staging:
+        manifest = Path(staging) / "manifest.json"
+        manifest.write_text(json_io.canonical(completed), encoding="utf-8")
+        manifest.replace(destination / manifest.name)
+
+
+def main() -> None:
+    """Run only the selected stage on its assigned runtime."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("teacher", "features"))
+    parser.add_argument("--raw", type=Path, required=True)
+    parser.add_argument("--targets", type=Path, required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--features", type=Path)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--steps", type=int)
+    args = parser.parse_args()
+    if (args.stage == "features") != bool(args.features):
+        parser.error("--features is required only for the features stage")
+    encode, recipe = _encoder(args.model) if args.features else (None, "")
+    engine = (
+        None if args.features else _teacher(args.model, args.manifest_sha256)
+    )
+    run(
+        args.raw,
+        args.targets,
+        args.manifest_sha256,
+        engine=engine,
+        features=args.features,
+        encode=encode,
+        recipe=recipe,
+        limit=args.limit,
+        steps=args.steps,
+    )
+
+
+if __name__ == "__main__":
+    main()

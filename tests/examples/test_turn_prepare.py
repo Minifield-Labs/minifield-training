@@ -1,0 +1,133 @@
+"""CPU tests of staged teacher inference, cache integrity and handoff."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from examples.turn_detection import prepare
+from examples.turn_detection import train_data
+
+
+class _Engine:
+    """Record input boundaries and simulate a context reset."""
+
+    turn_names = tuple(str(i) for i in range(8))
+
+    def __init__(self) -> None:
+        self.history: list[list[tuple[int, bool]]] = []
+
+    def reset(self) -> None:
+        """Start an independent stream."""
+        self.history.append([])
+
+    def step(self, pcm: prepare.Samples, *, playing: bool) -> SimpleNamespace:
+        """Return a predictable result from the current chunk only."""
+        row = self.history[-1]
+        k = len(row)
+        assert isinstance(playing, bool)
+        assert pcm[0] == (5120 * k + 240 if k else 0)
+        row.append((len(pcm), playing))
+        return SimpleNamespace(
+            chunk=k,
+            ctx_chunk=k + 4,
+            logits=[float(k)] * 8,
+            aggregated_token="2",
+            decoded_token="1",
+            reset_due=SimpleNamespace(reason="quiet", prefix="0")
+            if k
+            else None,
+        )
+
+
+def _raw(root: Path) -> Path:
+    raw = root / "raw"
+    sessions = {}
+    for split in train_data.SPLITS:
+        (raw / split).mkdir(parents=True)
+        name = f"session-{split}"
+        np.savez(
+            raw / split / f"{name}.npz",
+            pcm=np.arange(5120 * 3 + 240, dtype=np.float32),
+            playing=np.array([False, True, True]),
+        )
+        sessions[name] = {"split": split, "playing_steps": {name: 2}}
+    (raw / "manifest.json").write_text(
+        json.dumps({"sessions": sessions}), encoding="utf-8"
+    )
+    return raw
+
+
+def test_staged_handoff(tmp_path: Path) -> None:
+    """Smoke limits, resets, labels and input identity survive a restart."""
+    raw = _raw(tmp_path)
+    targets = tmp_path / "targets"
+    engine = _Engine()
+    for _ in range(2):
+        prepare.run(raw, targets, "pin", engine=engine, steps=2, limit=1)
+    assert engine.history == [[(5360, False), (5120, True)]] * 3
+    with np.load(
+        targets / "train/session-train.npz", allow_pickle=False
+    ) as data:
+        np.testing.assert_array_equal(data["ctx_chunk"], [4, 5])
+        np.testing.assert_array_equal(data["reset_reason"], ["", "quiet"])
+        np.testing.assert_array_equal(data["reset_prefix"], [-1, 0])
+        np.testing.assert_array_equal(data["decoded"], [1, 1])
+        np.testing.assert_array_equal(data["aggregated"], [2, 2])
+    with pytest.raises(ValueError, match="Cache inputs changed"):
+        prepare.run(raw, targets, "pin", engine=engine)
+
+    def encode(pcm: prepare.Samples) -> prepare.Samples:
+        assert pcm.size == 5120 * 2 + 240
+        return np.ones((2, 4, 768), np.float32)
+
+    features = tmp_path / "features"
+    prepare.run(
+        raw,
+        targets,
+        "pin",
+        features=features,
+        encode=encode,
+        recipe="v1",
+        steps=2,
+    )
+    rows, _ = train_data.read(features, steps=2, context=0)
+    result = rows["train"][0]
+    assert result.input_ids == (0, 1)
+    np.testing.assert_array_equal(result.labels, [-1, -1])
+    np.testing.assert_array_equal(result.logits, [[0.0] * 8, [1.0] * 8])
+    with pytest.raises(ValueError, match="Cache inputs changed"):
+        prepare.run(
+            raw,
+            targets,
+            "pin",
+            features=features,
+            encode=encode,
+            recipe="v2",
+            steps=2,
+        )
+    (targets / "test/session-test.npz").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        prepare.run(raw, targets, "pin", engine=engine, steps=2)
+
+
+def test_partial_resume(tmp_path: Path) -> None:
+    """Only the interrupted session must replay, with no partial manifest."""
+    raw = _raw(tmp_path)
+    targets = tmp_path / "targets"
+    broken = raw / "test/session-test.npz"
+    original = broken.read_bytes()
+    np.savez(broken, pcm=np.zeros(5120, np.float32), playing=np.array([False]))
+    engine = _Engine()
+    with pytest.raises(ValueError, match="Invalid recording"):
+        prepare.run(raw, targets, "pin", engine=engine)
+    assert not (targets / "manifest.json").exists()
+    assert len(engine.history) == 2
+    broken.write_bytes(original)
+    prepare.run(raw, targets, "pin", engine=engine)
+    assert len(engine.history) == 3
+    assert len(train_data.verified_manifest(targets)) == 3
+    with pytest.raises(ValueError, match="Cache inputs changed"):
+        prepare.run(raw, targets, "new-pin", engine=engine)
