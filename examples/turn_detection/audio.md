@@ -72,3 +72,28 @@ To cache one stream, load only the encoder with
 `prefixes=("model.audio_encoder.",)` and call
 `audio_cache.extract(encoder_weights, pcm, oracle["filters"])`.
 Persist the returned FP32 array alongside its session identity.
+
+## Reproducible reference command
+
+Use a local snapshot at the pinned revision. Download its top-level
+`*.py`, `*.json`, `*.jinja` and `model.safetensors` as regular files.
+The example verifies the aggregate metadata digest and weights before
+allowing the local Transformers loader to run snapshot code. Each reference
+uses a fresh, isolated module cache.
+
+```sh
+python -m examples.turn_detection.verify --model /path/to/d1 --output /path/to/parity
+```
+
+The default runs separate CPU processes for the original Torch model
+and JAX, in that order. For separate environments, pass `--stage reference`
+with Torch and Transformers 5.19.0, then pass `--stage compare` with JAX.
+Both stages use the training numerical and storage extras and tokenizers.
+Keep `reference.npz` and `reference.json` together. The comparison checks
+their digest, checkpoint revision and token layout. A successful comparison
+writes maximum absolute errors to `parity.json`.
+
+The CLI loads the feature extractor directly from the pinned processor
+settings. This avoids allocating the fused language projections created by
+the high-level decision API. Compare the reference digest in `parity.json`
+against the current `reference.json` before using a prior result.

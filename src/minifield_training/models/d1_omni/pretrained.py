@@ -15,3 +15,9 @@ BASE = contracts.PretrainedSource(
         "1553fff04c54377ff527d2016fc479425ef60a0b3bc7a2e61d32f80a75c32aaf"
     ),
 )
+
+# SHA-256 of canonical JSON {filename: sha256} for every top-level Python,
+# JSON and Jinja file in the pinned reference snapshot.
+REFERENCE_METADATA_SHA256 = (
+    "d34cbae8984135a8f79d83bb2ae56bdefe81265ae251d9a6efd1499f90dc7d27"
+)
