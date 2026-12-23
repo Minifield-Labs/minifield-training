@@ -106,3 +106,25 @@ for `LiquidAI/d1-Omni-2B` at revision
 `a0b7ef8eb06a45718a171cf08ac774a5d34432b8`. The model components retain
 their original `model.*` names. Pass the release and required component
 shapes to `strategies.pretrained.load_frozen` to skip unrelated towers.
+
+`d1_omni.text.Config()` describes the 24-layer language model. Its 286
+tensors contain 1,728,801,536 parameters. The adapter updates the 13
+convolution input/output pairs and 11 sets of Q/K/V/O projections,
+adding 9,797,632 parameters at rank 32. The tied embedding and per-head
+gates stay fixed. Supply a separate adapter mapping only for the turn
+task. Other tasks can still use the original weights.
+
+`text.logits(cfg, base, adapters, embeddings, slots, choices)` reads
+preassembled sequences with one conversation per right-padded row. Each
+slot sees only its own prefix. This is the causal language model path.
+The default d1 set attention would expose later audio across slots.
+The caller assembles embeddings and validates slot and token indices.
+Only selected positions and vocabulary rows enter the tied projection.
+An empty adapter mapping selects the base model.
+
+`tests/models/test_d1_text.py` checks a 3-layer, 8-channel FP32 CPU
+decoder against NumPy FP64 at `rtol=3e-5, atol=4e-6`, FP32 and BF16
+prefix isolation, and FP32 gradients through both adapter factors.
+
+See the [audio guide](../../../examples/turn_detection/audio.md) for the
+speech tower, temporal alignment and projector.
