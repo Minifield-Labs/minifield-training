@@ -95,6 +95,7 @@ def test_stage_boundaries(
     # pylint: disable-next=exec-used
     exec(compile(settings, "settings", "exec"), variables)
     assert variables["STAGE"] == stage
+    variables["RUNTIME_SHA256"] = "b" * 64
     root = variables["ROOT"]
     root.mkdir(parents=True)
     _cache(root)
@@ -138,9 +139,11 @@ def test_stage_boundaries(
         assert sentinel not in repr(args)
         assert "HF_TOKEN" not in kw["env"]
         assert (kw["input"] == sentinel) == (stage == "data")
-        assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == stage.startswith(
-            "tpu"
-        )
+        tpu = stage.startswith(("tpu", "teacher", "features"))
+        assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == tpu
+        assert ("--runtime" in args) == stage.startswith("teacher")
+        if stage.startswith(("teacher", "features")):
+            assert args[args.index("--runtime-sha256") + 1] == "b" * 64
         if stage == "data":
             compile(args[args.index("-c") + 1], "data", "exec")
         else:

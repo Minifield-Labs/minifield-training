@@ -14,14 +14,16 @@ devices, then runs a small matrix multiply on accelerated stages.
 
 The notebook checks out a pinned Git commit before installing the
 Minifield training library. It uses uv 0.11.30 and separate environments
-for each runtime type. The parity and teacher environments inherit
+for each runtime type. Only the parity environment inherits
 Torch from Colab. Select a runtime with the matching Torch, torchvision
 and torchaudio packages. Use a high-memory CPU runtime for FP32 parity.
 
 The persistent root is `MyDrive/Minifield/LFM-Turn-Detection/`. Keep
+the verified private JAX archive at `models/tpu_teacher.zip` and
 the private teacher snapshot in `models/teacher/` under that root.
 Include `SHA256SUMS` and every root Python, JSON and safetensors file
-listed in the manifest. Put
+listed in the manifest, plus its reference fixtures. Check the notebook
+runtime digest against the reviewed archive before labeling. Put
 the trusted SHA-256 digest of its checksum manifest in
 `teacher-manifest.sha256` as one line of lowercase hex. Store the read
 token for the [otoSpeech 20h dataset](corpus.md) in Colab Secrets as
@@ -35,10 +37,10 @@ hardware between stages as listed below.
 | `cpu-smoke` | CPU | Synthetic update, resume and adapter round trip |
 | `data` | CPU | [Raw conversations](corpus.md) in `datasets/raw` and pinned d1 snapshot in `models/d1-omni` |
 | `parity` | CPU | [Torch and JAX comparison](audio.md) in `evaluations/parity` |
-| `teacher-smoke` | CUDA | Up to 16 intervals from one recording per split in `runs/smoke/teacher-labels` |
-| `features-smoke` | CPU | Matching encoder smoke cache in `runs/smoke/features` |
-| `teacher` | CUDA | [Streaming targets](prepare.md) in `teacher-labels` |
-| `features` | CPU | Frozen audio vectors and targets in `datasets/features` |
+| `teacher-smoke` | TPU v6e | Up to 16 intervals from one recording per split in `runs/smoke/teacher-labels` |
+| `features-smoke` | TPU v6e | Matching encoder smoke cache in `runs/smoke/features` |
+| `teacher` | TPU v6e | [Streaming targets](prepare.md) in `teacher-labels` |
+| `features` | TPU v6e | Frozen audio vectors and targets in `datasets/features` |
 | `tpu-smoke` | TPU v6e | Synthetic update and restore on the data mesh |
 | `tpu-probe` | TPU v6e | Up to 2 real updates on the planned schedule |
 | `tpu-train` | TPU v6e | Resume the run, validate each epoch and export the selected adapter |
@@ -49,7 +51,7 @@ speakers across train, validation and test. For older raw caches, see
 [repartitioning](corpus.md#reassign-existing-recordings). Training checks
 that the feature manifest contains exactly the reviewed session paths.
 
-The CUDA and feature smoke stages use separate cache directories.
+The teacher and feature smoke stages use separate cache directories.
 Teacher smoke reports new steps per second including startup and I/O.
 Rerun interrupted preparation stages to reuse verified sessions.
 The [training guide](training.md) describes the rank-32 recipe and
