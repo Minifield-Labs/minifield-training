@@ -5,17 +5,19 @@ Run these commands from the training checkout in Colab. Start with the
 `TEACHER` and `D1` to separate private directories. Set `PIN` to the
 SHA-256 of the trusted teacher snapshot's `SHA256SUMS` before transfer.
 
-## 1. Teacher on a CUDA runtime
+## 1. Teacher on TPU v6e
 
-Use the pinned local teacher environment, with Torch and torchaudio 2.9.1,
-Transformers 5.19.0, safetensors 0.8.0 and the training library's numerical
-and storage extras. Keep the checkpoint off the import path. The CLI verifies
-the manifest and every root Python, JSON and safetensors asset before asking
-Transformers to load the local engine. The verification covers runtime assets
-only. Keep offline mode active for the whole subprocess.
+The teacher stage uses a private JAX package on the same accelerator
+as the student. Set `RUNTIME` to its local zip path and `DIGEST` to
+the SHA-256 from the reviewed build. A fresh process verifies and stages
+the package, then calls `tpu_teacher.engine.create(model, pin)`. The factory
+must check the checkpoint and supplied fixtures before it accepts data.
+Each call to `infer_session(pcm, playing)` returns one ordered result per
+interval. The CLI records the factory's report in `parity.json`.
 
 ```sh
-HF_HUB_OFFLINE=1 JAX_PLATFORMS=cpu python -m examples.turn_detection.prepare teacher \
+HF_HUB_OFFLINE=1 JAX_PLATFORMS=tpu,cpu python -m examples.turn_detection.prepare teacher \
+  --runtime "$RUNTIME" --runtime-sha256 "$DIGEST" \
   --raw "$RAW" --targets "$TARGETS" --model "$TEACHER" \
   --manifest-sha256 "$PIN" --limit 1 --steps 16
 ```
@@ -30,12 +32,12 @@ Keep these arrays private with the model and data.
 ## 2. Frozen features on a JAX runtime
 
 Use the training library's numerical and storage extras plus Transformers for
-its Slaney filters. The CPU path uses `JAX_PLATFORMS=cpu`. On a configured
-JAX GPU runtime, set `JAX_PLATFORMS=cuda` instead. Run the
+its Slaney filters. Select TPU v6e. Run the
 [FP32 comparison](audio.md) before caching features at scale.
 
 ```sh
-JAX_PLATFORMS=cpu python -m examples.turn_detection.prepare features \
+JAX_PLATFORMS=tpu,cpu python -m examples.turn_detection.prepare features \
+  --runtime-sha256 "$DIGEST" \
   --raw "$RAW" --targets "$TARGETS" --model "$D1" --features "$FEATURES" \
   --manifest-sha256 "$PIN" --limit 1 --steps 16
 ```
@@ -53,7 +55,7 @@ publishes each complete session by renaming a staged file, then writes
 `manifest.json` with a SHA-256 for each output. Interrupted sessions restart
 at step 0. A completed manifest must match every file before reuse.
 
-The session identity binds the raw bytes, split, perspective, teacher pin and
+The session identity binds the raw bytes, split, perspective, teacher pin, runtime digest and
 step count. Features also bind the teacher output bytes, encoder release and
 mel bank. Bump the corresponding recipe version if any preprocessing,
 teacher settings or encoder arithmetic change.

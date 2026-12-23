@@ -5,9 +5,10 @@ from collections.abc import Callable
 import dataclasses
 import hashlib
 import json
-import os
 from pathlib import Path
+import sys
 import tempfile
+import time
 from typing import Any
 
 import jax.numpy as jnp
@@ -99,15 +100,11 @@ def infer(engine: Any, session: Session) -> Arrays:
     order = tuple(engine.turn_names)
     if len(set(order)) != 8 or len(order) != 8:
         raise ValueError("Expected eight distinct turn states")
-    rows = []
-    fed = 0
-    for index, playing in enumerate(session.playing):
-        end = (index + 1) * 5120 + 240
-        result = engine.step(session.pcm[fed:end], playing=bool(playing))
-        if result.chunk != index:
-            raise ValueError("Teacher output lost stream alignment")
-        rows.append(result)
-        fed = end
+    rows = list(engine.infer_session(session.pcm, session.playing))
+    if len(rows) != len(session.playing) or any(
+        row.chunk != index for index, row in enumerate(rows)
+    ):
+        raise ValueError("Teacher output lost stream alignment")
     logits = np.asarray([row.logits for row in rows], dtype=np.float32)
     if logits.shape != (len(rows), 8) or not np.isfinite(logits).all():
         raise ValueError("Invalid teacher logits")
@@ -133,40 +130,32 @@ def infer(engine: Any, session: Session) -> Arrays:
     }
 
 
-def _teacher(model: Path, pin: str) -> Any:
-    """Verify local runtime assets before loading the offline engine."""
-    manifest = files.verify(model, [files.FileEntry("SHA256SUMS", pin)])[
-        "SHA256SUMS"
-    ]
-    entries = []
-    for line in manifest.read_text(encoding="utf-8").splitlines():
-        digest, name = line.split(maxsplit=1)
-        if "/" not in name and name.endswith((".safetensors", ".json", ".py")):
-            entries.append(files.FileEntry(name, digest))
-    expected = frozenset(
-        path.name
-        for path in model.iterdir()
-        if path.suffix in (".py", ".json", ".safetensors")
-    )
-    verified = files.verify(model, entries, expected_paths=expected)
-    names = json.loads(verified["config.json"].read_text(encoding="utf-8"))[
-        "turn_detection"
-    ]["turn_token_names"]
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    # The teacher runtime alone requires its version of Transformers.
-    # pylint: disable-next=import-outside-toplevel
-    from transformers import dynamic_module_utils
+def load_teacher(
+    model: Path,
+    pin: str,
+    archive: Path,
+    digest: str,
+    *,
+    report: Path | None = None,
+) -> Any:
+    """Load the reviewed TPU implementation from a verified local copy."""
+    payload = archive.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError("Unverified teacher implementation")
+    with tempfile.TemporaryDirectory() as scratch:
+        package = Path(scratch) / "runtime.zip"
+        package.write_bytes(payload)
+        sys.path.insert(0, str(package))
+        try:
+            # Only this CLI process loads the private experiment package.
+            # pylint: disable-next=import-outside-toplevel,import-error
+            from tpu_teacher import engine  # type: ignore[import-not-found]
 
-    factory = dynamic_module_utils.get_class_from_dynamic_module(
-        "streaming_engine.AtdStreamingEngine",
-        str(model.resolve()),
-        local_files_only=True,
-    )
-    engine = factory(model, device="cuda", preroll_chunks=4, auto_reset=True)
-    if list(engine.turn_names) != names:
-        raise ValueError("Teacher changed the checkpoint's class order")
-    engine.warmup()
-    return engine
+            if not str(engine.__file__).startswith(str(package) + "/"):
+                raise ValueError("Expected the verified teacher package")
+            return engine.create(model, pin, report=report)
+        finally:
+            sys.path.pop(0)
 
 
 def _encoder(model: Path) -> tuple[Encoder, str]:
@@ -250,6 +239,7 @@ def run(
             raise ValueError("Completed cache has different sessions")
     completed = {}
     for number, key in enumerate(keys, 1):
+        start = time.monotonic()
         session = _read(raw, key, steps, pin)
         path = destination / key
         identity = session.identity
@@ -279,7 +269,8 @@ def run(
             status = "written"
         completed[key] = json_io.digest_file(path)
         print(
-            f"{number}/{len(keys)} {key} {session.playing.size} steps {status}",
+            f"{number}/{len(keys)} {session.playing.size} steps {status} "
+            f"in {time.monotonic() - start:.2f}s",
             flush=True,
         )
     if set(completed) != {
@@ -298,6 +289,8 @@ def main() -> None:
     parser.add_argument("--targets", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--runtime", type=Path)
+    parser.add_argument("--runtime-sha256", required=True)
     parser.add_argument("--features", type=Path)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--steps", type=int)
@@ -305,13 +298,25 @@ def main() -> None:
     if (args.stage == "features") != bool(args.features):
         parser.error("--features is required only for the features stage")
     encode, recipe = _encoder(args.model) if args.features else (None, "")
-    engine = (
-        None if args.features else _teacher(args.model, args.manifest_sha256)
+    if bool(args.runtime) == bool(args.features):
+        parser.error("Only teacher inference requires --runtime")
+    engine = None
+    if args.runtime:
+        engine = load_teacher(
+            args.model,
+            args.manifest_sha256,
+            args.runtime,
+            args.runtime_sha256,
+            report=args.targets / "parity.json",
+        )
+        print(json_io.canonical(engine.report), flush=True)
+    identity = json_io.canonical(
+        [args.manifest_sha256, args.runtime_sha256, "tpu-v1"]
     )
     run(
         args.raw,
         args.targets,
-        args.manifest_sha256,
+        identity,
         engine=engine,
         features=args.features,
         encode=encode,

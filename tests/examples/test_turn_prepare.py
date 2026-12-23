@@ -23,6 +23,19 @@ class _Engine:
         """Start an independent stream."""
         self.history.append([])
 
+    def infer_session(
+        self, wave: prepare.Samples, flags: np.typing.NDArray[np.bool_]
+    ) -> list[SimpleNamespace]:
+        """Expose the same complete horizon through the batched interface."""
+        results = []
+        start = 0
+        for i, flag in enumerate(flags):
+            end = (i + 1) * 5120 + 240
+            results.append(self.step(wave[start:end], playing=bool(flag)))
+            start = end
+        assert start == wave.size
+        return results
+
     def step(self, pcm: prepare.Samples, *, playing: bool) -> SimpleNamespace:
         """Return a predictable result from the current chunk only."""
         row = self.history[-1]
@@ -131,3 +144,11 @@ def test_partial_resume(tmp_path: Path) -> None:
     assert len(train_data.verified_manifest(targets)) == 3
     with pytest.raises(ValueError, match="Cache inputs changed"):
         prepare.run(raw, targets, "new-pin", engine=engine)
+
+
+def test_teacher_rejects_unverified_archive(tmp_path: Path) -> None:
+    """Refuse a changed private package before importing anything."""
+    archive = tmp_path / "teacher.zip"
+    archive.write_bytes(b"unexpected")
+    with pytest.raises(ValueError, match="Unverified teacher"):
+        prepare.load_teacher(tmp_path, "pin", archive, "0" * 64)
