@@ -63,4 +63,16 @@ adapter weights, both moments, step and data cursor. The reader verifies run,
 optimizer, source and cache identity. Epoch validation selects the highest
 human macro F1 when annotations exist, otherwise teacher agreement macro F1.
 Two consecutive epochs without improvement stop training. The selected epoch
-is exported to `adapter/` and reloaded before scoring the test split.
+is exported to `adapter/` and reloaded for exact tensor verification.
+After comparing candidates on validation, rerun the chosen command with
+`--test` to score the held-out sessions. Synthetic smoke runs always exercise
+the full evaluation path.
+
+Short training probes that stop before the first epoch skip validation.
+The untouched zero-residual adapters supply the baseline at that epoch.
+Multi-device evaluation shards the same row axis as training. The CPU
+fixture compares resumed weights and both moment trees with an uninterrupted
+run, element for element.
+
+`events.jsonl` records the visible device count and device kind on each
+invocation alongside the cursor and number of trainable parameters.

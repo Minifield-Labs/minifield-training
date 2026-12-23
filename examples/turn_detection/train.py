@@ -205,13 +205,23 @@ def prepare(
         decayed_names=frozenset(initial),
         source_dtype="float32",
     )
-    if mesh is not None:
-        # JAX 0.7.2's PartitionSpec constructor lacks type annotations.
-        spec = jax.sharding.PartitionSpec()  # type: ignore[no-untyped-call]
-        base = jax.device_put(base, jax.sharding.NamedSharding(mesh, spec))
     predict = functools.partial(
         train_model.forward, cfg, layout, alpha=2.0 * settings.rank
     )
+    if mesh is None:
+        evaluate_rows = jax.jit(predict)
+    else:
+        # JAX 0.7.2's PartitionSpec constructor lacks type annotations.
+        spec = jax.sharding.PartitionSpec()  # type: ignore[no-untyped-call]
+        split = jax.sharding.PartitionSpec("data")  # type: ignore[no-untyped-call]
+        replicated = jax.sharding.NamedSharding(mesh, spec)
+        rows = jax.sharding.NamedSharding(mesh, split)
+        base = jax.device_put(base, replicated)
+        evaluate_rows = jax.jit(
+            predict,
+            in_shardings=(replicated, replicated, rows),
+            out_shardings=rows,
+        )
     update = step.make_adapter_step(
         base,
         functools.partial(_objective, predict, balance),
@@ -223,7 +233,7 @@ def prepare(
         ),
     )
     evaluator = evaluate.Evaluator(
-        jax.jit(predict),
+        evaluate_rows,
         base,
         dataclasses.replace(
             batches, shape=dataclasses.replace(batches.shape, microbatches=1)
@@ -276,7 +286,7 @@ def _advance(
     )
 
 
-def _export(run: Run, best: int) -> Path:
+def _export(run: Run, best: int, test: bool) -> Path:
     """Export the chosen adapter and verify every restored tensor."""
     current, cursor = run.restore(
         run.output / "checkpoints" / f"step-{best:08d}"
@@ -305,13 +315,16 @@ def _export(run: Run, best: int) -> Path:
     )
     for key, value in restored.items():
         np.testing.assert_array_equal(value, current["params"][key])
-    run.score("base-test", "test", run.initial)
-    run.score("adapted-test", "test", restored)
+    if test or run.settings.smoke:
+        run.score("base-test", "test", run.initial)
+        run.score("adapted-test", "test", restored)
     run.report({"adapter": str(directory), "selected_step": float(best)})
     return directory
 
 
-def train(run: Run, max_steps: int | None = None) -> Path | None:
+def train(
+    run: Run, max_steps: int | None = None, *, test: bool = False
+) -> Path | None:
     """Resume the planned schedule; cap only this invocation if requested."""
     if max_steps is not None and max_steps < 1:
         raise ValueError("max_steps must be positive")
@@ -327,13 +340,13 @@ def train(run: Run, max_steps: int | None = None) -> Path | None:
         current, cursor = run.restore(latest)
     run.report(
         {
+            "device_count": float(jax.device_count()),
+            "device_kind": jax.devices()[0].device_kind,
             "trainable": float(run.inventory.trainable_parameter_count),
             "next_update": float(cursor.next_batch),
             "epoch_size": float(run.epoch_size),
         }
     )
-    if not (run.evaluator.directory / "base-validation.json").exists():
-        run.score("base-validation", "validation", run.initial)
     stop = run.settings.epochs * run.epoch_size
     if max_steps is not None:
         stop = min(stop, cursor.next_batch + max_steps)
@@ -347,6 +360,8 @@ def train(run: Run, max_steps: int | None = None) -> Path | None:
             current, cursor = _advance(run, current, cursor, steps)
         if cursor.next_batch < target:
             return None
+        if not (run.evaluator.directory / "base-validation.json").exists():
+            run.score("base-validation", "validation", run.initial)
         name = f"validation-{target:08d}"
         path = run.evaluator.directory / f"{name}.json"
         if path.exists():
@@ -361,7 +376,7 @@ def train(run: Run, max_steps: int | None = None) -> Path | None:
         best = max(scores, key=scores.__getitem__)
         if target - best >= 2 * run.epoch_size:
             break
-    return _export(run, best)
+    return _export(run, best, test)
 
 
 def main() -> None:
@@ -371,6 +386,7 @@ def main() -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--test", action="store_true")
     parser.add_argument("--platform", choices=("cpu", "tpu"), default="cpu")
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--rank", type=int, default=32)
@@ -393,7 +409,7 @@ def main() -> None:
     run = prepare(
         settings, args.output, args.platform, model=args.model, data=args.data
     )
-    train(run, args.max_steps)
+    train(run, args.max_steps, test=args.test)
 
 
 if __name__ == "__main__":

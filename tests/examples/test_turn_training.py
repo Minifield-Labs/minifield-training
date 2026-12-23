@@ -1,5 +1,6 @@
 """CPU fixture for checkpoint continuation and turn-adapter export."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -21,6 +22,7 @@ def test_resume_and_export(tmp_path: Path) -> None:
     )
     run = train.prepare(settings, tmp_path, "cpu")
     assert train.train(run, max_steps=1) is None
+    assert not run.evaluator.directory.exists()
     first, cursor = run.restore(tmp_path / "checkpoints" / "step-00000001")
     assert cursor.next_batch == int(first["step"]) == 1
     assert any(
@@ -40,3 +42,18 @@ def test_resume_and_export(tmp_path: Path) -> None:
         np.testing.assert_array_equal(data["offsets"], [0, 7])
         assert data["student_logits"].shape == (7, 8)
         assert np.isfinite(data["student_logits"]).all()
+    continuous = dataclasses.replace(
+        run,
+        output=tmp_path / "continuous",
+        evaluator=dataclasses.replace(
+            run.evaluator, directory=tmp_path / "continuous" / "evaluations"
+        ),
+    )
+    continuous.output.mkdir()
+    train.train(continuous)
+    exact, _ = continuous.restore(
+        continuous.output / "checkpoints" / "step-00000002"
+    )
+    for group in ("params", "m", "v"):
+        for key, value in final[group].items():
+            np.testing.assert_array_equal(value, exact[group][key])
