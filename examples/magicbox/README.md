@@ -32,10 +32,15 @@ same updates. Updates per epoch vary with the plan; the notebook prints the
 count and how full the rows are. `PACK = False` restores 1 request per row.
 `PREFETCH = 2` prepares 2 updates ahead on a background thread, and progress
 reports include `batch_wait_seconds`.
-Final evaluation reports every source separately.
+Final evaluation reports every source separately, for the dense model and,
+with `QUANTIZER`, its NF4 student. `WARMUP_UPDATES` and `FINAL_LR_FRACTION`
+set the learning-rate schedule; `ATTENTION`, `LOCAL_WINDOW` and
+`GLOBAL_EVERY` set the encoder's attention; `export.py` packages trimmed
+FP32 and NF4 device bundles at the end (see [the MagicBox
+guide](../../docs/magicbox.md#decoding-and-export)).
 
 By default, both modes download `protodotdesign/magicbox-v1` at revision
-`6e80c9c99a2840c1d863a7ed95e04bd31734f67e`. Set `DATASET` to a completed local
+`a56277ef07859818b081288681f61a65597c8afc`. Set `DATASET` to a completed local
 directory to use an attached dataset. Both modes train the joint pointer model
 (see [the MagicBox guide](../../docs/magicbox.md#joint-pointer-model)). With
 `SEQUENCE_TOKENS = None` and `QUESTIONS = None`, the notebook measures the
@@ -100,6 +105,14 @@ then supplies ordering and compilation to the shared epoch stream.
 `composition.py` selects the LFM encoder and MagicBox heads; `bundle.py` interprets
 the product bundle metadata through shared checkpoint I/O. The CLIs bind these
 adapters to reusable batching, objectives, evaluation, and training lifecycle.
+`train.Model` names the pieces another pointer model can swap: its corpus,
+extra trainable parameters, forward, initialization, the weights a bundle
+stores, and tokenizer renames. `MAGICBOX` is the default; the
+[tool-call model](../toolcalls/README.md) is the other one.
+`Model.vocabulary` gives a model its own tokenizer: bundles then ship it and
+only its embedding rows. `Settings.encoder_source` picks the pinned LFM2.5
+encoder (350M by default, or 230M), and `Settings.encoder_weights` starts
+from other encoder masters, such as a quantization warm-up's.
 `smoke.py` and `parallel_smoke.py` are bounded architecture diagnostics.
 No sibling source tree is imported.
 
