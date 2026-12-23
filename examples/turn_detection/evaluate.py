@@ -1,0 +1,153 @@
+"""Sequence-level comparisons and replayable logits for the same sessions."""
+
+from collections.abc import Callable, Sequence
+import dataclasses
+from pathlib import Path
+
+import jax
+import numpy as np
+from numpy.typing import NDArray
+
+from examples.turn_detection import train_data
+from examples.turn_detection import train_model
+from minifield_training.batching import dense
+from minifield_training.core import json_io
+from minifield_training.kernels import types
+
+type Forward = Callable[
+    [types.Parameters, types.Parameters, types.DeviceBatch], jax.Array
+]
+
+
+def compare(
+    reference: NDArray[np.int32],
+    prediction: NDArray[np.int32],
+    playing: NDArray[np.bool_],
+    starts: NDArray[np.bool_],
+) -> dict[str, float]:
+    """Score supported classes and exact raw event starts within sessions."""
+    valid = reference >= 0
+    count = int(valid.sum())
+    if not count:
+        return {}
+    matrix = np.bincount(
+        reference[valid] * 8 + prediction[valid], minlength=64
+    ).reshape(8, 8)
+    metrics = {
+        "steps": float(count),
+        "accuracy": float(matrix.trace() / count),
+        "false_end_steps": float(matrix[:7, 7].sum()),
+        "premature_end_steps": float(matrix[[1, 3, 5, 6], 7].sum()),
+        "ack_as_interrupt": float(
+            np.count_nonzero(playing & (reference == 4) & (prediction == 3))
+        ),
+    }
+    supported = []
+    for index, name in enumerate(train_model.STATES):
+        actual = int(matrix[index].sum())
+        chosen = int(matrix[:, index].sum())
+        tp = int(matrix[index, index])
+        f1 = 2 * tp / max(1, actual + chosen)
+        if actual:
+            supported.append(f1)
+        metrics.update(
+            {
+                f"{name}/support": float(actual),
+                f"{name}/precision": tp / max(1, chosen),
+                f"{name}/recall": tp / max(1, actual),
+                f"{name}/f1": f1,
+            }
+        )
+    metrics["macro_f1"] = float(np.mean(supported))
+
+    # A gap in human annotation leaves its following transition unknown.
+    known = valid & (starts | np.roll(valid, 1))
+    for index in (3, 4, 5, 6, 7):
+        name = train_model.STATES[index]
+        onsets = known & (playing if index in (3, 4) else True)
+        actual_start = (
+            onsets
+            & (reference == index)
+            & (starts | (np.roll(reference, 1) != index))
+        )
+        predicted_start = (
+            onsets
+            & (prediction == index)
+            & (starts | (np.roll(prediction, 1) != index))
+        )
+        metrics[f"{name}/matched"] = float(
+            np.sum(predicted_start & actual_start)
+        )
+        metrics[f"{name}/missed"] = float(
+            np.sum(~predicted_start & actual_start)
+        )
+        metrics[f"{name}/extra"] = float(
+            np.sum(predicted_start & ~actual_start)
+        )
+    return metrics
+
+
+@dataclasses.dataclass(frozen=True)
+class Evaluator:
+    """Run a fixed-shape prediction function and save chronological traces."""
+
+    predict: Forward
+    base: types.Parameters
+    batches: dense.DenseBatchStrategy[train_data.Window]
+    directory: Path
+
+    def score(
+        self,
+        records: Sequence[train_data.Window],
+        adapters: types.Parameters,
+        name: str,
+    ) -> dict[str, float]:
+        """Gather fresh, unpadded predictions in the original session order."""
+        traces: list[NDArray[np.float32]] = []
+        for update in self.batches.iter_updates(records, seed=0, shuffle=False):
+            batch = {
+                key: value[0] for key, value in update.microbatches.items()
+            }
+            observed = {key: batch[key] for key in ("input_ids", "audio")}
+            logits = self.predict(self.base, adapters, observed)
+            traces.append(np.asarray(logits)[np.asarray(batch["score"])])
+        scores = np.concatenate(traces)
+        if not np.isfinite(scores).all():
+            raise ValueError("Nonfinite turn predictions")
+        lengths: dict[str, int] = {}
+        for row in records:
+            lengths[row.session] = (
+                lengths.get(row.session, 0) + len(row.input_ids) - row.context
+            )
+        offsets = np.cumsum([0, *lengths.values()])
+        teacher = np.concatenate([row.logits[row.context :] for row in records])
+        labels = np.concatenate([row.labels[row.context :] for row in records])
+        playing = np.concatenate(
+            [row.input_ids[row.context :] for row in records]
+        ).astype(np.bool_)
+        starts = np.zeros(playing.size, dtype=np.bool_)
+        starts[offsets[:-1]] = True
+        self.directory.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            self.directory / f"{name}.npz",
+            sessions=np.asarray(list(lengths)),
+            offsets=offsets,
+            playing=playing,
+            labels=labels,
+            teacher_logits=teacher,
+            student_logits=scores,
+        )
+        proposed = scores.argmax(-1).astype(np.int32)
+        target = teacher.argmax(-1).astype(np.int32)
+        metrics = {}
+        for prefix, ref, pred in (
+            ("agreement", target, proposed),
+            ("human_student", labels, proposed),
+            ("human_teacher", labels, target),
+        ):
+            for key, value in compare(ref, pred, playing, starts).items():
+                metrics[f"{prefix}/{key}"] = value
+        (self.directory / f"{name}.json").write_text(
+            json_io.canonical(metrics), encoding="utf-8"
+        )
+        return metrics
