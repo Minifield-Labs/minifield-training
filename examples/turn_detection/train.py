@@ -71,7 +71,7 @@ class Run:
     batches: dense.DenseBatchStrategy[train_data.Window]
     records: dict[str, list[train_data.Window]]
     evaluator: evaluate.Evaluator
-    update: step.JitStep
+    update: step.StreamingStep
     initial: types.Parameters
     inventory: parameters.FullParameterInventory
     optimizer_id: str
@@ -240,7 +240,7 @@ def prepare(
             in_shardings=(replicated, replicated, rows),
             out_shardings=rows,
         )
-    update = step.make_adapter_step(
+    update = step.make_streaming_adapter_step(
         base,
         functools.partial(_objective, predict, balance),
         inventory,
@@ -404,6 +404,7 @@ def main() -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--trace-phases", action="store_true")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--select-human", action="store_true")
     parser.add_argument("--platform", choices=("cpu", "tpu"), default="cpu")
@@ -435,6 +436,14 @@ def main() -> None:
     run = prepare(
         settings, args.output, args.platform, model=args.model, data=args.data
     )
+    if args.trace_phases:
+        run = dataclasses.replace(
+            run,
+            update=dataclasses.replace(
+                run.update,
+                report_phase=lambda phase: print(phase, flush=True),
+            ),
+        )
     train(run, args.max_steps, test=args.test)
 
 

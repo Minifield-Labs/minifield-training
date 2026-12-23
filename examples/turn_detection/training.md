@@ -89,3 +89,10 @@ on the original base with an empty adapter mapping. The CPU fixture scores
 a text-only decision before and after adapter updates and requires identical
 base logits. Run metadata and evaluation metrics use staged JSON writes.
 Synthetic smoke metrics use a separate `synthetic_` prefix.
+
+The training loop compiles the adapter backward pass and AdamW update
+separately to reduce host memory pressure during TPU compilation. The
+optimizer schedule, checkpoint inventory and row sharding stay the same.
+Use `--trace-phases` with a short probe to locate the active compilation or
+execution stage. It waits for the device at each stage, so leave it off for
+throughput measurements.
