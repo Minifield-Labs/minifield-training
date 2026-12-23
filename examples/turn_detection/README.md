@@ -76,6 +76,13 @@ which phase was compiling or running if an update stalls. The probe
 waits for the device between phases. Measure throughput in `tpu-train`,
 which resumes the checkpoint with tracing off.
 
+The last cell reads saved JSON from `evaluations/`. Both `tpu-train` and
+`tpu-test` show validation accuracy and macro F1 against the teacher for
+the base model and each epoch. Only `tpu-test` shows held-out results,
+including per-state F1, matched, missed and extra event starts, false
+and premature end steps, and acknowledgements mistaken for interruptions.
+Rerun the cell to redisplay these scores without running inference again.
+
 Check `checkpoints/lora/rank-32/events.jsonl`, the `evaluations/`
 traces and the `adapter/` export in the same run. Use validation for
 rank selection. Run `tpu-test` once on the chosen rank. See

@@ -66,6 +66,68 @@ def _cache(root: Path) -> None:
         )
 
 
+def _summary(cell: str, variables: dict[str, Any]) -> None:
+    """Verify saved JSON reports without loading the training environment."""
+    stage = variables["STAGE"]
+    if stage not in ("tpu-test", "tpu-train"):
+        # pylint: disable-next=exec-used
+        exec(cell, variables)
+        return
+    directory = variables["OUTPUT"] / "evaluations"
+    directory.mkdir(parents=True)
+    states = [
+        "silent",
+        "speaking",
+        "third_party",
+        "take_turn",
+        "acknowledge",
+        "eager_end",
+        "resumed",
+        "confirmed_end",
+    ]
+    names = ["base-validation", "validation-00000012"]
+    if stage == "tpu-test":
+        names.extend(("base-test", "adapted-test"))
+    for index, name in enumerate(names):
+        metrics = dict(accuracy=0.61, macro_f1=0.41 + 0.1 * index)
+        for state in states:
+            metrics[f"{state}/f1"] = index / 10
+            for key in ("matched", "missed", "extra"):
+                metrics[f"{state}/{key}"] = index
+        for key in (
+            "false_end_steps",
+            "premature_end_steps",
+            "ack_as_interrupt",
+        ):
+            metrics[key] = index
+        saved = {f"agreement/{k}": v for k, v in metrics.items()}
+        (directory / f"{name}.json").write_text(
+            json.dumps(saved), encoding="utf-8"
+        )
+    blocks: list[str] = []
+
+    def capture(data: dict[str, str], *, raw: bool) -> None:
+        assert raw and len(data["text/plain"]) < 450
+        blocks.append(data["text/plain"])
+
+    variables["display"] = capture
+    # pylint: disable-next=exec-used
+    exec(cell, variables)
+    assert "epoch 1 step 12" in blocks[0] and "0.6100    0.5100" in blocks[0]
+    if stage == "tpu-train":
+        assert len(blocks) == 1
+    else:
+        assert "test adapted" in blocks[0] and "0.7100" in blocks[0]
+        assert all(state in blocks[1] for state in states)
+        assert "0.2000  0.3000" in blocks[1]
+        assert "2/2/2" in blocks[2] and "3/3/3" in blocks[2]
+        assert blocks[3].splitlines()[-1].split() == [
+            "ack_as_interrupt",
+            "2",
+            "3",
+        ]
+
+
 def test_revision_field_requires_full_commit() -> None:
     """Keep form input out of paths and Git arguments until validated."""
     settings = _cells()[0]
@@ -154,9 +216,11 @@ def test_stage_boundaries(
             "status": "",
         }[args[1]],
     )
+    summary = stages.pop()
     for cell in [setup, *stages]:
         # pylint: disable-next=exec-used
         exec(compile(cell, "colab", "exec"), variables)
+    _summary(summary, variables)
     assert "--no-checkout" in calls[0][0]
     assert calls[1][0][-2:] == ["--detach", variables["REVISION"]]
     invoked = [(args, kw) for args, kw in calls if "env" in kw]
