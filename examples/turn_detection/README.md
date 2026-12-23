@@ -19,8 +19,9 @@ Torch from Colab. Select a runtime with the matching Torch, torchvision
 and torchaudio packages. Use a high-memory CPU runtime for FP32 parity.
 
 The persistent root is `MyDrive/Minifield/LFM-Turn-Detection/`. Keep
-the verified private JAX archive at `models/tpu_teacher.zip` and
-the private teacher snapshot in `models/teacher/` under that root.
+the private teacher snapshot in `models/teacher/` and the verified JAX
+archive at `models/tpu_teacher-<prefix>.zip`. Use the first 12 lowercase
+hex digits of `RUNTIME_SHA256` as the prefix. The loader checks all 64.
 Include `SHA256SUMS` and every root Python, JSON and safetensors file
 listed in the manifest, plus its reference fixtures. Check the notebook
 runtime digest against the reviewed archive before labeling. Put
@@ -30,21 +31,23 @@ token for the [otoSpeech 20h dataset](corpus.md) in Colab Secrets as
 `HF_TOKEN`. Grant this notebook access for the data stage.
 
 Select a stage in the first cell, then run all cells. Change runtime
-hardware between stages as listed below.
+hardware between stages as listed below. For TPU stages, choose v6e-1.
+If it's unavailable, try v5e-1. Run the smoke stages on the selected
+hardware before processing the full corpus.
 
 | Stage | Runtime | Result |
 | --- | --- | --- |
 | `cpu-smoke` | CPU | Synthetic update, resume and adapter round trip |
 | `data` | CPU | [Raw conversations](corpus.md) in `datasets/raw` and pinned d1 snapshot in `models/d1-omni` |
 | `parity` | CPU | [Torch and JAX comparison](audio.md) in `evaluations/parity` |
-| `teacher-smoke` | TPU v6e | Up to 16 intervals from one recording per split in `runs/smoke/teacher-labels` |
-| `features-smoke` | TPU v6e | Matching encoder smoke cache in `runs/smoke/features` |
-| `teacher` | TPU v6e | [Streaming targets](prepare.md) in `teacher-labels` |
-| `features` | TPU v6e | Frozen audio vectors and targets in `datasets/features` |
-| `tpu-smoke` | TPU v6e | Synthetic update and restore on the data mesh |
-| `tpu-probe` | TPU v6e | Up to 2 real updates on the planned schedule |
-| `tpu-train` | TPU v6e | Resume the run, validate each epoch and export the selected adapter |
-| `tpu-test` | TPU v6e | Compare the selected adapter with the base model on held-out conversations |
+| `teacher-smoke` | TPU | Up to 16 intervals from one recording per split in `runs/smoke/teacher-labels` |
+| `features-smoke` | TPU | Matching encoder smoke cache in `runs/smoke/features` |
+| `teacher` | TPU | [Streaming targets](prepare.md) in `teacher-labels` |
+| `features` | TPU | Frozen audio vectors and targets in `datasets/features` |
+| `tpu-smoke` | TPU | Synthetic update and restore on the data mesh |
+| `tpu-probe` | TPU | Up to 2 real updates on the planned schedule |
+| `tpu-train` | TPU | Resume the run, validate each epoch and export the selected adapter |
+| `tpu-test` | TPU | Compare the selected adapter with the base model on held-out conversations |
 
 The notebook verifies 46/6/6 sessions with 13/3/3 distinct microphone
 speakers across train, validation and test. For older raw caches, see

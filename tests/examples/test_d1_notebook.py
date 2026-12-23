@@ -142,6 +142,9 @@ def test_stage_boundaries(
         tpu = stage.startswith(("tpu", "teacher", "features"))
         assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == tpu
         assert ("--runtime" in args) == stage.startswith("teacher")
+        if stage.startswith("teacher"):
+            runtime = root / "models/tpu_teacher-bbbbbbbbbbbb.zip"
+            assert args[args.index("--runtime") + 1] == str(runtime)
         if stage.startswith(("teacher", "features")):
             assert args[args.index("--runtime-sha256") + 1] == "b" * 64
         if stage == "data":

@@ -5,11 +5,13 @@ Run these commands from the training checkout in Colab. Start with the
 `TEACHER` and `D1` to separate private directories. Set `PIN` to the
 SHA-256 of the trusted teacher snapshot's `SHA256SUMS` before transfer.
 
-## 1. Teacher on TPU v6e
+## 1. Teacher on TPU v6e-1 or v5e-1
 
 The teacher stage uses a private JAX package on the same accelerator
 as the student. Set `RUNTIME` to its local zip path and `DIGEST` to
-the SHA-256 from the reviewed build. A fresh process verifies and stages
+the SHA-256 from the reviewed build. In the notebook, the archive lives
+at `models/tpu_teacher-<prefix>.zip` with the first 12 hex digits of
+that digest in place of `<prefix>`. A fresh process verifies and stages
 the package, then calls `tpu_teacher.engine.create(model, pin)`. The factory
 must check the checkpoint and supplied fixtures before it accepts data.
 Each call to `infer_session(pcm, playing)` returns one ordered result per
@@ -32,7 +34,7 @@ Keep these arrays private with the model and data.
 ## 2. Frozen features on a JAX runtime
 
 Use the training library's numerical and storage extras plus Transformers for
-its Slaney filters. Select TPU v6e. Run the
+its Slaney filters. Select TPU v6e-1 or fall back to v5e-1. Run the
 [FP32 comparison](audio.md) before caching features at scale.
 
 ```sh
