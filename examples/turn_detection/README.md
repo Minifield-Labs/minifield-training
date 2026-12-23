@@ -1,0 +1,53 @@
+# d1-Omni turn detection in Colab
+
+Open the [training notebook](../colab_d1_turn_detection.ipynb) in Colab.
+Select a Python 3.12 or 3.13 CPU runtime and run all cells. Its default
+`cpu-smoke` stage trains a tiny synthetic model for one update, restores
+the checkpoint in a new process, finishes the second update and reloads
+the exported adapter. It uses temporary runtime storage.
+
+## Prepare the experiment
+
+The notebook checks out a pinned Git commit before installing the
+Minifield training library. It uses uv 0.11.30 and separate environments
+for each runtime type. The parity and teacher environments inherit
+Torch from Colab. Select a runtime with the matching Torch, torchvision
+and torchaudio packages. Use a high-memory CPU runtime for FP32 parity.
+
+The persistent root is `MyDrive/Minifield/LFM-Turn-Detection/`. Keep
+the private teacher snapshot in `models/teacher/` under that root.
+Include `SHA256SUMS` and every root Python, JSON and safetensors file
+listed in the manifest. Put
+the trusted SHA-256 digest of its checksum manifest in
+`teacher-manifest.sha256` as one line of lowercase hex. Store the read
+token for the [otoSpeech 20h dataset](corpus.md) in Colab Secrets as
+`HF_TOKEN`. Grant this notebook access for the data stage.
+
+Select a stage in the first cell, then run all cells. Change runtime
+hardware between stages as listed below.
+
+| Stage | Runtime | Result |
+| --- | --- | --- |
+| `cpu-smoke` | CPU | Synthetic update, resume and adapter round trip |
+| `data` | CPU | [Raw conversations](corpus.md) in `datasets/raw` and pinned d1 snapshot in `models/d1-omni` |
+| `parity` | CPU | [Torch and JAX comparison](audio.md) in `evaluations/parity` |
+| `teacher-smoke` | CUDA | Up to 16 intervals from one recording per split in `runs/smoke/teacher-labels` |
+| `features-smoke` | CPU | Matching encoder smoke cache in `runs/smoke/features` |
+| `teacher` | CUDA | [Streaming targets](prepare.md) in `teacher-labels` |
+| `features` | CPU | Frozen audio vectors and targets in `datasets/features` |
+| `tpu-smoke` | TPU v6e | Synthetic update and restore on the data mesh |
+| `tpu-probe` | TPU v6e | Up to 2 real updates on the planned schedule |
+| `tpu-train` | TPU v6e | Resume the run, validate each epoch and export the selected adapter |
+| `tpu-test` | TPU v6e | Compare the selected adapter with the base model on held-out conversations |
+
+The CUDA and feature smoke stages use separate cache directories.
+Rerun interrupted preparation stages to reuse verified sessions.
+The [training guide](training.md) describes the rank-32 recipe and
+checkpoint identities. Keep the same device count for probe and resume.
+The rank selector changes the adapter size and run directory together.
+
+Check `checkpoints/lora/rank-32/events.jsonl`, the `evaluations/`
+traces and the `adapter/` export in the same run. Use validation for
+rank selection. Run `tpu-test` once on the chosen rank. See
+[evaluation](evaluation.md) for the distinction between teacher
+agreement and quality against independent human annotations.
