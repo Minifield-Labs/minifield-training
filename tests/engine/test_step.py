@@ -1,6 +1,7 @@
 """Independent checks for token-weighted logical updates."""
 
 import dataclasses
+import functools
 import logging
 
 import jax
@@ -11,6 +12,8 @@ import pytest
 from minifield_training.core import parameters
 from minifield_training.engine import step
 from minifield_training.optimizers import adamw
+from minifield_training.optimizers import optax_adamw
+from minifield_training.optimizers import schedule
 from minifield_training.optimizers import state
 
 
@@ -425,6 +428,14 @@ def test_ahead_of_time_compile_serves_the_first_update(
     assert compiled_at_update is not ahead_of_time
 
 
+def _adapter_terms(
+    fixed: dict[str, jax.Array],
+    trainable: dict[str, jax.Array],
+    batch: dict[str, jax.Array],
+) -> tuple[jax.Array, jax.Array]:
+    return _terms(trainable | fixed, batch)
+
+
 def test_adapter_step_keeps_dynamic_base_outside_state() -> None:
     """A frozen BF16 intercept affects the gradient without an Adam slot."""
     inventory = parameters.build_inventory(
@@ -433,15 +444,8 @@ def test_adapter_step_keeps_dynamic_base_outside_state() -> None:
     initial = adamw.initialize_state({"weight": jnp.float32(2)}, inventory)
     base = {"frozen": jnp.asarray([1], dtype=jnp.bfloat16)}
 
-    def objective(
-        fixed: dict[str, jax.Array],
-        trainable: dict[str, jax.Array],
-        batch: dict[str, jax.Array],
-    ) -> tuple[jax.Array, jax.Array]:
-        return _terms(trainable | fixed, batch)
-
     update = step.make_adapter_step(
-        base, objective, inventory, adamw.AdamWConfig(0.1, clip_norm=100)
+        base, _adapter_terms, inventory, adamw.AdamWConfig(0.1, clip_norm=100)
     )
     batch, active = _batch(), np.asarray([True, True])
     _, _, gradient = update.gradient(
@@ -455,4 +459,45 @@ def test_adapter_step_keeps_dynamic_base_outside_state() -> None:
     assert bool(result.committed)
     assert set(result.state["m"]) == {"weight"}
     np.testing.assert_allclose(result.state["m"]["weight"], 3.5, rtol=1e-6)
+    np.testing.assert_array_equal(base["frozen"], [1])
+
+
+def test_split_adapter_schedule_matches_scanned_update() -> None:
+    """Splitting compilation preserves weighted sums and Adam warmup."""
+    inventory = parameters.build_inventory(
+        {"weight": ()}, format_id="adapter/1", decayed_names=frozenset()
+    )
+    base = {"frozen": jnp.asarray([1], dtype=jnp.bfloat16)}
+
+    config = adamw.AdamWConfig(0.1, clip_norm=100)
+    transaction = functools.partial(
+        optax_adamw.make_transaction, schedule=schedule.WarmupCosine(2, 4)
+    )
+    fused = step.make_adapter_step(
+        base, _adapter_terms, inventory, config, transaction=transaction
+    )
+    split = step.make_streaming_adapter_step(
+        base, _adapter_terms, inventory, config, transaction=transaction
+    )
+    left = adamw.initialize_state({"weight": jnp.float32(2)}, inventory)
+    right = adamw.initialize_state({"weight": jnp.float32(2)}, inventory)
+    for number, flags in enumerate(
+        ((True, True), (True, False), (False, False))
+    ):
+        active = np.asarray(flags)
+        one = fused(left, _batch(), active)
+        two = split(right, _batch(), active)
+        assert bool(one.committed) == bool(two.committed) == (number < 2)
+        left, right = one.state, two.state
+        if number == 0:
+            np.testing.assert_allclose(two.loss, 41.0, rtol=1e-6)
+            np.testing.assert_allclose(right["m"]["weight"], 3.5, rtol=1e-6)
+            np.testing.assert_allclose(
+                right["params"]["weight"], 1.95, rtol=1e-6
+            )
+        for a, b in zip(
+            jax.tree.leaves(left), jax.tree.leaves(right), strict=True
+        ):
+            np.testing.assert_allclose(a, b, rtol=1e-6)
+    assert int(right["step"]) == 2
     np.testing.assert_array_equal(base["frozen"], [1])

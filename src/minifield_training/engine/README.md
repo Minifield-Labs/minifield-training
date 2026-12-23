@@ -152,3 +152,9 @@ contain only the adapters. Replicate base weights on the data mesh before
 construction and bind their immutable identity into the checkpoint cursor.
 `tests/engine/test_step.py` exercises dynamic BF16 inputs, analytical gradients,
 AOT lowering and a committed update with FP32 adapter masters.
+
+`step.make_streaming_adapter_step` accepts the same arguments as
+`make_adapter_step` and returns a `StreamingStep`. The frozen weights remain
+dynamic inputs to the physical gradient. XLA compiles the gradient, sums,
+normalization and donated transaction separately. Both paths use the
+caller-supplied transaction and preserve the adapter checkpoint layout.

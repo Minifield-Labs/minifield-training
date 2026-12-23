@@ -259,6 +259,24 @@ def make_streaming_step(
     until target-device peak memory and throughput are measured.
     """
     physical_gradient = _physical_gradient(loss_terms, inventory, mesh)
+    return _streaming(
+        jax.jit(physical_gradient),
+        inventory,
+        adamw.make_donated_transaction(inventory, config),
+        mesh,
+        fused_gradient=physical_gradient if fuse_accumulation else None,
+    )
+
+
+def _streaming(
+    physical_gradient: PhysicalGradient,
+    inventory: core_parameters.FullParameterInventory,
+    transition: Transition,
+    mesh: jax.sharding.Mesh | None,
+    *,
+    fused_gradient: PhysicalGradient | None = None,
+) -> StreamingStep:
+    """Compose separately compiled gradients and commits with common sums."""
 
     def add(
         accumulated: types.Parameters,
@@ -284,7 +302,8 @@ def make_streaming_step(
         previous: Accumulation,
     ) -> Accumulation:
         """Differentiate and add one later slot in the same JIT program."""
-        loss, count, gradients = physical_gradient(parameters, batch)
+        assert fused_gradient is not None
+        loss, count, gradients = fused_gradient(parameters, batch)
         old_loss, old_count, old_gradients, counts_valid = previous
         return (
             old_loss + loss,
@@ -297,12 +316,14 @@ def make_streaming_step(
         )
 
     return StreamingStep(
-        jax.jit(physical_gradient),
+        physical_gradient,
         jax.jit(add, donate_argnums=(0,)),
         jax.jit(normalize, donate_argnums=(0,)),
-        adamw.make_donated_transaction(inventory, config),
+        transition,
         inventory,
-        jax.jit(accumulate, donate_argnums=(2,)) if fuse_accumulation else None,
+        jax.jit(accumulate, donate_argnums=(2,))
+        if fused_gradient is not None
+        else None,
         mesh,
     )
 
@@ -506,6 +527,21 @@ def make_adapter_step(
         )
         return logical(current, batches, active)
 
+    return JitStep(
+        functools.partial(jax.jit(update, donate_argnums=(1,)), base),
+        _adapter_gradient(base, loss_terms, inventory, mesh),
+        mesh,
+    )
+
+
+def _adapter_gradient(
+    base: types.Parameters,
+    loss_terms: AdapterLoss,
+    inventory: core_parameters.FullParameterInventory,
+    mesh: jax.sharding.Mesh | None,
+) -> PhysicalGradient:
+    """Bind the frozen arguments after tracing the gradient signature."""
+
     def gradient(
         frozen: types.Parameters,
         adapters: types.Parameters,
@@ -516,8 +552,22 @@ def make_adapter_step(
         )
         return physical(adapters, batch)
 
-    return JitStep(
-        functools.partial(jax.jit(update, donate_argnums=(1,)), base),
-        functools.partial(jax.jit(gradient), base),
+    return functools.partial(jax.jit(gradient), base)
+
+
+def make_streaming_adapter_step(
+    base: types.Parameters,
+    loss_terms: AdapterLoss,
+    inventory: core_parameters.FullParameterInventory,
+    config: adamw.AdamWConfig,
+    *,
+    mesh: jax.sharding.Mesh | None = None,
+    transaction: Transaction = adamw.make_transaction,
+) -> StreamingStep:
+    """Compile the adapter backward pass separately from donated AdamW."""
+    return _streaming(
+        _adapter_gradient(base, loss_terms, inventory, mesh),
+        inventory,
+        jax.jit(transaction(inventory, config), donate_argnums=(0,)),
         mesh,
     )
