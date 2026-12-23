@@ -51,7 +51,14 @@ def test_logits_are_scaled_query_key_products() -> None:
             for question, position in enumerate(positions):
                 q = query @ x[position]
                 expected[request, question] = (x @ key.T) @ q / 2
-        np.testing.assert_allclose(outputs[end], expected, rtol=1e-5)
+        # Cancellation near zero magnifies relative error when JAX changes
+        # the FP32 reduction order. Allow one FP32 epsilon in absolute error.
+        np.testing.assert_allclose(
+            outputs[end],
+            expected,
+            rtol=1e-5,
+            atol=float(np.finfo(np.float32).eps),
+        )
         assert outputs[end].dtype == jnp.float32
 
 
