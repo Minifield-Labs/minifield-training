@@ -45,9 +45,12 @@ def test_logits_are_scaled_query_key_products() -> None:
         key = np.asarray(params[f"magicbox.pointer.{end}_key"])
         expected = np.zeros((2, 2, 5))
         for request, positions in enumerate(([0, 3], [4, 1])):
+            # Promote before the projections. Accumulating FP32 matrix-vector
+            # products depends on the host BLAS reduction order.
+            x = hidden[request].astype(np.float64)
             for question, position in enumerate(positions):
-                q = query @ hidden[request, position]
-                expected[request, question] = (hidden[request] @ key.T) @ q / 2
+                q = query @ x[position]
+                expected[request, question] = (x @ key.T) @ q / 2
         np.testing.assert_allclose(outputs[end], expected, rtol=1e-5)
         assert outputs[end].dtype == jnp.float32
 
