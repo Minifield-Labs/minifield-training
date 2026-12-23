@@ -87,7 +87,8 @@ def _reference(weights: types.Parameters) -> Matrix:
         }
         hidden = _norm(x, w["operator_norm.weight"])
         if i == 0:
-            b, c, v = np.split(hidden @ w["conv.in_proj.weight"].T, 3, axis=1)
+            proj = hidden @ w["conv.in_proj.weight"].T
+            b, c, v = proj.reshape(len(x), 3, -1).transpose(1, 0, 2)
             taps = w["conv.conv.weight"][:, 0, :]
             mixed = np.stack(
                 [

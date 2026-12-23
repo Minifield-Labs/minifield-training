@@ -68,13 +68,15 @@ def test_cache_keeps_two_roles_in_the_same_split(tmp_path: Path) -> None:
     for name in ("a", "b"):
         directory = raw / manifest["sessions"][name]["split"]
         with np.load(directory / f"{name}.npz") as row:
-            assert row["pcm"].dtype == np.float32
-            assert row["pcm"].shape == (10480,)
-            starts.append(row["pcm"][:5360])
+            pcm = np.asarray(row["pcm"])
+            assert pcm.dtype == np.float32
+            assert pcm.shape == (10480,)
+            starts.append(pcm[:5360])
             np.testing.assert_array_equal(row["playing"], [True, False])
         with np.load(directory / f"{name}--1.npz") as row:
             np.testing.assert_array_equal(row["playing"], [False, True])
-            np.testing.assert_allclose(row["pcm"][200:300], 0.15, atol=1e-6)
+            other = np.asarray(row["pcm"])
+            np.testing.assert_allclose(other[200:300], 0.15, atol=1e-6)
     np.testing.assert_array_equal(starts[0], starts[1])
 
 

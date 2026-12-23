@@ -1,4 +1,4 @@
-"""Train a turn adapter from cached features, validate and export the best epoch."""
+"""Train on cached audio and export the best validation epoch."""
 
 import argparse
 import dataclasses
@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import jax
+from jax import sharding
 import jax.numpy as jnp
 import numpy as np
 
@@ -72,7 +73,7 @@ class Run:
         return self.batches.update_count(self.records["train"])
 
     def restore(self, path: Path) -> tuple[state.State, training_state.Cursor]:
-        """Recover parameters, both Adam moments and the global update cursor."""
+        """Restore parameters, Adam moments and the update cursor."""
         return training_state.load(
             path,
             self.inventory,
@@ -123,13 +124,13 @@ def _objective(
     )
 
 
-def _mesh(platform: str, rows: int) -> jax.sharding.Mesh | None:
+def _mesh(platform: str, rows: int) -> sharding.Mesh | None:
     devices = training_run.require_devices(jax.device_count(), platform)
     if rows % len(devices):
         raise ValueError("Rows must divide evenly across local devices")
     if len(devices) == 1:
         return None
-    return jax.sharding.Mesh(np.asarray(devices), ("data",))
+    return sharding.Mesh(np.asarray(devices), ("data",))
 
 
 def _metadata(
@@ -212,10 +213,10 @@ def prepare(
         evaluate_rows = jax.jit(predict)
     else:
         # JAX 0.7.2's PartitionSpec constructor lacks type annotations.
-        spec = jax.sharding.PartitionSpec()  # type: ignore[no-untyped-call]
-        split = jax.sharding.PartitionSpec("data")  # type: ignore[no-untyped-call]
-        replicated = jax.sharding.NamedSharding(mesh, spec)
-        rows = jax.sharding.NamedSharding(mesh, split)
+        spec = sharding.PartitionSpec()  # type: ignore[no-untyped-call]
+        split = sharding.PartitionSpec("data")  # type: ignore[no-untyped-call]
+        replicated = sharding.NamedSharding(mesh, spec)
+        rows = sharding.NamedSharding(mesh, split)
         base = jax.device_put(base, replicated)
         evaluate_rows = jax.jit(
             predict,
@@ -332,7 +333,7 @@ def train(
         run.output / "checkpoints", reject_mismatched=True, **run.identity
     )
     if latest is None:
-        # The engine donates state buffers. Keep the base adapter for evaluation.
+        # Donate state buffers and keep the initial adapter for evaluation.
         initial = {key: value.copy() for key, value in run.initial.items()}
         current = adamw.initialize_state(initial, run.inventory)
         cursor = training_state.Cursor(next_batch=0, **run.identity)

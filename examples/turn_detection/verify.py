@@ -1,4 +1,4 @@
-"""Check FP32 parity with a pinned offline reference in separate CPU processes."""
+"""Check FP32 parity against a pinned offline reference on CPU."""
 
 import argparse
 import dataclasses
@@ -136,7 +136,7 @@ def _compare(model: Path, output: Path) -> None:
 
 
 def main() -> None:
-    """Choose independent stages or launch both with disjoint model lifetimes."""
+    """Run each stage in its own process to bound CPU memory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
