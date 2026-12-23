@@ -93,3 +93,16 @@ attention, and a GELU FFN. Each sublayer is pre-LayerNorm with residual
 output dropout; padded query positions are zeroed after every residual.
 Source memory is read-only. FP32 masters are cast to activation precision,
 including FFN biases. MagicBox owns dimensions and distinct layer parameters.
+
+## Low-rank adapters
+
+`lora.init(shapes, key, rank=32)` accepts the selected projection names
+ending in `.weight` and their `[out, in]` dimensions. It returns FP32
+`.lora_A` and `.lora_B` leaves with shapes `[rank, in]` and `[out, rank]`.
+A starts uniform within ±1/sqrt(in). B starts at zero.
+`lora.project(x, weights, adapters, name, alpha=64.0)` adds
+`alpha / rank * (x @ A.T) @ B.T` to the base projection in activation
+precision. Pass an empty adapter mapping for the original projection.
+A partial pair raises `KeyError`. The caller differentiates only the
+adapter mapping to keep base weights fixed. The d1-Omni projection paths
+share this layer. See `tests/layers/test_lora.py` for CPU fixtures.
