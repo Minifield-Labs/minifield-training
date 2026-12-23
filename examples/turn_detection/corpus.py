@@ -5,10 +5,12 @@ import json
 from pathlib import Path
 import re
 import tarfile
+import tempfile
 
 import numpy as np
 import numpy.typing as npt
-from scipy import signal  # type: ignore[import-untyped]
+from scipy import optimize  # type: ignore[import-untyped]
+from scipy import signal
 
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
@@ -98,12 +100,76 @@ def _groups(pairs: dict[str, Speakers]) -> list[list[str]]:
     return groups
 
 
-def partition(pairs: dict[str, Speakers]) -> dict[str, str]:
+def _by_microphone(pairs: dict[str, Speakers]) -> dict[str, str]:
+    """Keep microphone identities disjoint and minimize cross-role overlap."""
+    grouped: dict[str, list[str]] = {}
+    for session in sorted(pairs):
+        grouped.setdefault(pairs[session][0], []).append(session)
+    groups = list(grouped.values())
+    count = len(groups)
+    if count < 3:
+        raise ValueError("Need at least three distinct microphone speakers")
+
+    # Charge a split for every speaker and unordered pair it uses. Only
+    # identities spanning multiple mic groups can affect that objective.
+    linked: dict[tuple[str, ...], set[int]] = {}
+    for index, group in enumerate(groups):
+        for session in group:
+            left, right = pairs[session]
+            for key in ((left,), (right,), tuple(sorted((left, right)))):
+                linked.setdefault(key, set()).add(index)
+    shared = [members for members in linked.values() if len(members) > 1]
+    # One binary assignment per mic and split, then presence indicators
+    # for shared identities and two absolute errors in holdout size.
+    size = 3 * (count + len(shared)) + 2
+    basis = np.eye(size)
+    variables = basis[:-2].reshape(-1, 3, size)
+    mic = variables[:count]
+    sizes = np.asarray([len(group) for group in groups])
+    holdout = np.einsum("i,ijk->jk", sizes, mic[:, 1:])
+    target = len(pairs) / 10
+    constraints = [
+        optimize.LinearConstraint(mic.sum(1), 1, 1),
+        optimize.LinearConstraint(mic.sum(0), min(3, count // 3), np.inf),
+        optimize.LinearConstraint(holdout - basis[-2:], -np.inf, target),
+        optimize.LinearConstraint(holdout + basis[-2:], target, np.inf),
+    ]
+    for presence, members in zip(variables[count:], shared, strict=True):
+        for index in sorted(members):
+            constraints.append(
+                optimize.LinearConstraint(mic[index] - presence, -np.inf, 0)
+            )
+
+    # A tenth of a conversation outweighs every possible overlap saving.
+    cost = np.ones(size)
+    cost[: 3 * count] = 0
+    cost[-2:] = 10 * (2 * len(shared) + 1)
+    solution = optimize.milp(
+        cost,
+        integrality=np.arange(size) < 3 * count,
+        constraints=constraints,
+        options={"mip_rel_gap": 0.0},
+    )
+    if not solution.success:
+        raise ValueError("Could not partition microphone speakers")
+    chosen = solution.x[: 3 * count].reshape(count, 3).argmax(1)
+    return {
+        session: _SPLITS[int(split)]
+        for group, split in zip(groups, chosen, strict=True)
+        for session in group
+    }
+
+
+def partition(
+    pairs: dict[str, Speakers], *, reverse: bool = False
+) -> dict[str, str]:
     """Find the closest 80/10/10 session counts with intact speaker groups."""
     if len(pairs) < 3:
         raise ValueError("At least three conversations required")
     groups = _groups(pairs)
     if len(groups) < 3:
+        if not reverse:
+            return _by_microphone(pairs)
         # If connected speakers preclude 3 splits, still keep pairs together.
         by_pair: dict[tuple[str, ...], list[str]] = {}
         for session in sorted(pairs):
@@ -140,6 +206,12 @@ def partition(pairs: dict[str, Speakers]) -> dict[str, str]:
     }
 
 
+def _valid_session(session: str) -> bool:
+    return re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", session
+    ) is not None and not session.endswith("--1")
+
+
 def _members(
     shards: Sequence[Path], suffix: str
 ) -> Iterator[tuple[str, bytes]]:
@@ -156,10 +228,7 @@ def _members(
                 if (
                     not member.isfile()
                     or not 0 < member.size <= limit
-                    or not re.fullmatch(
-                        r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", session
-                    )
-                    or session.endswith("--1")
+                    or not _valid_session(session)
                     or session in seen
                 ):
                     raise ValueError(
@@ -207,14 +276,10 @@ def prepare(
         raise ValueError(
             f"Expected {expected_sessions} pairs, got {len(pairs)}"
         )
-    assignment = partition(pairs)
-    speakers: dict[str, set[str]] = {}
-    for session, pair in pairs.items():
-        for speaker in pair:
-            speakers.setdefault(speaker, set()).add(assignment[session])
+    assignment = partition(pairs, reverse=reverse)
     if raw.exists() and any(raw.iterdir()):
         raise ValueError("Expected an empty raw cache directory")
-    sessions: dict[str, object] = {}
+    sessions: dict[str, dict[str, object]] = {}
     for session, payload in _members(shards, ".flac"):
         if session not in pairs:
             raise ValueError(f"Missing metadata: {session}")
@@ -228,19 +293,102 @@ def prepare(
         }
     if set(sessions) != set(pairs):
         raise ValueError("Missing audio for one or more sessions")
+    return _publish(raw, sessions, pairs, assignment, reverse)
+
+
+def _publish(
+    raw: Path,
+    sessions: dict[str, dict[str, object]],
+    pairs: dict[str, Speakers],
+    assignment: dict[str, str],
+    reverse: bool,
+) -> dict[str, object]:
+    """Expose microphone leakage separately from playback-only overlap."""
+    speakers: dict[str, set[str]] = {}
+    microphones: dict[str, set[str]] = {}
+    pair_splits: dict[tuple[str, ...], set[str]] = {}
+    for session, pair in pairs.items():
+        split = assignment[session]
+        pair_splits.setdefault(tuple(sorted(pair)), set()).add(split)
+        for speaker in pair:
+            speakers.setdefault(speaker, set()).add(split)
+        for name in (pair if reverse else pair[:1]):
+            microphones.setdefault(name, set()).add(split)
     manifest: dict[str, object] = {
         "sessions": sessions,
         "reverse": reverse,
         "split_counts": {
             split: list(assignment.values()).count(split) for split in _SPLITS
         },
+        "microphone_counts": {
+            split: sum(split in values for values in microphones.values())
+            for split in _SPLITS
+        },
+        "shared_microphones": {
+            name: sorted(splits)
+            for name, splits in microphones.items()
+            if len(splits) > 1
+        },
         "shared_speakers": {
             name: sorted(splits)
             for name, splits in speakers.items()
             if len(splits) > 1
         },
+        "shared_pairs": [
+            {"speakers": pair, "splits": sorted(splits)}
+            for pair, splits in sorted(pair_splits.items())
+            if len(splits) > 1
+        ],
     }
     (raw / "manifest.json").write_text(
         json_io.canonical(manifest), encoding="utf-8"
     )
     return manifest
+
+
+def repartition(raw: Path, destination: Path) -> dict[str, object]:
+    """Hardlink recordings into a new tree on the same device."""
+    if destination.exists() or destination.resolve().is_relative_to(
+        raw.resolve()
+    ):
+        raise ValueError("Expected a new destination outside the raw tree")
+    path = files.contained_file(raw, "manifest.json")
+    manifest = json_io.object_map(json.loads(path.read_text(encoding="utf-8")))
+    reverse = manifest.get("reverse")
+    if not isinstance(reverse, bool):
+        raise ValueError("Missing perspective setting")
+    records = json_io.object_map(manifest["sessions"])
+    sessions = {key: json_io.object_map(v) for key, v in records.items()}
+    pairs: dict[str, Speakers] = {}
+    sources: dict[str, list[Path]] = {}
+    for session, record in sessions.items():
+        pair = record["speakers"]
+        split = record["split"]
+        if (
+            not _valid_session(session)
+            or split not in _SPLITS
+            or not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(isinstance(s, str) and s.strip() for s in pair)
+            or pair[0] == pair[1]
+        ):
+            raise ValueError("Invalid raw session metadata")
+        pairs[session] = (pair[0], pair[1])
+        names = [session, session + "--1"] if reverse else [session]
+        if set(json_io.object_map(record["playing_steps"])) != set(names):
+            raise ValueError("Invalid raw perspectives")
+        sources[session] = [
+            files.contained_file(raw, f"{split}/{name}.npz") for name in names
+        ]
+    assignment = partition(pairs, reverse=reverse)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
+        staged = Path(scratch) / "raw"
+        for session, split in assignment.items():
+            sessions[session]["split"] = split
+            directory = staged / split
+            directory.mkdir(parents=True, exist_ok=True)
+            for source in sources[session]:
+                (directory / source.name).hardlink_to(source)
+        result = _publish(staged, sessions, pairs, assignment, reverse)
+        staged.rename(destination)
+    return result

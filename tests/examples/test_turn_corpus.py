@@ -63,6 +63,12 @@ def test_cache_keeps_two_roles_in_the_same_split(tmp_path: Path) -> None:
     manifest = json.loads((raw / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["split_counts"] == {"train": 1, "validation": 1, "test": 1}
     assert len(manifest["shared_speakers"]) == 2
+    assert manifest["shared_microphones"] == manifest["shared_speakers"]
+    assert len(manifest["shared_pairs"]) == 1
+    relinked = tmp_path / "relinked"
+    corpus.repartition(raw, relinked)
+    for path in relinked.glob("*/*--1.npz"):
+        assert path.with_name(path.name.replace("--1", "")).exists()
     assert manifest["sessions"]["a"]["speakers"] == ["speakerA", "speakerB"]
     starts = []
     for name in ("a", "b"):
@@ -90,3 +96,68 @@ def test_unsafe_or_duplicate_metadata(tmp_path: Path, member: str) -> None:
     with pytest.raises(ValueError, match="Invalid"):
         corpus.prepare([shard], tmp_path / "raw", _decode)
     assert not (tmp_path / "escape.json").exists()
+
+
+def test_connected_graph_keeps_each_microphone_private() -> None:
+    """Shared playback mustn't force a microphone into two partitions."""
+    counts = [1] * 6 + [2] * 3 + [3] + [4] * 5 + [5] + [6] * 3
+    pairs = {
+        f"s{i}-{n}": (f"mic{i}", "playback")
+        for i, count in enumerate(counts)
+        for n in range(count)
+    }
+    split = corpus.partition(pairs)
+    assert split == corpus.partition(dict(reversed(list(pairs.items()))))
+    for name, count in (("train", 46), ("validation", 6), ("test", 6)):
+        subset = [key for key, value in split.items() if value == name]
+        assert len(subset) == count
+        mic = {pairs[key][0] for key in subset}
+        assert len(mic) >= 3
+        assert all(split[key] == name for key in pairs if pairs[key][0] in mic)
+    with pytest.raises(ValueError, match="microphone speakers"):
+        corpus.partition({str(i): ("single", "common") for i in range(5)})
+
+
+def test_repartition_minimizes_cross_role_overlap(tmp_path: Path) -> None:
+    """Three linked triples can share just the playback-only speaker."""
+    raw = tmp_path / "raw"
+    (raw / "train").mkdir(parents=True)
+    sessions = {}
+    for group in range(3):
+        for i in range(3):
+            mic = f"g{group}m{i}"
+            for other in ("shared", f"g{group}m{(i + 1) % 3}"):
+                key = f"{mic}-{other}"
+                sessions[key] = {
+                    "speakers": [mic, other],
+                    "split": "train",
+                    "steps": 1,
+                    "playing_steps": {key: 0},
+                }
+                np.savez(
+                    raw / "train" / f"{key}.npz",
+                    pcm=np.zeros(5360, np.float32),
+                    playing=np.array([False]),
+                )
+    original = json.dumps({"sessions": sessions, "reverse": False})
+    (raw / "manifest.json").write_text(original, encoding="utf-8")
+    revised = tmp_path / "revised"
+    report = corpus.repartition(raw, revised)
+    assert report["shared_microphones"] == {}
+    assert report["shared_speakers"] == {
+        "shared": ["test", "train", "validation"]
+    }
+    assert report["shared_pairs"] == []
+    assert report["microphone_counts"] == {
+        "train": 3,
+        "validation": 3,
+        "test": 3,
+    }
+    assert (raw / "manifest.json").read_text(encoding="utf-8") == original
+    for path in revised.glob("*/*.npz"):
+        assert path.samefile(raw / "train" / path.name)
+    assert len(list(revised.glob("*/*.npz"))) == len(sessions)
+    with pytest.raises(ValueError, match="destination"):
+        corpus.repartition(raw, revised)
+    with pytest.raises(ValueError, match="destination"):
+        corpus.repartition(raw, raw / "nested")

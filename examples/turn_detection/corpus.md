@@ -21,19 +21,30 @@ manifest = corpus.prepare(shards, raw, decode)
 print(manifest["split_counts"], manifest["shared_speakers"])
 ```
 
-The first pass reads metadata and assigns connected groups of speakers
-to the closest feasible 80/10/10 session counts. If fewer than 3 groups
-exist, it keeps unordered pairs together where possible, then falls back
-to whole conversations. Review every cross-split speaker recorded in
-`manifest.json`. The second pass decodes one stereo recording at a time.
-No archive member is extracted to disk.
+The first pass groups sessions by connected speakers. If fewer than 3
+groups exist, the default groups every recording of a channel 0 speaker
+in one split. Each split gets at least 3 microphone speakers when there
+are 9 or more. With fewer speakers the minimum is one third of the
+speaker count, rounded down. The assignment minimizes deviations from
+10% of conversations in each holdout. Among equal counts it minimizes
+extra split memberships of speakers and unordered pairs.
+
+The second pass decodes one stereo recording at a time. No archive
+member is extracted to disk.
 
 A one-sided 97-tap FIR filters 48 kHz stereo before decimation to 16 kHz.
 Both channels retain the 1 ms delay. Each `<split>/<session>.npz` stores
 channel 0 as mono float32 `pcm` of length `5120 * T + 240`, with a 15 ms
 tail for the final spectral window. No partial step or filter tail is
 padded. Set `reverse=True` to also write channel 1 as
-`<session>--1.npz` in the same split.
+`<session>--1.npz` in the same split. Both voices then enter the model.
+If connected speakers preclude 3 splits in this mode, keep unordered
+pairs together where possible, then use whole sessions.
+
+Review `microphone_counts` and `shared_microphones` in the manifest.
+The broader `shared_speakers` includes playback participants, whose
+channel supplies only an activity bit in the default mode. The
+`shared_pairs` list reports pairs spanning more than one split.
 
 `playing` holds T booleans. Two adjacent 20 ms frames on the opposite
 channel must exceed the adaptive RMS threshold within a 320 ms interval.
@@ -43,3 +54,12 @@ is a proxy for assistant activity. It supplies no human state labels.
 
 Treat the manifest as the completion marker. `tests/examples/test_turn_corpus.py`
 covers the split, safe archive handling, causal alignment and role reversal.
+
+## Reassign existing recordings
+
+Call `corpus.repartition(raw, destination)` on the Colab runtime to
+apply the current assignment to an existing raw cache. Supply a fresh
+sibling path on the same local filesystem. The function writes a new
+manifest and hardlinks the original NPZ files. Keep both trees immutable.
+Use fresh teacher and feature directories because the split path enters
+each session's cache identity.
