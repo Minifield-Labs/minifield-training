@@ -6,6 +6,10 @@ Select a Python 3.12 or 3.13 CPU runtime and run all cells. Its default
 the checkpoint in a new process, finishes the second update and reloads
 the exported adapter. It uses temporary runtime storage.
 
+Each run reinstalls the wheel and compares its Python files with the
+pinned checkout. The preflight prints package versions and visible
+devices, then runs a small matrix multiply on accelerated stages.
+
 ## Prepare the experiment
 
 The notebook checks out a pinned Git commit before installing the
@@ -40,7 +44,13 @@ hardware between stages as listed below.
 | `tpu-train` | TPU v6e | Resume the run, validate each epoch and export the selected adapter |
 | `tpu-test` | TPU v6e | Compare the selected adapter with the base model on held-out conversations |
 
+The notebook verifies 46/6/6 sessions with 13/3/3 distinct microphone
+speakers across train, validation and test. For older raw caches, see
+[repartitioning](corpus.md#reassign-existing-recordings). Training checks
+that the feature manifest contains exactly the reviewed session paths.
+
 The CUDA and feature smoke stages use separate cache directories.
+Teacher smoke reports new steps per second including startup and I/O.
 Rerun interrupted preparation stages to reuse verified sessions.
 The [training guide](training.md) describes the rank-32 recipe and
 checkpoint identities. Keep the same device count for probe and resume.

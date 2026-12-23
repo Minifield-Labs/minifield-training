@@ -25,6 +25,47 @@ def _cells() -> list[str]:
     ]
 
 
+def _cache(root: Path) -> None:
+    sessions = {}
+    paths = {}
+    counts = {"train": 46, "validation": 6, "test": 6}
+    mics = {"train": 13, "validation": 3, "test": 3}
+    for name, count in counts.items():
+        for i in range(count):
+            key = f"{name}{i}"
+            sessions[key] = {
+                "speakers": [f"{name}{i%mics[name]}", "playback"],
+                "playing_steps": {key: 0},
+                "split": name,
+                "steps": 24,
+            }
+            paths[f"{name}/{key}.npz"] = "fixture"
+    manifest = dict(
+        sessions=sessions,
+        split_counts=counts,
+        microphone_counts=mics,
+        reverse=False,
+        shared_microphones={},
+    )
+    for directory, data in [
+        ("datasets/raw", manifest),
+        ("datasets/features", paths),
+        (
+            "runs/smoke/teacher-labels",
+            {
+                path: value
+                for path, value in paths.items()
+                if path.endswith(("train0.npz", "validation0.npz", "test0.npz"))
+            },
+        ),
+    ]:
+        target = root / directory
+        target.mkdir(parents=True)
+        (target / "manifest.json").write_text(
+            json.dumps(data), encoding="utf-8"
+        )
+
+
 @pytest.mark.parametrize(
     "stage",
     (
@@ -56,6 +97,7 @@ def test_stage_boundaries(
     assert variables["STAGE"] == stage
     root = variables["ROOT"]
     root.mkdir(parents=True)
+    _cache(root)
     (root / "teacher-manifest.sha256").write_text("a" * 64, encoding="utf-8")
     if stage == "tpu-test":
         adapter = variables["OUTPUT"] / "adapter"
@@ -87,12 +129,18 @@ def test_stage_boundaries(
     assert "--no-checkout" in calls[0][0]
     assert calls[1][0][-2:] == ["--detach", variables["REVISION"]]
     invoked = [(args, kw) for args, kw in calls if "env" in kw]
+    assert any("--reinstall-package" in call for call, _ in calls)
+    preflight, options = invoked.pop(0)
+    assert options["input"] is None and "HF_TOKEN" not in options["env"]
+    compile(preflight[preflight.index("-c") + 1], "preflight", "exec")
     assert len(invoked) == (2 if stage in ("cpu-smoke", "tpu-smoke") else 1)
     for args, kw in invoked:
         assert sentinel not in repr(args)
         assert "HF_TOKEN" not in kw["env"]
         assert (kw["input"] == sentinel) == (stage == "data")
-        assert (kw["env"]["JAX_PLATFORMS"] == "tpu") == stage.startswith("tpu")
+        assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == stage.startswith(
+            "tpu"
+        )
         if stage == "data":
             compile(args[args.index("-c") + 1], "data", "exec")
         else:
@@ -105,3 +153,19 @@ def test_stage_boundaries(
             assert args[-2:] == ["--max-steps", "2"]
         if stage == "cpu-smoke":
             assert "--smoke" in args and str(root) not in repr(args)
+
+    if stage == "data":
+        raw = variables["RAW"]
+        path = raw / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        del manifest["shared_microphones"]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="microphone-disjoint"):
+            variables["check_split"](raw)
+        manifest["shared_microphones"] = {}
+        for row in manifest["sessions"].values():
+            if row["speakers"][0] == "test0":
+                row["speakers"][0] = "train0"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="microphone-disjoint"):
+            variables["check_split"](raw)
