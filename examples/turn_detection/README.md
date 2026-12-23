@@ -10,6 +10,11 @@ Each run reinstalls the wheel and compares its Python files with the
 pinned checkout. The preflight prints package versions and visible
 devices, then runs a small matrix multiply on accelerated stages.
 
+Each TPU stage using real data streams child output to Colab and
+`runs/<stage>-<timestamp>.log` on Drive. The log includes the preflight,
+progress and errors. Synthetic runs and CPU stages skip the Drive log.
+The credential-bearing data download uses a separate input pipe.
+
 ## Prepare the experiment
 
 The notebook checks out a pinned Git commit before installing the

@@ -83,7 +83,10 @@ def _cache(root: Path) -> None:
     ),
 )
 def test_stage_boundaries(
-    stage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    stage: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Exercise the notebook's control flow without Drive, network or jobs."""
     settings, setup, *stages = _cells()
@@ -114,6 +117,21 @@ def test_stage_boundaries(
     def capture(command: list[object], **kwargs: Any) -> None:
         calls.append((list(map(str, command)), kwargs))
 
+    popen = subprocess.Popen
+
+    def emit(command: list[object], **kwargs: Any) -> subprocess.Popen[str]:
+        capture(command, **kwargs)
+        assert kwargs["stderr"] == subprocess.STDOUT
+        assert kwargs["stdout"] == subprocess.PIPE
+        kwargs["cwd"] = tmp_path
+        source = (
+            "import sys; print('progress'); print('detail', file=sys.stderr)"
+        )
+        if "--fail" in command:
+            source += "; sys.exit(7)"
+        return popen([sys.executable, "-u", "-c", source], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", emit)
     monkeypatch.setattr(subprocess, "run", capture)
     monkeypatch.setattr(
         subprocess,
@@ -132,13 +150,13 @@ def test_stage_boundaries(
     invoked = [(args, kw) for args, kw in calls if "env" in kw]
     assert any("--reinstall-package" in call for call, _ in calls)
     preflight, options = invoked.pop(0)
-    assert options["input"] is None and "HF_TOKEN" not in options["env"]
+    assert options.get("input") is None and "HF_TOKEN" not in options["env"]
     compile(preflight[preflight.index("-c") + 1], "preflight", "exec")
     assert len(invoked) == (2 if stage in ("cpu-smoke", "tpu-smoke") else 1)
     for args, kw in invoked:
         assert sentinel not in repr(args)
         assert "HF_TOKEN" not in kw["env"]
-        assert (kw["input"] == sentinel) == (stage == "data")
+        assert (kw.get("input") == sentinel) == (stage == "data")
         tpu = stage.startswith(("tpu", "teacher", "features"))
         assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == tpu
         assert ("--runtime" in args) == stage.startswith("teacher")
@@ -159,6 +177,25 @@ def test_stage_boundaries(
             assert args[-2:] == ["--max-steps", "2"]
         if stage == "cpu-smoke":
             assert "--smoke" in args and str(root) not in repr(args)
+
+    captured = capsys.readouterr().out
+    assert sentinel not in captured
+    assert ("progress\ndetail\n" in captured) == (stage != "data")
+    logs = list((root / "runs").glob("*.log"))
+    if (
+        stage.startswith(("teacher", "features", "tpu"))
+        and stage != "tpu-smoke"
+    ):
+        (log,) = logs
+        assert log.name.startswith(stage + "-")
+        assert log.read_text(encoding="utf-8") == "progress\ndetail\n" * 2
+    else:
+        assert not logs
+    if stage == "teacher-smoke":
+        with pytest.raises(subprocess.CalledProcessError) as failure:
+            variables["run"]("--fail")
+        assert failure.value.returncode == 7
+        assert logs[0].read_text(encoding="utf-8") == "progress\ndetail\n" * 3
 
     if stage == "data":
         raw = variables["RAW"]
