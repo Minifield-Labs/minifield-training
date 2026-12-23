@@ -49,6 +49,11 @@ The frozen BF16 text tower and projector use the pinned release. The adapter
 starts with a zero residual. The baseline uses those initial parameters and
 the same answer slots as the trained model. See [evaluation](evaluation.md).
 
+The readout promotes each selected slot to FP32 before projecting it
+onto the 8 tied vocabulary rows. This keeps scores such as 1 and
+1.0009765625 distinct when the underlying activations use BF16.
+`tests/models/test_d1_text.py` checks that pair exactly.
+
 Each row scores up to 32 intervals with up to 8 earlier intervals as history.
 The default is 1 row per device, 1 microbatch and rank 32 with alpha 64.
 Use `--rows`, `--microbatches`, `--epochs` and `--rank` to vary the recipe.

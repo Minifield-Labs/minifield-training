@@ -139,6 +139,26 @@ def test_causal_selected_logits() -> None:
             )
 
 
+def test_bf16_options_keep_sub_ulp_difference() -> None:
+    """A BF16 dot would round both tied option scores to exactly 1."""
+    cfg = text.Config(
+        hidden=4, heads=1, kv_heads=1, intermediate=4, vocab=2, layers=("conv",)
+    )
+    base = {
+        name: jnp.zeros(shape, jnp.bfloat16)
+        for name, shape in text.shapes(cfg).items()
+    }
+    # Zero branches leave the four equal residual channels unchanged.
+    base[_ROOT + "embedding_norm.weight"] = jnp.ones(4, jnp.bfloat16)
+    base[_ROOT + "embed_tokens.weight"] = jnp.array(
+        [[1, 0, 0, 0], [1, 1 / 1024, 0, 0]], jnp.bfloat16
+    )
+    hidden = jnp.full((1, 1, 4), 256, jnp.bfloat16)
+    slots = jnp.array([[0]])
+    scores = text.logits(cfg, base, {}, hidden, slots, jnp.arange(2))
+    np.testing.assert_array_equal(scores, [[[1.0, 1.0 + 1 / 1024]]])
+
+
 def test_every_projection_receives_gradients() -> None:
     """The first backward pass updates B and the next reaches both factors."""
     base = _fixture()

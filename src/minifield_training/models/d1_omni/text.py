@@ -252,6 +252,7 @@ def logits(
     normalized = normalization.rms_norm(
         selected, base[_PREFIX + "embedding_norm.weight"], _EPS
     )
-    return linear.full_linear(normalized, embed(base, choices)).astype(
-        jnp.float32
+    # Promote before the dot so nearby option scores stay distinct.
+    return linear.full_linear(
+        normalized.astype(jnp.float32), embed(base, choices)
     )
