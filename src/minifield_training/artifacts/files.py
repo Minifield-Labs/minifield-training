@@ -5,6 +5,7 @@ import dataclasses
 from pathlib import Path
 from pathlib import PureWindowsPath
 import re
+import tempfile
 
 from minifield_training.core import json_io
 
@@ -83,3 +84,11 @@ def verify(
     if expected_paths is not None and set(result) != expected_paths:
         raise ValueError("Artifact file inventory mismatch")
     return result
+
+
+def write_json(path: Path, value: object) -> None:
+    """Publish a complete canonical JSON file with a same-volume rename."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        staged.write_text(json_io.canonical(value), encoding="utf-8")
+        staged.replace(path)

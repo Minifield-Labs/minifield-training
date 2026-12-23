@@ -287,10 +287,7 @@ def run(
         for file in destination.glob("*/*.npz")
     }:
         raise ValueError("Unexpected sessions in the output cache")
-    with tempfile.TemporaryDirectory(dir=destination) as staging:
-        manifest = Path(staging) / "manifest.json"
-        manifest.write_text(json_io.canonical(completed), encoding="utf-8")
-        manifest.replace(destination / manifest.name)
+    files.write_json(destination / "manifest.json", completed)
 
 
 def main() -> None:

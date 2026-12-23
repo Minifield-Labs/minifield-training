@@ -29,3 +29,8 @@ artifacts after admission; callers own immutable storage.
 
 The executable dependency policy is [architecture.toml](../../../architecture.toml).
 Document each added public contract, consumer, example, and test here.
+
+`files.write_json(path, value)` stages canonical UTF-8 JSON under the
+existing parent directory and replaces the destination in one rename.
+The caller owns single-writer coordination. A failed write leaves the
+previous file intact. See `tests/artifacts/test_files.py`.

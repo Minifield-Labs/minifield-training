@@ -85,3 +85,22 @@ def test_invalid_digest_is_rejected(tmp_path: Path) -> None:
     (tmp_path / "data").write_bytes(b"abc")
     with pytest.raises(ValueError, match="Invalid SHA-256"):
         files.verify(tmp_path, [files.FileEntry("data", "sha256:abc")])
+
+
+def test_metadata_publish_preserves_previous_file_on_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial write must leave the last complete record untouched."""
+    path = tmp_path / "run.json"
+    files.write_json(path, {"step": 1})
+
+    def interrupt(destination: Path, text: str, *, encoding: str) -> int:
+        with destination.open("w", encoding=encoding) as output:
+            output.write(text[:2])
+        raise OSError("Interrupted save")
+
+    monkeypatch.setattr(Path, "write_text", interrupt)
+    with pytest.raises(OSError, match="Interrupted save"):
+        files.write_json(path, {"step": 2})
+    assert path.read_text(encoding="utf-8") == '{"step":1}'
+    assert list(tmp_path.iterdir()) == [path]
