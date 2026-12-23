@@ -144,3 +144,11 @@ internal boundaries to mark; MagicBox's notebook compiles it ahead of time.
 transactional `adamw.make_transaction`. `RunConfig(...,
 keep_checkpoints=2)` deletes all but the newest checkpoints after each save
 (`None` keeps every one), so long runs stay within a bounded output size.
+
+`step.make_adapter_step(base, loss_terms, inventory, config, ...)` supplies
+`loss_terms(base, adapters, batch)` with frozen weights as explicit JIT
+arguments. The donated state, inventory, moments, gradients and checkpoint
+contain only the adapters. Replicate base weights on the data mesh before
+construction and bind their immutable identity into the checkpoint cursor.
+`tests/engine/test_step.py` exercises dynamic BF16 inputs, analytical gradients,
+AOT lowering and a committed update with FP32 adapter masters.

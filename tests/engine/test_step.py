@@ -423,3 +423,36 @@ def test_ahead_of_time_compile_serves_the_first_update(
     assert bool(result.committed)
     compiled_at_update = "Finished XLA compilation of jit(step)" in caplog.text
     assert compiled_at_update is not ahead_of_time
+
+
+def test_adapter_step_keeps_dynamic_base_outside_state() -> None:
+    """A frozen BF16 intercept affects the gradient without an Adam slot."""
+    inventory = parameters.build_inventory(
+        {"weight": ()}, format_id="adapter/1", decayed_names=frozenset()
+    )
+    initial = adamw.initialize_state({"weight": jnp.float32(2)}, inventory)
+    base = {"frozen": jnp.asarray([1], dtype=jnp.bfloat16)}
+
+    def objective(
+        fixed: dict[str, jax.Array],
+        trainable: dict[str, jax.Array],
+        batch: dict[str, jax.Array],
+    ) -> tuple[jax.Array, jax.Array]:
+        return _terms(trainable | fixed, batch)
+
+    update = step.make_adapter_step(
+        base, objective, inventory, adamw.AdamWConfig(0.1, clip_norm=100)
+    )
+    batch, active = _batch(), np.asarray([True, True])
+    _, _, gradient = update.gradient(
+        initial["params"], {key: value[0] for key, value in batch.items()}
+    )
+    assert set(gradient) == {"weight"}
+    np.testing.assert_allclose(gradient["weight"], 6)
+    lowered = update.lower(initial, batch, active)
+    assert lowered.in_avals[0][0]["frozen"].dtype == jnp.bfloat16
+    result = update(initial, batch, active)
+    assert bool(result.committed)
+    assert set(result.state["m"]) == {"weight"}
+    np.testing.assert_allclose(result.state["m"]["weight"], 3.5, rtol=1e-6)
+    np.testing.assert_array_equal(base["frozen"], [1])
