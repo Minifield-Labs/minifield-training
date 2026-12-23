@@ -66,7 +66,9 @@ target contributes one KL term. An available human annotation adds one NLL.
 Rerun against the same output directory to resume. Checkpoints contain FP32
 adapter weights, both moments, step and data cursor. The reader verifies run,
 optimizer, source and cache identity. Epoch validation selects the highest
-human macro F1 when annotations exist, otherwise teacher agreement macro F1.
+teacher agreement macro F1. Choose `--select-human` at run creation to use
+human validation macro F1. Check label coverage before opting in. The setting
+is part of the run identity. A missing validation label set rejects that mode.
 Two consecutive epochs without improvement stop training. The selected epoch
 is exported to `adapter/` and reloaded for exact tensor verification.
 After comparing candidates on validation, rerun the chosen command with
@@ -81,3 +83,9 @@ run, element for element.
 
 `events.jsonl` records the visible device count and device kind on each
 invocation alongside the cursor and number of trainable parameters.
+
+The adapter belongs only to the turn task. Keep all ordinary d1 decisions
+on the original base with an empty adapter mapping. The CPU fixture scores
+a text-only decision before and after adapter updates and requires identical
+base logits. Run metadata and evaluation metrics use staged JSON writes.
+Synthetic smoke metrics use a separate `synthetic_` prefix.

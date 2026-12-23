@@ -15,6 +15,7 @@ import numpy as np
 from examples.turn_detection import evaluate
 from examples.turn_detection import train_data
 from examples.turn_detection import train_model
+from minifield_training.artifacts import files
 from minifield_training.batching import dense
 from minifield_training.checkpoints import bundle
 from minifield_training.checkpoints import discovery
@@ -49,6 +50,16 @@ class Settings:
     learning_rate: float = 1e-4
     microbatches: int = 1
     smoke: bool = False
+    select_human: bool = False
+
+    @property
+    def metric(self) -> str:
+        """Use independent annotations for selection only by explicit opt-in."""
+        return (
+            "human_student/macro_f1"
+            if self.select_human
+            else "agreement/macro_f1"
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -166,6 +177,8 @@ def prepare(
     """Bind the same training code to a tiny fixture or verified real model."""
     mesh = _mesh(platform, settings.rows)
     if settings.smoke:
+        if settings.select_human:
+            raise ValueError("Synthetic fixtures have no human annotations")
         cfg, layout, base = train_model.tiny()
         records = train_data.tiny(settings.rows)
         digest = hashlib.sha256(b"synthetic-turn-v1").hexdigest()
@@ -175,6 +188,10 @@ def prepare(
         records, digest = train_data.read(
             data, settings.steps, settings.context
         )
+        if settings.select_human and not any(
+            np.any(row.labels >= 0) for row in records["validation"]
+        ):
+            raise ValueError("Human selection requires validation annotations")
         cfg, layout, base = train_model.load(model)
     batches = train_data.batches(
         settings.rows,
@@ -195,7 +212,7 @@ def prepare(
         if description.read_text(encoding="utf-8") != encoded:
             raise ValueError("Run settings, source or data changed")
     else:
-        description.write_text(encoded, encoding="utf-8")
+        files.write_json(description, metadata)
     text_key, audio_key = jax.random.split(jax.random.key(settings.seed))
     initial = text.init_lora(cfg, text_key, settings.rank) | audio.init_lora(
         base, audio_key, rank=settings.rank
@@ -240,6 +257,7 @@ def prepare(
             batches, shape=dataclasses.replace(batches.shape, microbatches=1)
         ),
         output / "evaluations",
+        synthetic=settings.smoke,
     )
     return Run(
         settings,
@@ -343,6 +361,7 @@ def train(
         {
             "device_count": float(jax.device_count()),
             "device_kind": jax.devices()[0].device_kind,
+            "selection_metric": run.settings.metric,
             "trainable": float(run.inventory.trainable_parameter_count),
             "next_update": float(cursor.next_batch),
             "epoch_size": float(run.epoch_size),
@@ -371,9 +390,7 @@ def train(
             if cursor.next_batch != target:
                 raise ValueError("Missing validation for a previous epoch")
             metrics = run.score(name, "validation", current["params"])
-        scores[target] = metrics.get(
-            "human_student/macro_f1", metrics["agreement/macro_f1"]
-        )
+        scores[target] = metrics[run.settings.metric]
         best = max(scores, key=scores.__getitem__)
         if target - best >= 2 * run.epoch_size:
             break
@@ -388,6 +405,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--test", action="store_true")
+    parser.add_argument("--select-human", action="store_true")
     parser.add_argument("--platform", choices=("cpu", "tpu"), default="cpu")
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--rank", type=int, default=32)
@@ -398,7 +416,13 @@ def main() -> None:
     rows = args.rows or jax.device_count()
     if args.smoke:
         settings = Settings(
-            rows, rank=2, steps=3, context=1, epochs=1, smoke=True
+            rows,
+            rank=2,
+            steps=3,
+            context=1,
+            epochs=1,
+            smoke=True,
+            select_human=args.select_human,
         )
     else:
         settings = Settings(
@@ -406,6 +430,7 @@ def main() -> None:
             rank=args.rank,
             epochs=args.epochs,
             microbatches=args.microbatches,
+            select_human=args.select_human,
         )
     run = prepare(
         settings, args.output, args.platform, model=args.model, data=args.data

@@ -10,8 +10,8 @@ from numpy.typing import NDArray
 
 from examples.turn_detection import train_data
 from examples.turn_detection import train_model
+from minifield_training.artifacts import files
 from minifield_training.batching import dense
-from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 type Forward = Callable[
@@ -95,6 +95,7 @@ class Evaluator:
     base: types.Parameters
     batches: dense.DenseBatchStrategy[train_data.Window]
     directory: Path
+    synthetic: bool = False
 
     def score(
         self,
@@ -140,14 +141,13 @@ class Evaluator:
         proposed = scores.argmax(-1).astype(np.int32)
         target = teacher.argmax(-1).astype(np.int32)
         metrics = {}
+        origin = "synthetic" if self.synthetic else "human"
         for prefix, ref, pred in (
             ("agreement", target, proposed),
-            ("human_student", labels, proposed),
-            ("human_teacher", labels, target),
+            (f"{origin}_student", labels, proposed),
+            (f"{origin}_teacher", labels, target),
         ):
             for key, value in compare(ref, pred, playing, starts).items():
                 metrics[f"{prefix}/{key}"] = value
-        (self.directory / f"{name}.json").write_text(
-            json_io.canonical(metrics), encoding="utf-8"
-        )
+        files.write_json(self.directory / f"{name}.json", metrics)
         return metrics
