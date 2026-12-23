@@ -1,0 +1,238 @@
+"""d1-Omni audio tower and projector over complete 80 ms windows."""
+
+import jax
+import jax.numpy as jnp
+
+from minifield_training.kernels import bidirectional
+from minifield_training.kernels import linear
+from minifield_training.kernels import normalization
+from minifield_training.kernels import types
+from minifield_training.layers import attention
+from minifield_training.layers import convolution
+from minifield_training.layers import feed_forward
+from minifield_training.layers import lora
+
+_ENCODER = "model.audio_encoder."
+_PROJECTOR = "model.audio_projector."
+_ATTENTION = frozenset((2, 5, 8, 11, 14, 15, 16))
+_LAYERS = 17
+_WINDOW = 32
+_EPS = 1e-5
+# Each attention layer adds 31 left tokens and each short conv adds 2.
+# One more token covers the downsampler's seven frames to the left.
+LEFT_TOKENS = (
+    1 + len(_ATTENTION) * (_WINDOW - 1) + (_LAYERS - len(_ATTENTION)) * 2
+)
+
+
+def projector_shapes(
+    audio_width: int = 768, text_width: int = 2048
+) -> dict[str, tuple[int, ...]]:
+    """Return the checkpoint tensors between the two towers."""
+    return {
+        _PROJECTOR + "layer_norm.weight": (audio_width,),
+        _PROJECTOR + "layer_norm.bias": (audio_width,),
+        _PROJECTOR + "linear_1.weight": (text_width, audio_width),
+        _PROJECTOR + "linear_1.bias": (text_width,),
+        _PROJECTOR + "linear_2.weight": (text_width, text_width),
+        _PROJECTOR + "linear_2.bias": (text_width,),
+    }
+
+
+def init_lora(
+    weights: types.Parameters, key: jax.Array, *, rank: int = 32
+) -> types.Parameters:
+    """Initialize low-rank updates only for the two projector matrices."""
+    shapes = {
+        name: weight.shape
+        for name, weight in weights.items()
+        if name.startswith(_PROJECTOR + "linear_") and name.endswith(".weight")
+    }
+    if len(shapes) != 2:
+        raise ValueError("Expected both audio projection matrices")
+    return lora.init(shapes, key, rank=rank)
+
+
+def project(
+    weights: types.Parameters,
+    features: jax.Array,
+    adapters: types.Parameters | None = None,
+    *,
+    alpha: float = 64.0,
+) -> jax.Array:
+    """Map [..., audio width] to [..., text width] at the base precision."""
+    gain = weights[_PROJECTOR + "layer_norm.weight"]
+    hidden = bidirectional.layer_norm(
+        features.astype(gain.dtype),
+        gain,
+        weights[_PROJECTOR + "layer_norm.bias"],
+    )
+    for index in (1, 2):
+        prefix = f"{_PROJECTOR}linear_{index}."
+        hidden = (
+            lora.project(
+                hidden, weights, adapters or {}, prefix + "weight", alpha=alpha
+            )
+            + weights[prefix + "bias"]
+        )
+        if index == 1:
+            hidden = jax.nn.gelu(hidden, approximate=False)
+    return hidden
+
+
+def encoder_shapes() -> dict[str, tuple[int, ...]]:
+    """Return the pinned 17-layer LFM2 speech tower's flat tensor inventory."""
+    shapes: dict[str, tuple[int, ...]] = {}
+    for op in (
+        "conv_in",
+        "conv_mid",
+        "lin_mid",
+        "conv_end",
+        "lin_end",
+        "lin_out",
+    ):
+        prefix = f"{_ENCODER}downsample.{op}."
+        kernel: tuple[int, ...] = (
+            (256, 1, 3, 3) if op.startswith("conv") else (256, 256, 1, 1)
+        )
+        if op == "lin_out":
+            kernel = (768, 4096, 1)
+        shapes[prefix + "weight"] = kernel
+        shapes[prefix + "bias"] = (kernel[0],)
+    shapes[_ENCODER + "lfm.embedding_norm.weight"] = (768,)
+    for index in range(_LAYERS):
+        prefix = f"{_ENCODER}lfm.layers.{index}."
+        shapes[prefix + "operator_norm.weight"] = (768,)
+        shapes[prefix + "ffn_norm.weight"] = (768,)
+        for name in ("w1", "w2", "w3"):
+            shapes[prefix + f"feed_forward.{name}.weight"] = (
+                (768, 1792) if name == "w2" else (1792, 768)
+            )
+        if index in _ATTENTION:
+            for name in ("q", "k", "v", "out"):
+                size = 384 if name in ("k", "v") else 768
+                shapes[prefix + f"self_attn.{name}_proj.weight"] = (size, 768)
+            for name in ("q", "k"):
+                shapes[prefix + f"self_attn.{name}_layernorm.weight"] = (96,)
+        else:
+            shapes[prefix + "conv.in_proj.weight"] = (2304, 768)
+            shapes[prefix + "conv.conv.weight"] = (768, 1, 3)
+            shapes[prefix + "conv.out_proj.weight"] = (768, 768)
+    return shapes
+
+
+def downsample(weights: types.Parameters, mel: jax.Array) -> jax.Array:
+    """Reduce [batch, 128, 8*tokens] to [batch, tokens, width] without flush."""
+    if (
+        mel.ndim != 3
+        or mel.shape[1] != 128
+        or not mel.shape[2]
+        or mel.shape[2] % 8
+    ):
+        raise ValueError(
+            "Expected [batch, 128, 8 * tokens] complete mel frames"
+        )
+    params = types.slice_parameters(weights, _ENCODER + "downsample.")
+    hidden = mel[:, None].astype(params["conv_in.weight"].dtype)
+    for op in ("conv_in", "conv_mid", "lin_mid", "conv_end", "lin_end"):
+        spatial = op.startswith("conv")
+        hidden = (
+            jax.lax.conv_general_dilated(
+                hidden,
+                params[op + ".weight"],
+                window_strides=(2, 2) if spatial else (1, 1),
+                padding=((1, 1), (1, 1)) if spatial else "VALID",
+                feature_group_count=hidden.shape[1] if spatial else 1,
+                precision=jax.lax.Precision.HIGHEST,
+            )
+            + params[op + ".bias"][:, None, None]
+        )
+        if op in ("conv_in", "lin_mid", "lin_end"):
+            hidden = jax.nn.silu(hidden)
+    # Keep the released [channel, frequency] flattening order.
+    flat = hidden.reshape(hidden.shape[0], -1, hidden.shape[-1]).swapaxes(1, 2)
+    return (
+        linear.full_linear(flat, params["lin_out.weight"][..., 0])
+        + params["lin_out.bias"]
+    )
+
+
+def encode(
+    weights: types.Parameters, mel: jax.Array, offset: jax.Array | int = 0
+) -> jax.Array:
+    """Encode complete mel frames with causal attention and absolute RoPE."""
+    hidden = downsample(weights, mel)
+    mask = jnp.ones(hidden.shape[:2], dtype=jnp.bool_)
+    positions = jnp.arange(hidden.shape[1]) + offset
+    for index in range(_LAYERS):
+        block = types.slice_parameters(
+            weights, f"{_ENCODER}lfm.layers.{index}."
+        )
+        ffn = feed_forward.FeedForwardWeights(
+            block["ffn_norm.weight"],
+            block["feed_forward.w1.weight"],
+            block["feed_forward.w3.weight"],
+            block["feed_forward.w2.weight"],
+        )
+        norm = block["operator_norm.weight"]
+        if index in _ATTENTION:
+            attn = types.slice_parameters(block, "self_attn.")
+            hidden = attention.attention_block(
+                hidden,
+                attention.AttentionWeights(
+                    norm,
+                    attn["q_proj.weight"],
+                    attn["k_proj.weight"],
+                    attn["v_proj.weight"],
+                    attn["out_proj.weight"],
+                    attn["q_layernorm.weight"],
+                    attn["k_layernorm.weight"],
+                ),
+                ffn,
+                mask,
+                head_dim=attn["q_layernorm.weight"].shape[0],
+                rope_theta=1_000_000.0,
+                eps=_EPS,
+                backend="dense",
+                window=_WINDOW,
+                positions=positions,
+            )
+        else:
+            conv = types.slice_parameters(block, "conv.")
+            hidden = convolution.conv_block(
+                hidden,
+                convolution.ConvWeights(
+                    norm,
+                    conv["in_proj.weight"],
+                    conv["conv.weight"][:, 0],
+                    conv["out_proj.weight"],
+                ),
+                ffn,
+                mask,
+                kernel_size=3,
+                eps=_EPS,
+            )
+    return normalization.rms_norm(
+        hidden, weights[_ENCODER + "lfm.embedding_norm.weight"], _EPS
+    )
+
+
+def log_mel(waveform: jax.Array, filters: jax.Array) -> jax.Array:
+    """Return [128, frames] for complete, uncentered 16 kHz mono windows."""
+    if waveform.ndim != 1 or waveform.size < 400 or (waveform.size - 400) % 160:
+        raise ValueError(
+            "Expected mono samples ending at a complete STFT window"
+        )
+    if filters.shape != (201, 128):
+        raise ValueError("Expected a 201 by 128 Slaney filter bank")
+    index = jnp.arange(400)
+    starts = jnp.arange(0, waveform.size - 399, 160)
+    frames = waveform.astype(jnp.float32)[starts[:, None] + index]
+    window = jnp.sin(jnp.pi * index / 400) ** 2
+    power = jnp.abs(jnp.fft.rfft(frames * window)) ** 2
+    mel = jnp.matmul(
+        filters.astype(jnp.float32).T,
+        power.T,
+        precision=jax.lax.Precision.HIGHEST,
+    )
+    return (jnp.log10(jnp.maximum(mel, 1e-12)) + 4) / 4
