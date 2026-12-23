@@ -208,16 +208,23 @@ def dense_causal_attention(
     key: jax.Array,
     value: jax.Array,
     attention_mask: jax.Array,
+    *,
+    window: int | None = None,
 ) -> jax.Array:
     """Apply causal attention with a fully materialized score grid.
 
     Key and value heads are repeated to match the query head count, then each
-    query attends to keys that are both causal and mask-active. Scores and
+    query attends to keys that are both causal and mask-active within the
+    last ``window`` positions, including itself, or all history. Scores and
     softmax run in float32 with ``Precision.HIGHEST`` matmuls; probabilities
     are cast back to the query dtype before the value reduction.
     """
     positions = jnp.arange(query.shape[1])
     valid = (positions[:, None] >= positions[None, :])[None, None, :, :]
+    if window is not None:
+        if window < 1:
+            raise ValueError("Attention window must be positive")
+        valid &= positions[:, None] - positions[None, :] < window
     valid &= attention_mask[:, None, None, :].astype(bool)
     return _dense_attention(query, key, value, valid)
 
@@ -566,8 +573,15 @@ def causal_attention(
     attention_mask: jax.Array,
     *,
     backend: str,
+    window: int | None = None,
 ) -> jax.Array:
     """Apply causal attention on ``dense``, ``cudnn``, or ``splash``."""
+    if window is not None:
+        if backend != "dense":
+            raise ValueError("Windowed causal attention requires dense")
+        return dense_causal_attention(
+            query, key, value, attention_mask, window=window
+        )
     try:
         return _CAUSAL_BACKENDS[backend](query, key, value, attention_mask)
     except KeyError:

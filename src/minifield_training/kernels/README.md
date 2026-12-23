@@ -161,3 +161,19 @@ query outputs unspecified, since nothing reads them; Splash zeroes them. CPU
 tests compare Splash in interpret mode with the dense path on active tokens,
 packed and padded, global and local, with grouped KV heads. TPU speed and
 memory are unmeasured.
+
+### Causal windows and partial rotation
+
+`dense_causal_attention(..., window=32)` and
+`causal_attention(..., backend="dense", window=32)` admit the current
+token and up to 31 preceding positions. Masked keys stay excluded.
+`window=None` keeps the original full history. Other backends reject a
+specified window. The d1-Omni text and audio stacks use dense windows.
+
+`rotary.apply_rotary(..., head_dim=128, rope_theta=1e6, pairs=32,
+accumulate_fp32=True)` rotates only the first 32 pairs using frequencies
+for the full 128 channels and leaves the remaining pairs unchanged.
+The d1-Omni text stack uses the FP32 option to round cosine and sine to
+activation precision, then multiply and add in FP32 before casting back.
+`tests/kernels/test_causal_window.py` covers CPU mask boundaries, gradients,
+frequency progressions and partial rotation.

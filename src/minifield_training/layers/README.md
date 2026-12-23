@@ -106,3 +106,9 @@ precision. Pass an empty adapter mapping for the original projection.
 A partial pair raises `KeyError`. The caller differentiates only the
 adapter mapping to keep base weights fixed. The d1-Omni projection paths
 share this layer. See `tests/layers/test_lora.py` for CPU fixtures.
+
+The dense `attention_block` accepts a causal `window` including the
+current token. It applies the mask after RoPE. The optional `post_norm`
+gain in `swiglu_ffn` applies an RMS norm to the down projection before
+the residual addition. The d1-Omni audio and text stacks use these
+options respectively.
