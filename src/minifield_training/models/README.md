@@ -122,9 +122,20 @@ The caller assembles embeddings and validates slot and token indices.
 Only selected positions and vocabulary rows enter the tied projection.
 An empty adapter mapping selects the base model.
 
+The turn trainer calls `text.pack(cfg, base)` once after loading the
+checkpoint. Layers 2 through 21 form 5 groups of full attention,
+convolution, sliding attention and convolution. JAX scans those groups
+with distinct weights and recomputes each group during backpropagation.
+The other 4 layers run individually. Adapter tensors keep their original
+names in optimizer state and exports. The scan stacks matching LoRA
+targets across groups during the forward pass.
+
 `tests/models/test_d1_text.py` checks a 3-layer, 8-channel FP32 CPU
 decoder against NumPy FP64 at `rtol=3e-5, atol=4e-6`, FP32 and BF16
 prefix isolation, and FP32 gradients through both adapter factors.
+A small 24-layer fixture compares packed and flat logits with and without
+adapters. It checks all 140 gradient tensors and reports relative L2
+and maximum absolute error with full-strength residual branches.
 
 See the [audio guide](../../../examples/turn_detection/audio.md) for the
 speech tower, temporal alignment and projector.

@@ -114,7 +114,7 @@ def load(directory: Path) -> tuple[text.Config, Template, types.Parameters]:
         text.shapes(cfg) | audio.projector_shapes(),
         prefixes=("model.language_model.", "model.audio_projector."),
     )
-    return cfg, template(directory), weights
+    return cfg, template(directory), text.pack(cfg, weights)
 
 
 def tiny() -> tuple[text.Config, Template, types.Parameters]:

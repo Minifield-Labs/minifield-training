@@ -16,6 +16,7 @@ from minifield_training.layers import feed_forward
 from minifield_training.layers import lora
 
 _PREFIX = "model.language_model."
+_GROUPS = _PREFIX + "groups."
 _EMBEDDING = _PREFIX + "embed_tokens.weight"
 _EPS = 1e-5
 _FULL = "full_attention"
@@ -205,6 +206,67 @@ def _block(
     )
 
 
+def _stack_groups(params: Mapping[str, jax.Array]) -> types.Parameters:
+    """Stack matching layer tensors in the five copies of the middle group."""
+    groups = {}
+    for offset in range(4):
+        layers = [
+            types.slice_parameters(params, f"{_PREFIX}layers.{index}.")
+            for index in range(2 + offset, 22, 4)
+        ]
+        if any(layer.keys() != layers[0].keys() for layer in layers):
+            raise ValueError("Repeated d1 layers require matching tensors")
+        for name in layers[0]:
+            groups[f"{offset}.{name}"] = jnp.stack(
+                [layer[name] for layer in layers]
+            )
+    return groups
+
+
+def pack(cfg: Config, base: Mapping[str, jax.Array]) -> types.Parameters:
+    """Pack frozen release layers once before compiling the training step."""
+    if cfg.layers != Config().layers:
+        raise ValueError("Expected d1 release layer order")
+    middle = tuple(f"{_PREFIX}layers.{i}." for i in range(2, 22))
+    retained = {key: x for key, x in base.items() if not key.startswith(middle)}
+    grouped = _stack_groups(base)
+    if not grouped:
+        raise ValueError("Missing d1 release layers")
+    return retained | {_GROUPS + name: x for name, x in grouped.items()}
+
+
+def _scan(
+    hidden: jax.Array,
+    groups: types.Parameters,
+    adapters: Mapping[str, jax.Array],
+    cfg: Config,
+    alpha: float,
+) -> jax.Array:
+    """Replay the same four operators with distinct weights at each depth."""
+
+    def group(
+        x: jax.Array, item: tuple[types.Parameters, types.Parameters]
+    ) -> tuple[jax.Array, None]:
+        weights, updates = item
+        for offset, kind in enumerate(cfg.layers[2:6]):
+            prefix = f"{offset}."
+            x = _block(
+                x,
+                types.slice_parameters(weights, prefix),
+                types.slice_parameters(updates, prefix),
+                cfg,
+                kind,
+                alpha,
+            )
+        return x, None
+
+    # The forward and backward scans already separate recomputations.
+    checkpoint = jax.checkpoint  # type: ignore[attr-defined]
+    remat = checkpoint(group, prevent_cse=False)
+    hidden, _ = jax.lax.scan(remat, hidden, (groups, _stack_groups(adapters)))
+    return hidden
+
+
 def logits(
     cfg: Config,
     base: Mapping[str, jax.Array],
@@ -238,7 +300,12 @@ def logits(
     remat = jax.checkpoint(  # type: ignore[attr-defined]
         _block, static_argnums=(3, 4)
     )
+    groups = types.slice_parameters(base, _GROUPS)
     for index, kind in enumerate(cfg.layers):
+        if groups and 2 <= index < 22:
+            if index == 2:
+                hidden = _scan(hidden, groups, adapters, cfg, alpha)
+            continue
         prefix = f"{_PREFIX}layers.{index}."
         hidden = remat(
             hidden,

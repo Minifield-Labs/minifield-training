@@ -1,5 +1,6 @@
 """Causal d1 text fixtures against an independent FP64 decoder."""
 
+import dataclasses
 import math
 
 import jax
@@ -24,14 +25,14 @@ _TINY = text.Config(
 )
 
 
-def _fixture() -> types.Parameters:
+def _fixture(cfg: text.Config = _TINY) -> types.Parameters:
     rng = np.random.default_rng(107)
     return {
         name: jnp.asarray(
             rng.normal(float("norm.weight" in name), 0.24, shape),
             dtype=jnp.float32,
         )
-        for name, shape in text.shapes(_TINY).items()
+        for name, shape in text.shapes(cfg).items()
     }
 
 
@@ -187,3 +188,74 @@ def test_every_projection_receives_gradients() -> None:
     updated = {k: v - 0.001 * first[k] for k, v in adapters.items()}
     for grad in gradient(updated).values():
         assert jnp.isfinite(grad).all() and jnp.any(grad)
+
+
+def test_packed_release_matches_flat_gradients() -> None:
+    """Compare all 24 layers and both adapter factors at tiny channel sizes."""
+    cfg = dataclasses.replace(_TINY, layers=text.Config().layers)
+    base = _fixture(cfg)
+    # Keep 48 random residual branches at the same scale as the input.
+    for name in base:
+        if ".post_" in name:
+            base[name] = base[name] * (0.24 / math.sqrt(2 * len(cfg.layers)))
+    packed = text.pack(cfg, base)
+    assert sum(v.size for v in packed.values()) == sum(
+        v.size for v in base.values()
+    )
+    adapters = text.init_lora(cfg, jax.random.key(81), rank=2)
+    # Nonzero B makes both factors observable on the first backward pass.
+    adapters = {k: v + 0.01 for k, v in adapters.items()}
+    tokens = jnp.arange(5)[None]
+
+    def score(
+        weights: types.Parameters, updates: types.Parameters
+    ) -> jax.Array:
+        return text.logits(
+            cfg,
+            weights,
+            updates,
+            text.embed(weights, tokens),
+            jnp.array([[1, 4]]),
+            jnp.array([3, 5]),
+            alpha=4.0,
+        )
+
+    def loss(
+        weights: types.Parameters, updates: types.Parameters
+    ) -> tuple[jax.Array, jax.Array]:
+        scores = score(weights, updates)
+        return scores.sum(), scores
+
+    evaluate = jax.jit(jax.grad(loss, argnums=1, has_aux=True))
+    expected, reference = evaluate(base, adapters)
+    actual, logits = evaluate(packed, adapters)
+    np.testing.assert_allclose(logits, reference, rtol=3e-5, atol=4e-6)
+    assert actual.keys() == expected.keys() == adapters.keys()
+    for name in expected:
+        np.testing.assert_allclose(
+            actual[name], expected[name], rtol=3e-5, atol=4e-6, err_msg=name
+        )
+    np.testing.assert_allclose(
+        score(packed, {}), score(base, {}), rtol=3e-5, atol=4e-6
+    )
+
+    # Also stress the scan with 48 full-strength residual branches. Track
+    # the error over all gradients, including values near cancellation.
+    stress = _fixture(cfg)
+    expected, reference = evaluate(stress, adapters)
+    actual, logits = evaluate(text.pack(cfg, stress), adapters)
+    np.testing.assert_allclose(logits, reference, rtol=3e-5, atol=4e-6)
+    assert actual.keys() == expected.keys() == adapters.keys()
+
+    def flatten(leaves: types.Parameters) -> Matrix:
+        return np.concatenate(
+            [np.asarray(leaves[k], np.float64).ravel() for k in sorted(leaves)]
+        )
+
+    baseline = flatten(expected)
+    error = flatten(actual) - baseline
+    relative = np.linalg.norm(error) / np.linalg.norm(baseline)
+    maximum = np.abs(error).max()
+    print(f"stress relative L2={relative:.8g}, max abs={maximum:.8g}")
+    assert relative < 3e-5
+    assert maximum < 3e-5 * np.abs(baseline).max()
