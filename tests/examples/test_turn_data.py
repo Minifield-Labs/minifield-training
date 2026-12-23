@@ -1,0 +1,63 @@
+"""Playback and microphone cache alignment through the dense batch engine."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from examples.turn_detection import train_data
+
+
+def test_sessions_score_once_and_replay_on_boundaries(tmp_path: Path) -> None:
+    """Keep two context steps, one final tail and isolated splits."""
+    for split in train_data.SPLITS:
+        directory = tmp_path / split
+        directory.mkdir()
+        np.savez(
+            directory / f"{split}.npz",
+            audio=np.zeros((7, 4, 8), np.float16),
+            playing=np.arange(7) % 2 == 0,
+            logits=np.eye(8, dtype=np.float32)[:7],
+        )
+    data, _ = train_data.read(tmp_path, 3, 2)
+    records = data["train"]
+    strategy = train_data.batches(2, 5, 8)
+    first, last = strategy.iter_updates(records, seed=1, shuffle=False)
+    resumed = next(
+        strategy.iter_updates(records, seed=1, start_update=1, shuffle=False)
+    )
+    assert first.example_ids == ("train:0", "train:3")
+    np.testing.assert_array_equal(
+        first.microbatches["input_ids"][0, 1], [0, 1, 0, 1, 0]
+    )
+    np.testing.assert_array_equal(
+        first.microbatches["score"][0], [[1, 1, 1, 0, 0], [0, 0, 1, 1, 1]]
+    )
+    np.testing.assert_array_equal(
+        last.microbatches["score"][0], [[0, 0, 1, 0, 0], [0, 0, 0, 0, 0]]
+    )
+    np.testing.assert_array_equal(last.microbatches["labels"], -1)
+    for name, value in last.microbatches.items():
+        np.testing.assert_array_equal(resumed.microbatches[name], value)
+    scores = []
+    for batch in (first, last):
+        real = batch.microbatches["score"]
+        scores.extend(np.asarray(batch.microbatches["logits"])[real].argmax(-1))
+    assert scores == list(range(7))
+    (tmp_path / "test" / "test.npz").rename(tmp_path / "test" / "train.npz")
+    with pytest.raises(ValueError, match="repeated"):
+        train_data.read(tmp_path, 3, 2)
+
+
+def test_silent_length_mismatch_is_rejected() -> None:
+    """One extra teacher row can shift a complete recording."""
+    with pytest.raises(ValueError, match="Invalid session"):
+        train_data.windows(
+            "shift",
+            np.zeros((2, 4, 8), np.float16),
+            np.ones(2, np.bool_),
+            np.zeros((3, 8), np.float32),
+            np.full(2, -1, np.int32),
+            steps=3,
+            context=1,
+        )
