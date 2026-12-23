@@ -41,3 +41,11 @@ pointer distributions to a student's over each question's allowed tokens,
 times T², with no gradient to the teacher. `pointer.distilled_terms` trains
 shared weights as a dense parent and a quantized student at once: dense
 cross-entropy plus weighted student cross-entropy and distillation.
+
+`distillation.categorical_kl` computes the shared masked categorical KL over
+the final axis of raw logits. Only the student receives gradients.
+`distillation.terms` sums FP32 KL at T=1 with hard-label cross-entropy where
+a human class index is available. A label of -1 leaves KL alone. Nonnegative
+per-decision weights apply to both targets. The shared engine divides once
+by the sum of active weights across all targets, microbatches and devices.
+See `tests/objectives/test_distillation.py` for the analytical CPU checks.

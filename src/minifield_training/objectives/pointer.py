@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 
 from minifield_training.kernels import types
+from minifield_training.objectives import distillation as categorical
 
 # Finite, so fully masked padding questions keep finite log-probabilities.
 _MASKED = -1e30
@@ -57,15 +58,14 @@ def distillation(
     allowed = batch["allowed"].astype(bool)
     total = jnp.zeros(allowed.shape[:-1], jnp.float32)
 
-    def log_probs(logits: jax.Array) -> jax.Array:
-        scaled = logits.astype(jnp.float32) / temperature
-        return jax.nn.log_softmax(jnp.where(allowed, scaled, _MASKED), -1)
-
     for end in ("start", "end"):
-        target = jax.lax.stop_gradient(log_probs(teacher[end]))
-        divergence = jnp.exp(target) * (target - log_probs(student[end]))
-        total = total + jnp.sum(jnp.where(allowed, divergence, 0), axis=-1)
-    return total * (temperature**2) / 2
+        total = total + categorical.categorical_kl(
+            teacher[end],
+            student[end],
+            temperature=temperature,
+            allowed=allowed,
+        )
+    return total / 2
 
 
 def distilled_terms(
