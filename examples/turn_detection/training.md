@@ -18,3 +18,49 @@ Each step covers 320 ms. The dense batch strategy pads partial rows on
 the right. Each window includes prior intervals as context. Only fresh
 intervals count toward training and evaluation. `tests/examples/test_turn_data.py`
 checks alignment, replay and split IDs.
+
+`manifest.json` maps every relative split path (for example,
+`train/a.npz`) to its SHA-256. The training reader verifies exact membership
+and file contents before admitting any records.
+
+## CPU and TPU smoke checks
+
+From the repository root, choose a new persistent output directory.
+
+```sh
+python -m examples.turn_detection.train --platform cpu --smoke --output /path/to/smoke-cpu
+python -m examples.turn_detection.train --platform tpu --smoke --output /path/to/smoke-tpu
+```
+
+The fixture uses a 16-channel model, rank 2 and synthetic streams. It trains
+for 2 updates, verifies an immutable adapter export and writes replay traces.
+Pass `--max-steps 1` on the first call to check resume on the second call.
+`tests/examples/test_turn_training.py` covers this on CPU.
+
+## Frozen-weight experiment
+
+```sh
+python -m examples.turn_detection.train --platform tpu \
+  --model /path/to/pinned-d1 --data /path/to/features --output /path/to/run
+```
+
+Install the numerical and storage extras and the matching tokenizer package.
+The frozen BF16 text tower and projector use the pinned release. The adapter
+starts with a zero residual. The baseline uses those initial parameters and
+the same answer slots as the trained model. See [evaluation](evaluation.md).
+
+Each row scores up to 32 intervals with up to 8 earlier intervals as history.
+The default is 1 row per device, 1 microbatch and rank 32 with alpha 64.
+Use `--rows`, `--microbatches`, `--epochs` and `--rank` to vary the recipe.
+Alpha tracks twice the rank. The shared AdamW optimizer uses 1e-4 peak LR,
+3% warmup rounded down and cosine decay over the planned 3 epochs.
+Inverse square-root class weighting caps rare states at 3×. Each teacher
+target contributes one KL term. An available human annotation adds one NLL.
+
+`--max-steps` bounds an invocation without changing the learning-rate schedule.
+Rerun against the same output directory to resume. Checkpoints contain FP32
+adapter weights, both moments, step and data cursor. The reader verifies run,
+optimizer, source and cache identity. Epoch validation selects the highest
+human macro F1 when annotations exist, otherwise teacher agreement macro F1.
+Two consecutive epochs without improvement stop training. The selected epoch
+is exported to `adapter/` and reloaded before scoring the test split.

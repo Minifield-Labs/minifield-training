@@ -3,11 +3,14 @@
 from collections.abc import Sequence
 import dataclasses
 import hashlib
+import json
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
 
+from minifield_training.artifacts import files
 from minifield_training.batching import contracts
 from minifield_training.batching import dense
 from minifield_training.core import json_io
@@ -121,18 +124,48 @@ def windows(
     return result
 
 
+def verified_manifest(directory: Path) -> dict[str, object]:
+    """Reject incomplete split inventories and tampered session bytes."""
+    manifest = files.contained_file(directory, "manifest.json")
+    hashes = json_io.object_map(
+        json.loads(manifest.read_text(encoding="utf-8"))
+    )
+    expected = frozenset(
+        f"{split}/{path.name}"
+        for split in SPLITS
+        for path in (directory / split).glob("*.npz")
+    )
+    files.verify(
+        directory,
+        (
+            files.FileEntry(key, cast(str, value))
+            for key, value in hashes.items()
+        ),
+        expected_paths=expected,
+    )
+    if not all(
+        any(key.startswith(split + "/") for key in hashes) for split in SPLITS
+    ):
+        raise ValueError("Missing sessions in a required split")
+    return hashes
+
+
 def read(
     directory: Path, steps: int, context: int
 ) -> tuple[dict[str, list[Window]], str]:
     """Bind resume to split membership, stable order and exact cache bytes."""
     data: dict[str, list[Window]] = {}
-    hashes: dict[str, str] = {}
+    hashes = verified_manifest(directory)
+    seen: set[str] = set()
     for split in SPLITS:
         rows: list[Window] = []
-        for path in sorted((directory / split).glob("*.npz")):
-            if path.stem in hashes:
+        for key in sorted(hashes):
+            if not key.startswith(split + "/"):
+                continue
+            path = directory / key
+            if path.stem in seen:
                 raise ValueError(f"Session repeated across splits: {path.stem}")
-            hashes[path.stem] = f"{split}/{json_io.digest_file(path)}"
+            seen.add(path.stem)
             with np.load(path, allow_pickle=False) as archive:
                 playing = archive["playing"]
                 labels = archive.get(
@@ -149,8 +182,6 @@ def read(
                         context=context,
                     )
                 )
-        if not rows:
-            raise ValueError(f"Empty split: {split}")
         data[split] = rows
     return data, hashlib.sha256(json_io.canonical(hashes).encode()).hexdigest()
 

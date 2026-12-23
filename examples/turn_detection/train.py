@@ -1,0 +1,400 @@
+"""Train a turn adapter from cached features, validate and export the best epoch."""
+
+import argparse
+import dataclasses
+import functools
+import hashlib
+import json
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from examples.turn_detection import evaluate
+from examples.turn_detection import train_data
+from examples.turn_detection import train_model
+from minifield_training.batching import dense
+from minifield_training.checkpoints import bundle
+from minifield_training.checkpoints import discovery
+from minifield_training.checkpoints import training_state
+from minifield_training.core import json_io
+from minifield_training.core import parameters
+from minifield_training.engine import step
+from minifield_training.engine import training_run
+from minifield_training.kernels import types
+from minifield_training.models.d1_omni import audio
+from minifield_training.models.d1_omni import pretrained
+from minifield_training.models.d1_omni import text
+from minifield_training.objectives import distillation
+from minifield_training.optimizers import adamw
+from minifield_training.optimizers import optax_adamw
+from minifield_training.optimizers import schedule
+from minifield_training.optimizers import state
+
+_FORMAT = "minifield.turn-lora/1"
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """Fixed training choices bound to every checkpoint."""
+
+    rows: int
+    rank: int = 32
+    steps: int = 32
+    context: int = 8
+    epochs: int = 3
+    seed: int = 43
+    learning_rate: float = 1e-4
+    microbatches: int = 1
+    smoke: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class Run:
+    """One pinned dataset, base model and adapter training recipe."""
+
+    settings: Settings
+    output: Path
+    batches: dense.DenseBatchStrategy[train_data.Window]
+    records: dict[str, list[train_data.Window]]
+    evaluator: evaluate.Evaluator
+    update: step.JitStep
+    initial: types.Parameters
+    inventory: parameters.FullParameterInventory
+    optimizer_id: str
+    identity: dict[str, str]
+    metadata: dict[str, object]
+
+    @property
+    def epoch_size(self) -> int:
+        """Number of committed updates per complete epoch."""
+        return self.batches.update_count(self.records["train"])
+
+    def restore(self, path: Path) -> tuple[state.State, training_state.Cursor]:
+        """Recover parameters, both Adam moments and the global update cursor."""
+        return training_state.load(
+            path,
+            self.inventory,
+            optimizer_id=self.optimizer_id,
+            **self.identity,
+        )
+
+    def report(self, values: dict[str, str | float]) -> None:
+        """Stream a compact log to the notebook and persistent storage."""
+        line = json_io.canonical(values)
+        print(line, flush=True)
+        with (self.output / "events.jsonl").open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
+
+    def score(
+        self, name: str, split: str, adapters: types.Parameters
+    ) -> dict[str, float]:
+        """Persist detailed metrics and emit key results to the console."""
+        metrics = self.evaluator.score(self.records[split], adapters, name)
+        self.report(
+            {
+                "evaluation": name,
+                **{
+                    k: v
+                    for k, v in metrics.items()
+                    if k.endswith(("/macro_f1", "/accuracy"))
+                },
+            }
+        )
+        return metrics
+
+
+def _objective(
+    predict: evaluate.Forward,
+    balance: tuple[float, ...],
+    base: types.Parameters,
+    adapters: types.Parameters,
+    batch: types.DeviceBatch,
+) -> tuple[jax.Array, jax.Array]:
+    """Keep labels, teacher logits and target weights out of the forward."""
+    target = batch["logits"]
+    labels = batch["labels"]
+    classes = jnp.where(labels >= 0, labels, jnp.argmax(target, axis=-1))
+    weights = jnp.asarray(balance, jnp.float32)[classes] * batch["score"]
+    observed = {key: batch[key] for key in ("input_ids", "audio")}
+    return distillation.terms(
+        target, predict(base, adapters, observed), labels, weights
+    )
+
+
+def _mesh(platform: str, rows: int) -> jax.sharding.Mesh | None:
+    devices = training_run.require_devices(jax.device_count(), platform)
+    if rows % len(devices):
+        raise ValueError("Rows must divide evenly across local devices")
+    if len(devices) == 1:
+        return None
+    return jax.sharding.Mesh(np.asarray(devices), ("data",))
+
+
+def _metadata(
+    settings: Settings,
+    layout: train_model.Template,
+    balance: tuple[float, ...],
+    digest: str,
+    optimizer_id: str,
+) -> dict[str, object]:
+    return {
+        "format": _FORMAT,
+        "settings": dataclasses.asdict(settings),
+        "template": dataclasses.asdict(layout),
+        "alpha": 2 * settings.rank,
+        "states": train_model.STATES,
+        "class_weights": balance,
+        "data_sha256": digest,
+        "source": "synthetic-v1"
+        if settings.smoke
+        else dataclasses.asdict(pretrained.BASE),
+        "optimizer_id": optimizer_id,
+    }
+
+
+def prepare(
+    settings: Settings,
+    output: Path,
+    platform: str,
+    *,
+    model: Path | None = None,
+    data: Path | None = None,
+) -> Run:
+    """Bind the same training code to a tiny fixture or verified real model."""
+    mesh = _mesh(platform, settings.rows)
+    if settings.smoke:
+        cfg, layout, base = train_model.tiny()
+        records = train_data.tiny(settings.rows)
+        digest = hashlib.sha256(b"synthetic-turn-v1").hexdigest()
+    else:
+        if model is None or data is None:
+            raise ValueError("Training requires model and data paths")
+        records, digest = train_data.read(
+            data, settings.steps, settings.context
+        )
+        cfg, layout, base = train_model.load(model)
+    batches = train_data.batches(
+        settings.rows,
+        settings.steps + settings.context,
+        8 if settings.smoke else 768,
+        settings.microbatches,
+    )
+    balance = train_data.balancing(records["train"])
+    total = batches.update_count(records["train"]) * settings.epochs
+    rates = schedule.WarmupCosine(int(total * 0.03), total)
+    optimizer = adamw.AdamWConfig(settings.learning_rate)
+    optimizer_id = optax_adamw.implementation_identity(optimizer, rates)
+    metadata = _metadata(settings, layout, balance, digest, optimizer_id)
+    encoded = json_io.canonical(metadata)
+    output.mkdir(parents=True, exist_ok=True)
+    description = output / "run.json"
+    if description.exists():
+        if description.read_text(encoding="utf-8") != encoded:
+            raise ValueError("Run settings, source or data changed")
+    else:
+        description.write_text(encoded, encoding="utf-8")
+    text_key, audio_key = jax.random.split(jax.random.key(settings.seed))
+    initial = text.init_lora(cfg, text_key, settings.rank) | audio.init_lora(
+        base, audio_key, rank=settings.rank
+    )
+    inventory = parameters.build_inventory(
+        {key: value.shape for key, value in initial.items()},
+        format_id=_FORMAT,
+        decayed_names=frozenset(initial),
+        source_dtype="float32",
+    )
+    if mesh is not None:
+        # JAX 0.7.2's PartitionSpec constructor lacks type annotations.
+        spec = jax.sharding.PartitionSpec()  # type: ignore[no-untyped-call]
+        base = jax.device_put(base, jax.sharding.NamedSharding(mesh, spec))
+    predict = functools.partial(
+        train_model.forward, cfg, layout, alpha=2.0 * settings.rank
+    )
+    update = step.make_adapter_step(
+        base,
+        functools.partial(_objective, predict, balance),
+        inventory,
+        optimizer,
+        mesh=mesh,
+        transaction=functools.partial(
+            optax_adamw.make_transaction, schedule=rates
+        ),
+    )
+    evaluator = evaluate.Evaluator(
+        jax.jit(predict),
+        base,
+        dataclasses.replace(
+            batches, shape=dataclasses.replace(batches.shape, microbatches=1)
+        ),
+        output / "evaluations",
+    )
+    return Run(
+        settings,
+        output,
+        batches,
+        records,
+        evaluator,
+        update,
+        initial,
+        inventory,
+        optimizer_id,
+        {
+            "run_id": _FORMAT,
+            "source_id": hashlib.sha256(encoded.encode()).hexdigest(),
+            "data_sha256": digest,
+        },
+        metadata,
+    )
+
+
+def _advance(
+    run: Run,
+    current: state.State,
+    cursor: training_state.Cursor,
+    updates: int,
+) -> tuple[state.State, training_state.Cursor]:
+    return training_run.run(
+        run.records["train"],
+        current,
+        run.update,
+        run.inventory,
+        training_run.RunConfig(
+            run.settings.seed,
+            checkpoint_every=250,
+            report_every=1 if run.settings.smoke else 10,
+            max_steps=updates,
+            keep_checkpoints=None,
+        ),
+        checkpoint_root=run.output / "checkpoints",
+        optimizer_id=run.optimizer_id,
+        cursor=cursor,
+        report=run.report,
+        batch_strategy=run.batches,
+        strict_compiles=True,
+    )
+
+
+def _export(run: Run, best: int) -> Path:
+    """Export the chosen adapter and verify every restored tensor."""
+    current, cursor = run.restore(
+        run.output / "checkpoints" / f"step-{best:08d}"
+    )
+    if cursor.next_batch != best:
+        raise ValueError("Selected checkpoint cursor mismatch")
+    directory = run.output / "adapter"
+    if not directory.exists():
+        bundle.save(
+            directory,
+            current["params"],
+            run.inventory,
+            metadata={**run.metadata, "step": best},
+            assets={},
+            source_model="synthetic"
+            if run.settings.smoke
+            else pretrained.BASE.model_id,
+            source_revision="v1"
+            if run.settings.smoke
+            else pretrained.BASE.revision,
+        )
+    restored = bundle.load_parameters(
+        directory,
+        run.inventory,
+        expected_files=frozenset(("model.safetensors",)),
+    )
+    for key, value in restored.items():
+        np.testing.assert_array_equal(value, current["params"][key])
+    run.score("base-test", "test", run.initial)
+    run.score("adapted-test", "test", restored)
+    run.report({"adapter": str(directory), "selected_step": float(best)})
+    return directory
+
+
+def train(run: Run, max_steps: int | None = None) -> Path | None:
+    """Resume the planned schedule; cap only this invocation if requested."""
+    if max_steps is not None and max_steps < 1:
+        raise ValueError("max_steps must be positive")
+    latest = discovery.latest_checkpoint(
+        run.output / "checkpoints", reject_mismatched=True, **run.identity
+    )
+    if latest is None:
+        # The engine donates state buffers. Keep the base adapter for evaluation.
+        initial = {key: value.copy() for key, value in run.initial.items()}
+        current = adamw.initialize_state(initial, run.inventory)
+        cursor = training_state.Cursor(next_batch=0, **run.identity)
+    else:
+        current, cursor = run.restore(latest)
+    run.report(
+        {
+            "trainable": float(run.inventory.trainable_parameter_count),
+            "next_update": float(cursor.next_batch),
+            "epoch_size": float(run.epoch_size),
+        }
+    )
+    if not (run.evaluator.directory / "base-validation.json").exists():
+        run.score("base-validation", "validation", run.initial)
+    stop = run.settings.epochs * run.epoch_size
+    if max_steps is not None:
+        stop = min(stop, cursor.next_batch + max_steps)
+    scores: dict[int, float] = {}
+    for epoch in range(1, run.settings.epochs + 1):
+        target = epoch * run.epoch_size
+        if cursor.next_batch < target:
+            steps = min(stop, target) - cursor.next_batch
+            if steps < 1:
+                return None
+            current, cursor = _advance(run, current, cursor, steps)
+        if cursor.next_batch < target:
+            return None
+        name = f"validation-{target:08d}"
+        path = run.evaluator.directory / f"{name}.json"
+        if path.exists():
+            metrics = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            if cursor.next_batch != target:
+                raise ValueError("Missing validation for a previous epoch")
+            metrics = run.score(name, "validation", current["params"])
+        scores[target] = metrics.get(
+            "human_student/macro_f1", metrics["agreement/macro_f1"]
+        )
+        best = max(scores, key=scores.__getitem__)
+        if target - best >= 2 * run.epoch_size:
+            break
+    return _export(run, best)
+
+
+def main() -> None:
+    """Run the CPU/TPU correctness fixture or a full adapter experiment."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--data", type=Path)
+    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--platform", choices=("cpu", "tpu"), default="cpu")
+    parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--rank", type=int, default=32)
+    parser.add_argument("--rows", type=int)
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--microbatches", type=int, default=1)
+    args = parser.parse_args()
+    rows = args.rows or jax.device_count()
+    if args.smoke:
+        settings = Settings(
+            rows, rank=2, steps=3, context=1, epochs=1, smoke=True
+        )
+    else:
+        settings = Settings(
+            rows,
+            rank=args.rank,
+            epochs=args.epochs,
+            microbatches=args.microbatches,
+        )
+    run = prepare(
+        settings, args.output, args.platform, model=args.model, data=args.data
+    )
+    train(run, args.max_steps)
+
+
+if __name__ == "__main__":
+    main()

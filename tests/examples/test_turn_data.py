@@ -6,6 +6,17 @@ import numpy as np
 import pytest
 
 from examples.turn_detection import train_data
+from minifield_training.core import json_io
+
+
+def _manifest(directory: Path) -> None:
+    hashes = {
+        str(path.relative_to(directory)): json_io.digest_file(path)
+        for path in directory.glob("*/*.npz")
+    }
+    (directory / "manifest.json").write_text(
+        json_io.canonical(hashes), encoding="utf-8"
+    )
 
 
 def test_sessions_score_once_and_replay_on_boundaries(tmp_path: Path) -> None:
@@ -19,6 +30,10 @@ def test_sessions_score_once_and_replay_on_boundaries(tmp_path: Path) -> None:
             playing=np.arange(7) % 2 == 0,
             logits=np.eye(8, dtype=np.float32)[:7],
         )
+    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="inventory"):
+        train_data.read(tmp_path, 3, 2)
+    _manifest(tmp_path)
     data, _ = train_data.read(tmp_path, 3, 2)
     records = data["train"]
     strategy = train_data.batches(2, 5, 8)
@@ -45,6 +60,7 @@ def test_sessions_score_once_and_replay_on_boundaries(tmp_path: Path) -> None:
         scores.extend(np.asarray(batch.microbatches["logits"])[real].argmax(-1))
     assert scores == list(range(7))
     (tmp_path / "test" / "test.npz").rename(tmp_path / "test" / "train.npz")
+    _manifest(tmp_path)
     with pytest.raises(ValueError, match="repeated"):
         train_data.read(tmp_path, 3, 2)
 
