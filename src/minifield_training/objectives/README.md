@@ -49,3 +49,5 @@ a human class index is available. A label of -1 leaves KL alone. Nonnegative
 per-decision weights apply to both targets. The shared engine divides once
 by the sum of active weights across all targets, microbatches and devices.
 See `tests/objectives/test_distillation.py` for the analytical CPU checks.
+Mask zero-weight logits and labels before softmax and gather so nonfinite
+padding has zero loss and zero gradient. Use signed integer labels.

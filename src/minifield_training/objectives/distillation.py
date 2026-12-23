@@ -56,11 +56,16 @@ def terms(
     rejects the logical update through a nonfinite loss.
     """
     if (
-        labels.shape != teacher.shape[:-1]
+        student.shape != teacher.shape
+        or labels.shape != teacher.shape[:-1]
         or weights.shape != labels.shape
-        or not jnp.issubdtype(labels.dtype, jnp.integer)
+        or not jnp.issubdtype(labels.dtype, jnp.signedinteger)
     ):
         raise ValueError("Expected one integer label and weight per decision")
+    active = weights != 0
+    teacher = jnp.where(active[..., None], teacher, 0)
+    student = jnp.where(active[..., None], student, 0)
+    labels = jnp.where(active, labels, -1)
     divergence = categorical_kl(teacher, student)
     log_probs = jax.nn.log_softmax(student.astype(jnp.float32), -1)
     hard = jnp.take_along_axis(

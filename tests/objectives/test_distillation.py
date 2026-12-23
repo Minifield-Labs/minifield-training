@@ -44,3 +44,21 @@ def test_invalid_targets_cannot_broadcast_or_wrap() -> None:
             logits, logits, jnp.asarray([label]), jnp.asarray([weight])
         )
         assert math.isnan(float(loss))
+
+
+def test_zero_mass_ignores_poison_before_softmax_and_gather() -> None:
+    """Mask padded logits and labels even during reverse-mode autodiff."""
+    teacher = jnp.asarray([[0.0, 0.0], [jnp.nan, jnp.inf]])
+    student = jnp.asarray([[0.0, 0.0], [jnp.inf, jnp.nan]])
+    labels = jnp.asarray([1, 42])
+
+    def objective(values: jax.Array) -> tuple[jax.Array, jax.Array]:
+        return distillation.terms(teacher, values, labels, jnp.asarray([1, 0]))
+
+    (loss, mass), gradient = jax.value_and_grad(objective, has_aux=True)(
+        student
+    )
+    np.testing.assert_allclose(loss, math.log(2), rtol=1e-6)
+    np.testing.assert_array_equal(gradient, [[0.5, -0.5], [0, 0]])
+    assert float(mass) == 2
+    assert not bool(jnp.isfinite(objective(student.at[0, 0].set(jnp.nan))[0]))
