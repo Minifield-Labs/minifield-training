@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import threading
 
 import jax
 import jax.numpy as jnp
@@ -41,6 +42,135 @@ def _corpus(root: Path) -> Path:
         manifest[f"{key}.npz"] = json_io.digest_file(path)
     files.write_json(data / "manifest.json", manifest)
     return data
+
+
+def _streams(data: Path) -> full_blocks.Streams:
+    streams = {}
+    for path in (data / "train").glob("*.npz"):
+        with np.load(path, allow_pickle=False) as archive:
+            streams["train/" + path.name] = full_blocks.stream_info(
+                path, json_io.digest_file(path), archive["logits"]
+            )
+    return streams
+
+
+def test_legacy_resume_preserves_unbound_output(tmp_path: Path) -> None:
+    """An accidental launch against another dataset must leave a run intact."""
+    legacy = _corpus(tmp_path / "legacy")
+    output = tmp_path / "run"
+    _, first = full_blocks.load(legacy, output, 8, 2, 1)
+    other = _corpus(tmp_path / "other")
+    extra = other / "train/extra.npz"
+    extra.write_bytes((other / "train/a.npz").read_bytes())
+    manifest = other / "manifest.json"
+    hashes = json.loads(manifest.read_bytes())
+    hashes["train/extra.npz"] = json_io.digest_file(extra)
+    files.write_json(manifest, hashes)
+    full_blocks.publish(other, _streams(other))
+    with pytest.raises(ValueError, match="inputs changed"):
+        full_blocks.load(other, output, 8, 2, 1)
+    _, resumed = full_blocks.load(legacy, output, 8, 2, 1)
+    assert first.index_sha256 == resumed.index_sha256
+    full_blocks.publish(legacy, _streams(legacy))
+    full_blocks.load(legacy, output, 8, 2, 1)
+    assert not (output / "stream-source.json").exists()
+
+
+def test_holdout_failure_precedes_binding(tmp_path: Path) -> None:
+    """Holdout admission must finish before publishing a new source lock."""
+    data = _corpus(tmp_path)
+    output = tmp_path / "run"
+    full_blocks.publish(data, _streams(data))
+    (data / "validation/d.npz").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256"):
+        full_blocks.load(data, output, 8, 2, 1)
+    assert not (output / "stream-source.json").exists()
+    assert not (output / "blocks.json").exists()
+
+
+def test_sidecar_and_one_block_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep legacy index bytes and touch only the admitted update range."""
+    data = _corpus(tmp_path)
+    strategy = train_data.batches(4, 10, 768, mode="full")
+    _, direct = full_blocks.load(data, tmp_path / "direct", 8, 2, 1)
+    ids = [u.example_ids for u in direct.updates(strategy, 43, 0)]
+    streams = _streams(data)
+    full_blocks.publish(data, streams)
+    full_blocks.publish(data, streams)
+    original = Path.read_bytes
+    second = threading.Event()
+    seen: list[Path] = []
+
+    def track(path: Path) -> bytes:
+        if path.parent == data / "train":
+            assert threading.current_thread() != threading.main_thread()
+            seen.append(path)
+            if len(seen) == 2:
+                second.set()
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", track)
+    output = tmp_path / "run"
+    _, fast = full_blocks.load(data, output, 8, 2, 1)
+    assert not seen
+    assert fast.index_sha256 == direct.index_sha256
+    assert fast.balance == direct.balance
+    prefix = list(fast.updates(strategy, 43, 0, end_update=1))
+    assert [u.example_ids for u in prefix] == ids[:1]
+    assert len(seen) == 1
+    seen.clear()
+    source = fast.updates(strategy, 43, 0)
+    assert next(source).example_ids == ids[0]
+    assert second.wait(timeout=5) and len(seen) == 2
+    assert [u.example_ids for u in source] == ids[1:]
+    assert len(seen) == len(set(seen)) == 3
+    seen.clear()
+    _, resumed = full_blocks.load(data, output, 8, 2, 1)
+    actual = resumed.updates(strategy, 43, 2, end_update=3)
+    assert [u.example_ids for u in actual] == ids[2:3]
+    assert len(seen) == 2
+    (data / "streams.json").unlink()
+    with pytest.raises(ValueError, match="stream source"):
+        full_blocks.load(data, output, 8, 2, 1)
+
+
+@pytest.mark.parametrize("field", ["bytes", "class_counts", "steps", "sha256"])
+def test_stream_readback(tmp_path: Path, field: str) -> None:
+    """Check payload identity, shapes and derived counts before first use."""
+    data = _corpus(tmp_path)
+    streams = _streams(data)
+    for key, info in streams.items():
+        if field == "bytes":
+            info["bytes"] += 1
+        elif field == "class_counts":
+            info["class_counts"] = [1, 37] + [0] * 6
+        elif field == "steps":
+            info["steps"] -= 1
+            info["class_counts"][0] -= 1
+        else:
+            (data / key).write_bytes(b"truncated")
+    full_blocks.publish(data, streams)
+    _, blocks = full_blocks.load(data, tmp_path / "run", 8, 2, 1)
+    batches = train_data.batches(4, 10, 768, mode="full")
+    with pytest.raises(ValueError, match="SHA-256|size|targets"):
+        next(blocks.updates(batches, 43, 0))
+
+
+def test_stream_authentication(tmp_path: Path) -> None:
+    """Require exact manifest membership and a valid payload checksum."""
+    data = _corpus(tmp_path)
+    streams = _streams(data)
+    with pytest.raises(ValueError, match="inventory"):
+        full_blocks.publish(data, {})
+    full_blocks.publish(data, streams)
+    path = data / "streams.json"
+    index = json.loads(path.read_bytes())
+    index["streams"]["train/a.npz"]["bytes"] += 1
+    files.write_json(path, index)
+    with pytest.raises(ValueError, match="checksum"):
+        full_blocks.load(data, tmp_path / "run", 8, 2, 1)
 
 
 def test_streaming_epoch_and_skip(tmp_path: Path) -> None:

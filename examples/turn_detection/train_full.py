@@ -109,7 +109,9 @@ def _advance(
     epoch, start = divmod(step, plan.size)
     strategy = plan.evaluator.batches
     batches = (
-        plan.blocks.updates(strategy, plan.seed + epoch, start)
+        plan.blocks.updates(
+            strategy, plan.seed + epoch, start, end_update=start + end - step
+        )
         if plan.blocks is not None
         else strategy.iter_updates(
             plan.records["train"], seed=plan.seed + epoch, start_update=start

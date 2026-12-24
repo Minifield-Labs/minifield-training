@@ -82,12 +82,24 @@ without `--max-steps 2 --trace-phases`. For a different row count, start a
 new run. More rows change the number of updates and the gradients. The
 full trainer uses one device and one optimizer step per batch.
 
-The initial pass verifies the files and counts each fresh target once.
+The initial pass verifies holdouts and counts each fresh target once.
+The [four-source cache](all_cache.md) can publish `full/streams.json`.
+Its checksum covers the complete manifest digest, every training NPZ
+digest, uncompressed byte and interval counts and teacher class totals.
+The loader checks exact training membership and builds the index from
+these counts, saving one cold pass through all training audio. New runs
+bind the metadata to `stream-source.json` after all holdout checks pass.
+Existing runs keep their original binding policy. Earlier caches without
+a sidecar retain the initial full scan.
+
 `blocks.json` stores the full manifest digest, per-session decoded byte
 and window counts, global class counts and the ordering version. Its
-digest enters `run.json`. A resume checks inventory and index identity,
-then verifies the bytes of each file it consumes. Previously consumed
-blocks can be skipped without reopening their training files.
+digest enters `run.json`. Both paths produce identical block indexes for
+the same data. A resume checks inventory and index identity, then skips
+consumed blocks. Each training file is read once per visit. SHA-256,
+uncompressed size and window count are verified against those same
+bytes before use. For indexed streams the loader also checks all window
+shapes, finite FP32 features and targets, interval counts and class totals.
 
 Each epoch permutes the sorted training session keys using seed plus
 epoch, groups whole sessions up to the uncompressed MiB limit and
@@ -95,8 +107,10 @@ shuffles windows separately within each block. Keep each individual
 file below that limit. Partial rows carry across block boundaries.
 Only the last update in an epoch can have unused rows. The epoch length
 is the total number of windows divided by rows, rounded up. The block
-limit covers training arrays. Allow separate memory for the fixed
-holdouts, carry rows, metadata, JAX compilation and checkpoint buffers.
+limit applies to each training block. One CPU worker prepares the next
+block while training consumes the current one. A probe reads only blocks
+intersecting the requested updates. Allow memory for 2 blocks, 1 NPZ,
+the fixed holdouts, carry rows, metadata, JAX and checkpoint buffers.
 FP32 mel data takes about 176 MiB per perspective-hour. The loader
 reads the cache in place and requires no additional mel staging copy.
 

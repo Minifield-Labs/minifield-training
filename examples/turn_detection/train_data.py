@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 import dataclasses
 import hashlib
+import io
 import json
 from pathlib import Path
 from typing import cast
@@ -231,10 +232,17 @@ def session_keys(hashes: dict[str, object]) -> list[str]:
 
 
 def read_session(
-    path: Path, steps: int, context: int, *, mode: str
+    path: Path,
+    steps: int,
+    context: int,
+    *,
+    mode: str,
+    source: io.BytesIO | None = None,
 ) -> list[Window]:
     """Decode one verified cache entry without crossing a recording seam."""
-    with np.load(path, allow_pickle=False) as archive:
+    with np.load(
+        path if source is None else source, allow_pickle=False
+    ) as archive:
         actual = archive["mode"].item() if "mode" in archive else "lora"
         if actual != mode:
             raise ValueError(f"Expected {mode} cache, got {actual}")

@@ -1,11 +1,14 @@
 """Replay deterministic, bounded blocks of full-model speech windows."""
 
 from collections.abc import Iterator
+from concurrent import futures
 import dataclasses
 import hashlib
+import io
 import json
 from pathlib import Path
-from typing import cast
+import re
+from typing import Any
 import zipfile
 
 import numpy as np
@@ -17,8 +20,100 @@ from minifield_training.batching import contracts
 from minifield_training.core import json_io
 
 _FORMAT = "minifield.turn-blocks/1"
+_STREAMS = "minifield.turn-streams/1"
 type Window = train_data.Window
 type Sessions = dict[str, tuple[int, int]]
+type Streams = dict[str, dict[str, Any]]
+
+
+def _bytes(source: Path | io.BytesIO) -> int:
+    with zipfile.ZipFile(source) as archive:
+        return sum(item.file_size for item in archive.infolist())
+
+
+def stream_info(
+    path: Path, digest: str, logits: NDArray[np.float32]
+) -> dict[str, Any]:
+    """Describe a freshly staged FP32 stream supervised only by its teacher."""
+    if (
+        logits.ndim != 2
+        or logits.shape[1] != 8
+        or logits.size == 0
+        or logits.dtype != np.float32
+        or not np.isfinite(logits).all()
+    ):
+        raise ValueError("Expected finite teacher scores")
+    return {
+        "sha256": digest,
+        "bytes": _bytes(path),
+        "steps": len(logits),
+        "class_counts": np.bincount(logits.argmax(1), minlength=8).tolist(),
+    }
+
+
+def metadata_digest(value: object) -> str:
+    """Hash canonical JSON metadata for stream and manifest receipts."""
+    return hashlib.sha256(json_io.canonical(value).encode()).hexdigest()
+
+
+def _check(streams: Streams, hashes: dict[str, object]) -> None:
+    if streams.keys() != {k for k in hashes if k.startswith("train/")}:
+        raise ValueError("Training stream inventory mismatch")
+    for key, row in streams.items():
+        counts = row["class_counts"]
+        if (
+            row["sha256"] != hashes[key]
+            or not re.fullmatch("[0-9a-f]{64}", row["sha256"])
+            or not isinstance(counts, list)
+            or len(counts) != 8
+            or any(
+                not isinstance(n, int) or isinstance(n, bool) or n < 0
+                for n in (row["bytes"], row["steps"], *counts)
+            )
+            or not row["steps"]
+            or row["steps"] != sum(counts)
+            or row["bytes"] < row["steps"] * (32 * 128 * 4 + 8 * 4 + 1)
+        ):
+            raise ValueError(f"Invalid training stream metadata: {key}")
+
+
+def publish(directory: Path, streams: Streams) -> None:
+    """Seal an optional training index against the completed full manifest."""
+    manifest = files.contained_file(directory, "manifest.json")
+    hashes = json_io.object_map(json.loads(manifest.read_bytes()))
+    _check(streams, hashes)
+    index = {
+        "format": _STREAMS,
+        "manifest_sha256": metadata_digest(hashes),
+        "streams": streams,
+    }
+    value = {**index, "sha256": metadata_digest(index)}
+    path = directory / "streams.json"
+    if path.exists() or path.is_symlink():
+        saved = files.contained_file(directory, path.name)
+        if saved.read_text(encoding="utf-8") != json_io.canonical(value):
+            raise ValueError("Training stream metadata changed")
+    else:
+        files.write_json(path, value)
+
+
+def _metadata(
+    directory: Path, hashes: dict[str, object], digest: str
+) -> Streams:
+    path = directory / "streams.json"
+    if not path.exists() and not path.is_symlink():
+        return {}
+    index = json.loads(files.contained_file(directory, path.name).read_bytes())
+    expected = index.pop("sha256", None)
+    if (
+        expected != metadata_digest(index)
+        or index["format"] != _STREAMS
+        or index["manifest_sha256"] != digest
+    ):
+        raise ValueError("Training stream metadata checksum mismatch")
+    streams: Streams = index["streams"]
+    _check(streams, hashes)
+    return streams
 
 
 def _detached(row: Window) -> Window:
@@ -44,6 +139,7 @@ class Training:
     balance: tuple[float, ...]
     digest: str
     index_sha256: str
+    streams: Streams
 
     @property
     def windows(self) -> int:
@@ -69,13 +165,30 @@ class Training:
     def _load(self, keys: list[str]) -> list[Window]:
         records = []
         for key in keys:
-            entry = files.FileEntry(key, cast(str, self.hashes[key]))
-            path = files.verify(self.directory, [entry])[key]
-            windows = train_data.read_session(
-                path, self.steps, self.context, mode="full"
+            windows, size = _admit(
+                self.directory,
+                key,
+                self.hashes[key],
+                self.sessions[key][0],
+                self.steps,
+                self.context,
             )
-            if len(windows) != self.sessions[key][1]:
-                raise ValueError("Training block window count changed")
+            if (size, len(windows)) != tuple(self.sessions[key]):
+                raise ValueError("Training block size or window count changed")
+            if self.streams:
+                row = self.streams[key]
+                _validate(windows)
+                if (
+                    sum(len(w.input_ids) - w.context for w in windows)
+                    != row["steps"]
+                    or any(
+                        w.audio.dtype != np.float32 or np.any(w.labels != -1)
+                        for w in windows
+                    )
+                    or train_data.class_counts(windows).tolist()
+                    != row["class_counts"]
+                ):
+                    raise ValueError(f"Training targets changed: {key}")
             records.extend(windows)
         return records
 
@@ -84,42 +197,66 @@ class Training:
         batches: contracts.BatchStrategy[Window],
         seed: int,
         start_update: int,
+        *,
+        end_update: int | None = None,
     ) -> Iterator[contracts.PhysicalUpdate]:
-        """Skip consumed blocks without reading them or advancing their RNGs."""
+        """Prefetch one block inside the requested update range."""
         width = batches.shape.capacity
-        skip = start_update * width
-        tail: list[Window] = []
+        start = start_update * width
+        stop = self.windows if end_update is None else end_update * width
+        schedule = []
+        offset = 0
         for index, keys in enumerate(self._groups(seed)):
+            if offset >= stop:
+                break
             count = sum(self.sessions[key][1] for key in keys)
-            if skip >= count:
-                skip -= count
-                continue
-            rows = self._load(keys)
-            rng = np.random.default_rng([seed, index, 1])
-            order = rng.permutation(count)
-            current = tail + [rows[i] for i in order[skip:]]
-            skip = 0
-            cut = len(current) // width * width
-            tail = [_detached(row) for row in current[cut:]]
-            if cut:
-                yield from batches.iter_updates(
-                    current[:cut], seed=seed, shuffle=False
-                )
-            del current, rows
+            if offset + count > start:
+                span = slice(max(0, start - offset), stop - offset)
+                schedule.append((index, keys, span))
+            offset += count
+        if not schedule or start >= stop:
+            return
+        tail: list[Window] = []
+        with futures.ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(self._load, schedule[0][1])
+            for i, (index, _, span) in enumerate(schedule):
+                rows = pending.result()
+                if i + 1 < len(schedule):
+                    pending = worker.submit(self._load, schedule[i + 1][1])
+                rng = np.random.default_rng([seed, index, 1])
+                order = rng.permutation(len(rows))
+                current = tail + [rows[j] for j in order[span]]
+                cut = len(current) // width * width
+                tail = [_detached(row) for row in current[cut:]]
+                if cut:
+                    yield from batches.iter_updates(
+                        current[:cut], seed=seed, shuffle=False
+                    )
+                del current, rows
         if tail:
             yield from batches.iter_updates(tail, seed=seed, shuffle=False)
 
 
 def _admit(
-    directory: Path, key: str, digest: object, limit: int
-) -> tuple[Path, int]:
-    entry = files.FileEntry(key, cast(str, digest))
-    path = files.verify(directory, [entry])[key]
-    with zipfile.ZipFile(path) as archive:
-        size = sum(item.file_size for item in archive.infolist())
-    if size > limit:
-        raise ValueError(f"Recording exceeds block budget: {key}")
-    return path, size
+    directory: Path,
+    key: str,
+    digest: object,
+    limit: int,
+    steps: int,
+    context: int,
+) -> tuple[list[Window], int]:
+    path = files.contained_file(directory, key)
+    with io.BytesIO(path.read_bytes()) as payload:
+        if hashlib.sha256(payload.getbuffer()).hexdigest() != digest:
+            raise ValueError(f"Artifact SHA-256 mismatch: {key}")
+        size = _bytes(payload)
+        if size > limit:
+            raise ValueError(f"Recording exceeds block budget: {key}")
+        payload.seek(0)
+        rows = train_data.read_session(
+            path, steps, context, mode="full", source=payload
+        )
+    return rows, size
 
 
 def _validate(windows: list[Window]) -> None:
@@ -137,8 +274,15 @@ def load(
     limit = block_mib * 1024**2
     hashes = train_data.inventory(directory)
     keys = train_data.session_keys(hashes)
-    digest = hashlib.sha256(json_io.canonical(hashes).encode()).hexdigest()
+    digest = metadata_digest(hashes)
+    streams = _metadata(directory, hashes, digest)
     output.mkdir(parents=True, exist_ok=True)
+    binding = output / "stream-source.json"
+    identity = {"sha256": metadata_digest(streams)}
+    if binding.exists() or binding.is_symlink():
+        bound = files.contained_file(output, binding.name)
+        if not streams or json.loads(bound.read_bytes()) != identity:
+            raise ValueError("Training stream source changed")
     path = output / "blocks.json"
     records: dict[str, list[Window]] = {"validation": [], "test": []}
     sessions: Sessions = {}
@@ -165,12 +309,27 @@ def load(
             or any(not 0 < b <= limit or n < 1 for b, n in sessions.values())
         ):
             raise ValueError("Invalid training block index")
+    if streams:
+        derived = {}
+        totals = np.zeros(8, np.int64)
+        for key, info in streams.items():
+            if info["bytes"] > limit:
+                raise ValueError(f"Recording exceeds block budget: {key}")
+            derived[key] = (info["bytes"], (info["steps"] + steps - 1) // steps)
+            totals += np.asarray(info["class_counts"], dtype=np.int64)
+        if cached and (
+            any(tuple(sessions[k]) != v for k, v in derived.items())
+            or not np.array_equal(counts, totals)
+        ):
+            raise ValueError("Training index and stream metadata differ")
+        sessions, counts = derived, totals
     for key in keys:
         split = key.split("/")[0]
-        if cached and split == "train":
+        if (cached or streams) and split == "train":
             continue
-        source, size = _admit(directory, key, hashes[key], limit)
-        windows = train_data.read_session(source, steps, context, mode="full")
+        windows, size = _admit(
+            directory, key, hashes[key], limit, steps, context
+        )
         if split == "train":
             _validate(windows)
             sessions[key] = (size, len(windows))
@@ -179,6 +338,8 @@ def load(
             records[split].extend(windows)
         del windows
     if not cached:
+        if streams and not binding.exists():
+            files.write_json(binding, identity)
         files.write_json(
             path,
             {
@@ -197,4 +358,5 @@ def load(
         train_data.class_weights(counts),
         digest,
         json_io.digest_file(path),
+        streams,
     )
