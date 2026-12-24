@@ -24,12 +24,19 @@ requires the private runtime to pass its parity fixtures before inference.
 Use the same TPU type and runtime when resuming. The saved parity report
 must match exactly.
 
-Each perspective starts with a teacher reset. Its raw bytes are hashed
-once at admission and decoded in memory. The teacher receives the same
+The worker schedules only missing streams from the requested number of
+recordings. Resuming a half-finished pair counts as 1 new recording. One
+CPU thread reads, hashes and decodes at most 1 perspective ahead. Inference,
+teacher resets, mel extraction and writes stay on the main thread in
+recording order. A failed read surfaces when its turn arrives, preserving
+the previous receipt.
+
+The teacher receives the same
 playback flags used for training. Each 320 ms interval contributes 5,120
 samples with 240 samples of shared lookahead. The mel extractor keeps the
 original 128-step blocks and 60-step overlap, trims repeated context and
 stores 32 by 128 FP32 values per interval. It skips the d1 speech tower.
+The writer requires FP32 mels and a label of `-1` at every interval.
 Only teacher targets supervise these training intervals.
 
 CPU checks use the shared frame-wise FFT to keep rounding stable across
@@ -43,8 +50,22 @@ Under `datasets/all`, `cache.json` binds the source manifests, teacher pins
 and filter recipe. Each `receipts/<stream>.json` binds both output hashes
 to that plan. A restart completes a staged `pending` transaction before
 reading the next stream. It verifies completed teacher bytes and mel file
-sizes. The [full trainer](full.md) checks mel SHA-256 hashes at admission,
-including same-size changes. Keep every receipt and both output trees.
+sizes. Keep every receipt and both output trees.
+
+For each new training perspective, the worker writes the full NPZ to Colab
+temporary storage and hashes it there. It reads the saved teacher logits,
+counts every interval once and sums uncompressed ZIP member sizes. It copies
+the file once into the pending Drive transaction, checks the length, then
+publishes the receipt. The temporary file is removed on normal exit or a
+handled error. The [full trainer](full.md) verifies the byte digest whenever
+it reads a stream, including after a restart.
+
+Once all new-format receipts are present, `full/streams.json` binds training
+stream hashes, sizes, interval counts and class counts to the completed
+manifest. The block trainer uses this index to set up training without a
+separate pass over the training audio. For older caches, the worker prints the
+number of receipts missing stream metadata and the trainer builds its
+index using the original verified scan. Validation and test files stay outside the index.
 
 The teacher manifest contains only training streams. The full manifest
 adds byte-identical copies of the original 6 validation and 6 test streams.

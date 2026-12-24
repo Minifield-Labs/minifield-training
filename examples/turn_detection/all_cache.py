@@ -1,6 +1,7 @@
 """Extract paired teacher and full-mel training targets in one TPU pass."""
 
 import argparse
+from concurrent import futures
 import dataclasses
 import json
 from pathlib import Path
@@ -15,12 +16,14 @@ import numpy as np
 from examples.turn_detection import all_corpora
 from examples.turn_detection import audio_cache
 from examples.turn_detection import expand_cache
+from examples.turn_detection import full_blocks
 from examples.turn_detection import prelabel
 from examples.turn_detection import prepare
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
 type Record = dict[str, Any]
+type Job = tuple[int, str, Record]
 _LABELS = "teacher-labels"
 _FULL = "full"
 _OUTPUTS = (_LABELS, _FULL)
@@ -129,33 +132,48 @@ class _Cache:
         full = files.contained_file(self.folder / _FULL, key)
         if full.stat().st_size != saved["bytes"]:
             raise ValueError("Truncated mel file")
+        if "stream" in saved or "stream_sha256" in saved:
+            info = saved.get("stream")
+            if (
+                not isinstance(info, dict)
+                or info.get("sha256") != saved[_FULL]
+                or full_blocks.metadata_digest(info)
+                != saved.get("stream_sha256")
+            ):
+                raise ValueError("Changed stream metadata")
         return saved
 
     def extract(
         self,
-        key: str,
+        session: prepare.Session,
         row: Record,
-        raw_hash: str,
         engine: Any,
         store: prelabel.Store | None = None,
     ) -> None:
-        """Read, supervise and stage one complete microphone perspective."""
-        session = prelabel.stream(
-            self.folder / "raw", key, row, raw_hash, self.pin
-        )
+        """Supervise and stage a single verified microphone perspective."""
+        key = session.key
         size = len(session.playing)
+        if session.labels.shape != (size,) or np.any(session.labels != -1):
+            raise ValueError("Unexpected training labels")
         teacher = (
             None if store is None else store.read(key, session.identity, row)
         )
         if teacher is None:
             teacher = prepare.infer(engine, session)
         mel = audio_cache.mels(session.pcm, self.filters)
-        if mel.shape != (size, 32, 128) or not np.isfinite(mel).all():
+        if (
+            mel.dtype != np.float32
+            or mel.shape != (size, 32, 128)
+            or not np.isfinite(mel).all()
+        ):
             raise ValueError("Invalid full mel cache")
-        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+        with (
+            tempfile.TemporaryDirectory(dir=self.folder) as tmp,
+            tempfile.TemporaryDirectory() as local,
+        ):
             staging = Path(tmp) / "stream"
             targets = staging / f"{_LABELS}.npz"
-            full = staging / f"{_FULL}.npz"
+            full = Path(local) / f"{_FULL}.npz"
             prepare.save_session(targets, session.identity, teacher)
             teacher_hash = json_io.digest_file(targets)
             identity = json_io.canonical(
@@ -177,14 +195,26 @@ class _Cache:
                     "mode": np.asarray("full"),
                 },
             )
+            digest = json_io.digest_file(full)
+            with np.load(full, allow_pickle=False) as archive:
+                logits = archive["logits"]
+                if not np.array_equal(logits, teacher["logits"]):
+                    raise ValueError("Stored supervision changed")
+                info = full_blocks.stream_info(full, digest, logits)
+            destination = staging / full.name
+            shutil.copyfile(full, destination)
+            if destination.stat().st_size != full.stat().st_size:
+                raise ValueError("Incomplete mel copy")
             files.write_json(
                 staging / "receipt.json",
                 {
                     "plan": self.digest,
                     "key": key,
                     _LABELS: teacher_hash,
-                    _FULL: json_io.digest_file(full),
+                    _FULL: digest,
                     "bytes": full.stat().st_size,
+                    "stream": info,
+                    "stream_sha256": full_blocks.metadata_digest(info),
                 },
             )
             staging.rename(self.folder / "pending")
@@ -204,6 +234,7 @@ def _setup(root: Path, runtime: str) -> tuple[_Cache, Record, dict[str, str]]:
                 "validation",
                 "manifest.json",
                 "parity.json",
+                "streams.json",
             )
         ):
             raise ValueError("Unsafe all-cache path")
@@ -229,6 +260,61 @@ def _setup(root: Path, runtime: str) -> tuple[_Cache, Record, dict[str, str]]:
     held = _holdouts(data, recipe)
     cache = _Cache(folder, json_io.digest_file(plan), identity, filters, recipe)
     return cache, sample, held
+
+
+def _schedule(records: Record, done: set[str], limit: int | None) -> list[Job]:
+    """Reserve only the next requested pairs before starting any reads."""
+    jobs: list[Job] = []
+    pairs = 0
+    for index, (name, row) in enumerate(sorted(records.items()), 1):
+        keys = (f"train/{name}.npz", f"train/{name}--1.npz")
+        missing = [key for key in keys if key not in done]
+        if missing:
+            if pairs == limit:
+                break
+            pairs += 1
+            jobs.extend((index, key, row) for key in missing)
+    return jobs
+
+
+def _produce(
+    cache: _Cache,
+    sample: Record,
+    jobs: list[Job],
+    receipts: Record,
+    engine: Any,
+    store: prelabel.Store | None,
+) -> None:
+    """Overlap one CPU read with inference, keeping commits in source order."""
+
+    def load(job: Job) -> prepare.Session:
+        _, key, row = job
+        return prelabel.stream(
+            cache.folder / "raw", key, row, sample["raw_files"][key], cache.pin
+        )
+
+    steps = pairs = 0
+    total = len(sample["sessions"])
+    started = time.monotonic()
+    with futures.ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(load, jobs[0])
+        for i, (index, key, record) in enumerate(jobs):
+            session = pending.result()
+            if i + 1 < len(jobs):
+                pending = worker.submit(load, jobs[i + 1])
+            cache.extract(session, record, engine, store)
+            del session
+            receipts[key] = cache.finish(key)
+            steps += record["steps"]
+            if i + 1 < len(jobs) and jobs[i + 1][0] == index:
+                continue
+            pairs += 1
+            if pairs == 1 or pairs % 10 == 0:
+                print(
+                    f"Pair {index}/{total}, {steps} new steps in "
+                    f"{time.monotonic() - started:.1f}s",
+                    flush=True,
+                )
 
 
 def stage(
@@ -259,61 +345,42 @@ def stage(
         else:
             pending.rmdir()
     manifests: dict[str, dict[str, str]] = {_LABELS: {}, _FULL: held.copy()}
+    # Use directory listings instead of probing 3 missing paths per new key.
+    done = {f"train/{p.stem}.npz" for p in (folder / "receipts").glob("*.json")}
+    if not done <= expected:
+        raise ValueError("Unexpected cache receipt")
     for kind in _OUTPUTS:
         existing = {
             p.relative_to(folder / kind).as_posix()
             for p in (folder / kind).rglob("*.npz")
         }
-        allowed = expected | set(manifests[kind])
-        if not existing <= allowed:
-            raise ValueError("Unexpected cache stream")
-        if (folder / kind / "manifest.json").exists() and existing != allowed:
+        if existing != done | set(manifests[kind]):
+            raise ValueError("Cache stream and receipt inventories differ")
+        if (folder / kind / "manifest.json").exists() and done != expected:
             raise ValueError("Missing published stream")
-    processed = steps = 0
-    engine = None
-    store = None
-    started = time.monotonic()
-    for i, (name, record) in enumerate(sorted(records.items()), 1):
-        new = False
-        for stem in (name, name + "--1"):
-            key = f"train/{stem}.npz"
-            if not (folder / "receipts" / f"{stem}.json").exists():
-                if any((folder / kind / key).exists() for kind in _OUTPUTS):
-                    raise ValueError("Missing cache receipt")
-                if not new and processed == max_recordings:
-                    print(
-                        "Paused after",
-                        processed,
-                        "new recordings",
-                        steps,
-                        "steps",
-                        flush=True,
-                    )
-                    return
-                if engine is None:
-                    engine = prelabel.teacher(
-                        root, json.loads(cache.pin)[0], runtime
-                    )
-                    if prelabels:
-                        store = prelabel.Store.open(root, engine.report)
-                    _publish(folder / _LABELS / "parity.json", engine.report)
-                    print("Teacher parity passed", flush=True)
-                cache.extract(
-                    key, record, sample["raw_files"][key], engine, store
-                )
-                new = True
-                steps += record["steps"]
-            receipt = cache.finish(key)
-            for kind in _OUTPUTS:
-                manifests[kind][key] = receipt[kind]
-        if new:
-            processed += 1
-            if processed == 1 or processed % 10 == 0:
-                print(
-                    f"Pair {i}/{len(records)}, {steps} new steps in "
-                    f"{time.monotonic() - started:.1f}s",
-                    flush=True,
-                )
+    receipts = {key: cache.finish(key) for key in sorted(done)}
+    jobs = _schedule(records, done, max_recordings)
+    if jobs:
+        engine = prelabel.teacher(root, json.loads(cache.pin)[0], runtime)
+        store = prelabel.Store.open(root, engine.report) if prelabels else None
+        _publish(folder / _LABELS / "parity.json", engine.report)
+        print("Teacher parity passed", flush=True)
+        _produce(cache, sample, jobs, receipts, engine, store)
+    if receipts.keys() != expected:
+        if max_recordings is None:
+            raise ValueError("Incomplete paired cache")
+        print(
+            "Paused after",
+            max_recordings,
+            "new recordings",
+            sum(row["steps"] for _, _, row in jobs),
+            "steps",
+            flush=True,
+        )
+        return
+    for key, receipt in receipts.items():
+        for kind in _OUTPUTS:
+            manifests[kind][key] = receipt[kind]
     parity = files.contained_file(folder, "teacher-labels/parity.json")
     report = json.loads(parity.read_bytes())
     if (
@@ -327,6 +394,17 @@ def stage(
         ):
             raise ValueError("Incomplete paired cache")
         _publish(folder / kind / "manifest.json", manifests[kind])
+    missing = sum("stream" not in r for r in receipts.values())
+    if missing:
+        print(
+            f"Legacy receipts missing stream metadata: {missing}. "
+            "Training will index the verified files.",
+            flush=True,
+        )
+    else:
+        full_blocks.publish(
+            folder / _FULL, {k: r["stream"] for k, r in receipts.items()}
+        )
     print(
         "Complete", len(records), "pairs", sample["steps"], "steps", flush=True
     )

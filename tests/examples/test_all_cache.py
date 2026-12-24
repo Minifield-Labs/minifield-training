@@ -1,11 +1,14 @@
 """Offline tests for direct mel extraction and paired cache recovery."""
 
+import json
 import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 from types import SimpleNamespace
 from typing import Any
+import zipfile
 
 import jax.numpy as jnp
 import numpy as np
@@ -14,6 +17,8 @@ import pytest
 from examples.turn_detection import all_cache
 from examples.turn_detection import all_corpora
 from examples.turn_detection import audio_cache
+from examples.turn_detection import full_blocks
+from examples.turn_detection import prelabel
 from examples.turn_detection import prepare
 from examples.turn_detection import series
 from examples.turn_detection import train_data
@@ -279,3 +284,181 @@ def test_parent_guard(monkeypatch: pytest.MonkeyPatch) -> None:
             "2",
         )
     ]
+
+
+def test_one_read_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overlap just the next verified read, with inference on the caller."""
+    setup_cache(tmp_path, monkeypatch)
+    loaded = threading.Event()
+    reads: list[str] = []
+    parent = threading.current_thread()
+    read = prelabel.stream
+    infer = prepare.infer
+
+    def observe(raw: Path, key: str, *args: Any) -> prepare.Session:
+        assert threading.current_thread() is not parent
+        result = read(raw, key, *args)
+        reads.append(key)
+        if key == "train/a--1.npz":
+            loaded.set()
+        return result
+
+    def wait(engine: Any, session: prepare.Session) -> prepare.Arrays:
+        assert threading.current_thread() is parent
+        assert loaded.wait(5)
+        assert reads == ["train/a.npz", "train/a--1.npz"]
+        return infer(engine, session)
+
+    monkeypatch.setattr(prelabel, "stream", observe)
+    monkeypatch.setattr(prepare, "infer", wait)
+    all_cache.stage(tmp_path, _RUNTIME, 1)
+    assert reads == ["train/a.npz", "train/a--1.npz"]
+
+
+def test_failed_prefetch_partial_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report errors in order and count an interrupted pair once on resume."""
+    engine = setup_cache(tmp_path, monkeypatch)
+    folder = tmp_path / "datasets/all"
+    path = folder / "raw/train/a--1.npz"
+    original = path.read_bytes()
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Raw SHA-256"):
+        all_cache.stage(tmp_path, _RUNTIME)
+    assert engine.calls == 1
+    assert (folder / "receipts/a.json").exists()
+    assert not (folder / "receipts/a--1.json").exists()
+    path.write_bytes(original)
+    all_cache.stage(tmp_path, _RUNTIME, 1)
+    assert engine.calls == 2
+    assert not (folder / "full/streams.json").exists()
+    all_cache.stage(tmp_path, _RUNTIME)
+    assert engine.calls == 4
+    assert (folder / "full/streams.json").exists()
+
+
+def test_local_archive_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Index the actual local NPZ and write the staged archive only once."""
+    setup_cache(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    copied: list[Path] = []
+    copy = shutil.copyfile
+    digest = json_io.digest_file
+
+    def publish(source: Path, target: Path) -> Path:
+        if target.name == "full.npz":
+            assert not source.is_relative_to(tmp_path)
+            assert target.is_relative_to(pool)
+            copied.append(source)
+        return copy(source, target)
+
+    def checked(path: Path) -> str:
+        assert path.name != "full.npz" or not path.is_relative_to(pool)
+        assert not path.is_relative_to(pool / "full/train")
+        return digest(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", publish)
+        patch.setattr(json_io, "digest_file", checked)
+        all_cache.stage(tmp_path, _RUNTIME)
+    assert len(copied) == 4
+    assert not any(path.exists() for path in copied)
+    full = pool / "full"
+    index = json.loads((full / "streams.json").read_bytes())
+    assert index["manifest_sha256"] == digest(full / "manifest.json")
+    assert len(index["streams"]) == 4
+    for key, info in index["streams"].items():
+        assert key.startswith("train/")
+        path = full / key
+        assert info["sha256"] == digest(path)
+        with zipfile.ZipFile(path) as archive:
+            assert info["bytes"] == sum(i.file_size for i in archive.infolist())
+        assert info["steps"] == 2
+        assert info["class_counts"] == [1, 1, 0, 0, 0, 0, 0, 0]
+    _, blocks = full_blocks.load(full, tmp_path / "indexed", 32, 8, 1)
+    assert blocks.windows == 4
+
+
+def test_partial_local_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discard a truncated copy before the pending transaction is visible."""
+    engine = setup_cache(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    copy = shutil.copyfile
+
+    def truncate(source: Path, destination: Path) -> None:
+        if destination.name == "full.npz":
+            destination.write_bytes(b"short")
+        else:
+            copy(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", truncate)
+        with pytest.raises(ValueError, match="Incomplete mel copy"):
+            all_cache.stage(tmp_path, _RUNTIME)
+    assert not (pool / "pending").exists()
+    assert not (pool / "receipts").exists()
+    all_cache.stage(tmp_path, _RUNTIME, 1)
+    assert engine.calls == 3
+
+
+def test_legacy_stream_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Older receipts remain valid and fall back to verified indexing."""
+    engine = setup_cache(tmp_path, monkeypatch)
+    folder = tmp_path / "datasets/all"
+    all_cache.stage(tmp_path, _RUNTIME, 1)
+    receipt = folder / "receipts/a.json"
+    row = json.loads(receipt.read_bytes())
+    row["stream"]["steps"] = 77
+    files.write_json(receipt, row)
+    with pytest.raises(ValueError, match="Changed stream metadata"):
+        all_cache.stage(tmp_path, _RUNTIME)
+    del row["stream"], row["stream_sha256"]
+    files.write_json(receipt, row)
+    all_cache.stage(tmp_path, _RUNTIME)
+    assert engine.calls == 4
+    assert (
+        "Legacy receipts missing stream metadata: 1" in capsys.readouterr().out
+    )
+    assert not (folder / "full/streams.json").exists()
+    _, blocks = full_blocks.load(
+        folder / "full", tmp_path / "scanned", 32, 8, 1
+    )
+    assert blocks.windows == 4
+
+
+@pytest.mark.parametrize("fault", ["labels", "dtype"])
+def test_reject_invalid_writer_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Reject mislabeled or low-precision input before publishing a stream."""
+    engine = setup_cache(tmp_path, monkeypatch)
+    folder = tmp_path / "datasets/all"
+    if fault == "labels":
+        read = prelabel.stream
+
+        def invalid(*args: Any) -> prepare.Session:
+            session = read(*args)
+            session.labels[0] = 1
+            return session
+
+        monkeypatch.setattr(prelabel, "stream", invalid)
+    else:
+        monkeypatch.setattr(
+            audio_cache, "mels", lambda *_: np.zeros((2, 32, 128), np.float16)
+        )
+    with pytest.raises(ValueError, match="training labels|full mel cache"):
+        all_cache.stage(tmp_path, _RUNTIME)
+    assert engine.calls == (0 if fault == "labels" else 1)
+    assert not (folder / "pending").exists()
+    assert not (folder / "receipts").exists()
