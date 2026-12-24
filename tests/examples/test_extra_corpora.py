@@ -1,0 +1,170 @@
+"""Offline structural checks for the Colab-only evaluation data stage."""
+
+import io
+import json
+from pathlib import Path
+import tarfile
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from examples.turn_detection import extra_corpora as extra
+
+_ENTRY = (
+    b"1\r\n00:00:00,001 --> 00:00:00,695\r\n[Reaction Backchannel] private\r\n"
+)
+
+
+def test_srt_labels_only() -> None:
+    """Drop transcripts and accept empty cue text and UTF-8 marks."""
+    payload = (
+        b"\xef\xbb\xbf"
+        + _ENTRY
+        + b"\r\n2\n00:00:01,100 --> 00:00:03,000\n[Overlap]"
+    )
+    assert extra.events(payload) == [
+        extra.Event(1, 695, "Reaction Backchannel"),
+        extra.Event(1100, 3000, "Overlap"),
+    ]
+    with pytest.raises(ValueError, match="Invalid"):
+        extra.events(_ENTRY.replace(b"[", b""))
+
+
+def test_probe_isolation(tmp_path: Path) -> None:
+    """Keep access errors separate and discard transcripts."""
+    names = ["record/metadata.json"] + [
+        f"record/speaker_{i}_{suffix}"
+        for i in (1, 2)
+        for suffix in ("annotation_a.srt", "audio.wav")
+    ]
+    assert extra.inventory(
+        "v2", ["data/train/shard-0.tar", "artifacts/train/a.tar"]
+    ) == ["data/train/shard-0.tar"]
+    with pytest.raises(ValueError, match="No eligible"):
+        extra.inventory("turn", names[:-1])
+
+    def info(repo_id: str) -> SimpleNamespace:
+        if repo_id != extra.SOURCES["turn"]:
+            raise PermissionError("private")
+        return SimpleNamespace(
+            sha="a" * 40, siblings=[SimpleNamespace(rfilename=n) for n in names]
+        )
+
+    def download(filename: str, **kwargs: str) -> Path:
+        assert kwargs["revision"] == "a" * 40
+        path = Path(kwargs["local_dir"]) / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(
+            b'{"task_id":"private"}' if path.suffix == ".json" else _ENTRY
+        )
+        return path
+
+    api = SimpleNamespace(dataset_info=info, hf_hub_download=download)
+    extra.probe(api, None, tmp_path)
+    report = (tmp_path / "probe.json").read_text(encoding="utf-8")
+    assert "private" not in report
+    data = json.loads(report)
+    assert data["turn"]["schema"]["events"] == {"Reaction Backchannel": 2}
+    assert data["v2"] == {"error": "PermissionError"}
+
+
+def test_sparse_events() -> None:
+    """Mark one clean, supported playback frame per unambiguous target."""
+    track = [
+        extra.Event(0, 319, "Floor-taking Competitive Interruption"),
+        extra.Event(320, 639, "Floor-taking Cooperative Interruption"),
+        extra.Event(641, 720, "Acknowledgement Backchannel"),
+        extra.Event(800, 950, "Overlap"),
+        extra.Event(960, 1000, "Reaction Backchannel"),
+        extra.Event(1290, 1580, "Non-floor Taking Competitive Interruption"),
+        extra.Event(1620, 1710, "Continuer Backchannel"),
+        extra.Event(1930, 2100, "Acknowledgement Backchannel"),
+    ]
+    labels, spans = extra.sparse_labels(
+        track, np.array([1, 1, 1, 1, 1, 1, 0, 1], np.bool_)
+    )
+    np.testing.assert_array_equal(labels, [3, 3, -1, -1, -1, 4, -1, -1])
+    assert [event["step"] for event in spans] == [0, 1, None, 5, None]
+
+
+def test_paired_external_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sample synthetic shards, reject duplicate pairs and retain test roles."""
+    raw = tmp_path / "original"
+    raw.mkdir()
+    index = {"sessions": {"old": {"speakers": ["A", "B"]}}}
+    (raw / "manifest.json").write_text(json.dumps(index), encoding="utf-8")
+    reports = {
+        key: {
+            "repo": repo,
+            "items": ["001" if key == "turn" else "shard.tar"],
+            "revision": "1" * 40,
+        }
+        for key, repo in extra.SOURCES.items()
+    }
+    (tmp_path / "probe.json").write_text(json.dumps(reports), encoding="utf-8")
+
+    def download(repo_id: str, filename: str, local_dir: str, **_: str) -> Path:
+        path = Path(local_dir) / filename
+        path.parent.mkdir(exist_ok=True)
+        if filename.endswith("metadata.json"):
+            path.write_bytes(
+                b'{"speaker_1_actor_id":"C","speaker_2_actor_id":"D",'
+                b'"task_id":"001"}'
+            )
+        elif filename.endswith(".srt"):
+            path.write_bytes(
+                _ENTRY.replace(b"Reaction", b"Acknowledgement").replace(
+                    b"695", b"290"
+                )
+            )
+        elif filename.endswith(".tar"):
+            stem = repo_id.split("-")[-1]
+            with tarfile.open(path, "w") as shard:
+                for key, pair in (
+                    ("old", ("E", "F")),
+                    ("duplicate", ("B", "A")),
+                    (stem, (stem + "L", stem + "R")),
+                ):
+                    data = {
+                        "speakers": [
+                            {"channel": i, "speaker_id": person}
+                            for i, person in enumerate(pair)
+                        ]
+                    }
+                    for suffix, content in (
+                        (".json", json.dumps(data).encode()),
+                        (".flac", b"fixture"),
+                    ):
+                        member = tarfile.TarInfo(key + suffix)
+                        member.size = len(content)
+                        shard.addfile(member, io.BytesIO(content))
+        return path
+
+    def decode(
+        lib: object, path: object, channels: int, seconds: int | None
+    ) -> tuple[np.typing.NDArray[np.float32], int]:
+        del lib, path, seconds
+        return np.full((48000, channels), 0.1, np.float32), 48000
+
+    monkeypatch.setattr(extra, "_read_audio", decode)
+    api = SimpleNamespace(hf_hub_download=download)
+    extra.sample_sources(
+        api, None, tmp_path, raw, count=2, seed=43, seconds=None
+    )
+    target = tmp_path / "raw"
+    manifest = json.loads(
+        (target / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["source_counts"] == {"v2": 1, "processed": 1, "turn": 1}
+    assert manifest["skipped"] == {"session": 2, "pair": 2}
+    assert manifest["evaluation_only"]
+    paths = list((target / "test").glob("*.npz"))
+    assert len(paths) == 6
+    for path in paths:
+        with np.load(path, allow_pickle=False) as row:
+            assert row["pcm"].size == 5120 * 3 + 240
+            expected = 4 if path.name.startswith("turn-") else -1
+            np.testing.assert_array_equal(row["labels"], [expected, -1, -1])

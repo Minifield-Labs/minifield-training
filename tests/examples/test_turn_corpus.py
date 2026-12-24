@@ -161,3 +161,15 @@ def test_repartition_minimizes_cross_role_overlap(tmp_path: Path) -> None:
         corpus.repartition(raw, revised)
     with pytest.raises(ValueError, match="destination"):
         corpus.repartition(raw, raw / "nested")
+
+
+def test_processed_sample_rate() -> None:
+    """Both supported input rates preserve the causal 1 ms group delay."""
+    for rate in (44100, 48000):
+        stereo = np.zeros((rate, 2), np.float32)
+        stereo[0, 0] = 1
+        stereo[:, 1] = 0.2
+        pcm = corpus.resample(stereo, rate)
+        assert pcm.shape == (3 * 5120 + 240, 2)
+        assert pcm[:, 0].argmax() == 16
+        np.testing.assert_allclose(pcm[64:, 1], 0.2, atol=1e-5)

@@ -63,3 +63,10 @@ sibling path on the same local filesystem. The function writes a new
 manifest and hardlinks the original NPZ files. Keep both trees immutable.
 Use fresh teacher and feature directories because the split path enters
 each session's cache identity.
+
+## Independent evaluations
+
+The [extra data driver](extra_corpora.md) reuses `corpus.members`,
+`speaker_ids`, `resample` and `playback`. For 44.1 kHz processed stereo,
+the resampler uses a 160/441 polyphase conversion with the same 7 kHz
+cutoff and 1 ms causal delay as the 48 kHz path.

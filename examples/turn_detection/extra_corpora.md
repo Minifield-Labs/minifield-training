@@ -1,0 +1,71 @@
+# Independent otoSpeech evaluation
+
+Run this stage in the Colab data environment. Keep the token in Colab
+Secrets. Supply it through the child process's standard input and leave
+`HF_TOKEN` out of the environment and command line.
+
+```sh
+python -m examples.turn_detection.extra_corpora probe --output "$EXTRA"
+```
+
+The probe records exact revisions and shard or task inventories in
+`$EXTRA/probe.json`. It reads one WebDataset shard per audio collection
+and one task's metadata and both annotation tracks from the turn corpus
+in temporary Colab storage. Reports omit transcripts and profile values.
+Check each source for access errors before sampling.
+
+## Sources
+
+- otoearth, [processed 141h](https://huggingface.co/datasets/otoearth/otoSpeech-full-duplex-processed-141h)
+  and [task-oriented v2](https://huggingface.co/datasets/otoearth/otoSpeech-full-duplex-task-oriented-v2),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Preserve
+  attribution and describe resampling and derived playback flags.
+- otoearth, [turn 104h](https://huggingface.co/datasets/otoearth/otoSpeech-full-duplex-turn-104h),
+  oto Speech License v1.0. Use only under approved research access.
+  Keep the recordings and derived files private. The corpus provides
+  1 annotation track per speaker. Preserve its event vocabulary when
+  reporting per-category outcomes.
+
+## Sampling and scoring
+
+```sh
+python -m examples.turn_detection.extra_corpora sample --output "$EXTRA" \
+  --raw "$RAW" --count 12 --seed 43
+```
+
+The driver chooses up to 12 recordings per accessible source, in a
+seeded order, before any model scores are available. It spreads requests
+over the available WebDataset shards. To smoke test short prefixes,
+set `--seconds 120` and choose a separate root for the complete run.
+
+The original 20h manifest excludes previously seen recording IDs and
+unordered speaker pairs. Both channels stay together, and each pair can
+enter the external set only once. For WebDataset records, unseen speakers
+take priority within each shard. The manifest records exact ID overlap
+with 20h participants, the source revision and selection counts. Different
+ID namespaces or reprocessed releases can hide overlap. Avoid claiming
+speaker independence from an absence of matching IDs.
+
+Use `$EXTRA/raw` as the raw directory with
+[the evaluation-only pipeline](prepare.md#evaluation-only-caches).
+Keep `teacher-labels`, `features`, `upper` and `full` under that same
+separate root. Report by corpus and keep both roles together when
+estimating uncertainty. The teacher and student receive the same
+16 kHz microphone waveform plus partner playback proxy. WebDataset
+recordings have no human turn labels. Report teacher agreement separately.
+
+For the annotated corpus the driver retains timing and event names,
+discarding words. It maps competitive and cooperative floor-taking
+interruptions to class 3, and acknowledgement and continuer backchannels
+to class 4. It selects a single 320 ms interval with maximum cue overlap
+among active playback intervals that contain no other annotated cue.
+Ties favor the earlier step. Require at least half the shorter of the
+cue length and a step. Include the resampler's 1 ms delay. Other steps
+remain unscored (-1), including ambiguous reactions and non-floor-taking
+interruptions. The manifest records the chosen step or null for each
+candidate cue.
+
+Compare both models on these same sparse steps. Report class support,
+recall, confusion between classes 3 and 4, and predictions outside both
+classes. These labels provide no independent endpoint, silence or
+onset-latency measurement.

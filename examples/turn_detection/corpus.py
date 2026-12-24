@@ -23,7 +23,8 @@ _TAIL = 240
 _SPLITS = ("train", "validation", "test")
 
 
-def _speakers(data: bytes) -> Speakers:
+def speaker_ids(data: bytes) -> Speakers:
+    """Read the two distinct channel IDs without retaining profile fields."""
     entries = json_io.object_map(json.loads(data)).get("speakers")
     if not isinstance(entries, list) or len(entries) != 2:
         raise ValueError("Expected two speakers")
@@ -46,25 +47,32 @@ def _speakers(data: bytes) -> Speakers:
     return speakers[0], speakers[1]
 
 
-def _resample(stereo: Samples, rate: int) -> Samples:
+def resample(stereo: Samples, rate: int) -> Samples:
     """Low-pass and decimate without advancing the causal FIR's delay."""
     if (
-        rate != 48000
+        rate not in (48000, 44100)
         or stereo.ndim != 2
         or stereo.shape[1] != 2
         or stereo.dtype != np.float32
         or not np.isfinite(stereo).all()
     ):
-        raise ValueError("Expected finite 48 kHz stereo float32 audio")
-    steps = (len(stereo) // 3 - _TAIL) // _STEP
+        raise ValueError("Expected finite 44.1 or 48 kHz stereo float32 audio")
+    up, down = (1, 3) if rate == 48000 else (160, 441)
+    steps = (len(stereo) * up // down - _TAIL) // _STEP
     if steps < 1:
         raise ValueError("Recording shorter than one complete step")
-    taps = signal.firwin(97, 7000, fs=rate, window=("kaiser", 7.0))
-    pcm = signal.upfirdn(taps.astype(np.float32), stereo, down=3, axis=0)
+    # 1 ms group delay at either source rate. Keep the full causal delay.
+    fs = rate * up
+    taps = up * signal.firwin(
+        2 * (fs // 1000) + 1, 7000, fs=fs, window=("kaiser", 7.0)
+    )
+    pcm = signal.upfirdn(
+        taps.astype(np.float32), stereo, up=up, down=down, axis=0
+    )
     return np.asarray(pcm[: steps * _STEP + _TAIL], dtype=np.float32)
 
 
-def _playing(channel: Samples) -> npt.NDArray[np.bool_]:
+def playback(channel: Samples) -> npt.NDArray[np.bool_]:
     """Detect sustained audio above a trailing floor in each 320 ms step."""
     frames = channel[:-_TAIL].reshape(-1, 16, 320)
     rms = np.sqrt(np.mean(frames**2, axis=-1))
@@ -134,8 +142,8 @@ def _by_microphone(pairs: dict[str, Speakers]) -> dict[str, str]:
         optimize.LinearConstraint(holdout - basis[-2:], -np.inf, target),
         optimize.LinearConstraint(holdout + basis[-2:], target, np.inf),
     ]
-    for presence, members in zip(variables[count:], shared, strict=True):
-        for index in sorted(members):
+    for presence, group_ids in zip(variables[count:], shared, strict=True):
+        for index in sorted(group_ids):
             constraints.append(
                 optimize.LinearConstraint(mic[index] - presence, -np.inf, 0)
             )
@@ -212,9 +220,7 @@ def _valid_session(session: str) -> bool:
     ) is not None and not session.endswith("--1")
 
 
-def _members(
-    shards: Sequence[Path], suffix: str
-) -> Iterator[tuple[str, bytes]]:
+def members(shards: Sequence[Path], suffix: str) -> Iterator[tuple[str, bytes]]:
     """Read bounded regular members, skipping other payloads by tar offset."""
     seen: set[str] = set()
     limit = 512 << 20 if suffix == ".flac" else 16 << 20
@@ -253,7 +259,7 @@ def _write(
     directory.mkdir(parents=True, exist_ok=True)
     for microphone in range(2 if reverse else 1):
         name = session if microphone == 0 else session + "--1"
-        playing = _playing(stereo[:, 1 - microphone])
+        playing = playback(stereo[:, 1 - microphone])
         with (directory / f"{name}.npz").open("xb") as output:
             np.savez(output, pcm=stereo[:, microphone], playing=playing)
         counts[name] = int(playing.sum())
@@ -270,7 +276,7 @@ def prepare(
 ) -> dict[str, object]:
     """Write a fresh raw cache with a manifest after all recordings pass."""
     pairs = {
-        session: _speakers(data) for session, data in _members(shards, ".json")
+        session: speaker_ids(data) for session, data in members(shards, ".json")
     }
     if len(pairs) != expected_sessions:
         raise ValueError(
@@ -280,10 +286,10 @@ def prepare(
     if raw.exists() and any(raw.iterdir()):
         raise ValueError("Expected an empty raw cache directory")
     sessions: dict[str, dict[str, object]] = {}
-    for session, payload in _members(shards, ".flac"):
+    for session, payload in members(shards, ".flac"):
         if session not in pairs:
             raise ValueError(f"Missing metadata: {session}")
-        stereo = _resample(*decode(payload))
+        stereo = resample(*decode(payload))
         split = assignment[session]
         sessions[session] = {
             "split": split,
