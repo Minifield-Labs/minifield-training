@@ -177,3 +177,24 @@ The d1-Omni text stack uses the FP32 option to round cosine and sine to
 activation precision, then multiply and add in FP32 before casting back.
 `tests/kernels/test_causal_window.py` covers CPU mask boundaries, gradients,
 frequency progressions and partial rotation.
+
+### `weight_codes`
+
+`encode(weight, precision)` returns unsigned bytes plus one FP32 step
+size for each group of 128 input channels. The last axis is the input
+width. The group size for smaller fixtures is `gcd(width, 128)`.
+Each group uses its own absolute maximum divided by 448 for E4M3FN,
+127 for signed INT8 or 7 for signed INT4. Zero groups store a zero
+scale. Rounding uses nearest-even ties.
+
+```python
+codes, scales = weight_codes.encode(matrix, "int4")
+weights = weight_codes.decode(codes, scales, "int4")
+```
+
+`decode` returns BF16 weights. `effective(..., ste=True)` uses the
+same decoded values with an identity gradient. The turn experiment
+calls it after merging each trainable low-rank correction.
+`tests/kernels/test_weight_codes.py` checks FP8 bytes against native
+E4M3FN, both signed layouts, group isolation, zero groups and the
+gradient through stacked matrices.
