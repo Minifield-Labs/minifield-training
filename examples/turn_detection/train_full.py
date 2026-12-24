@@ -4,6 +4,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import math
 from pathlib import Path
 import time
 
@@ -12,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from examples.turn_detection import evaluate
+from examples.turn_detection import full_blocks
 from examples.turn_detection import full_gradient
 from examples.turn_detection import full_state
 from examples.turn_detection import train_data
@@ -39,6 +41,8 @@ class _Plan:
     seed: int
     metric: str
     trace: bool
+    blocks: full_blocks.Training | None
+    checkpoint_every: int | None
 
     @property
     def root(self) -> Path:
@@ -46,7 +50,15 @@ class _Plan:
 
     @property
     def size(self) -> int:
+        if self.blocks is not None:
+            return math.ceil(
+                self.blocks.windows / self.evaluator.batches.shape.capacity
+            )
         return self.evaluator.batches.update_count(self.records["train"])
+
+    def save(self, state: adafactor.State, step: int) -> None:
+        path = full_state.save(self.root, state, step, self.identity)
+        self.report(checkpoint=str(path))
 
     def report(self, **values: object) -> None:
         line = json_io.canonical(values)
@@ -76,12 +88,32 @@ def _wait(*groups: types.Parameters) -> None:
             array.block_until_ready()
 
 
+def device_memory(device: jax.Device) -> dict[str, object]:
+    """Report allocator counters when available on this backend."""
+    try:
+        stats = device.memory_stats() or {}
+    except (AttributeError, NotImplementedError, RuntimeError):
+        stats = {}
+    return {
+        "device": device.id,
+        "device_kind": device.device_kind,
+        "bytes_in_use": stats.get("bytes_in_use"),
+        "peak_bytes_in_use": stats.get("peak_bytes_in_use"),
+        "bytes_limit": stats.get("bytes_limit"),
+    }
+
+
 def _advance(
     plan: _Plan, state: adafactor.State, step: int, end: int
 ) -> adafactor.State:
     epoch, start = divmod(step, plan.size)
-    batches = plan.evaluator.batches.iter_updates(
-        plan.records["train"], seed=plan.seed + epoch, start_update=start
+    strategy = plan.evaluator.batches
+    batches = (
+        plan.blocks.updates(strategy, plan.seed + epoch, start)
+        if plan.blocks is not None
+        else strategy.iter_updates(
+            plan.records["train"], seed=plan.seed + epoch, start_update=start
+        )
     )
     total = plan.epochs * plan.size
     rates = schedule.WarmupCosine(int(0.03 * total), total)
@@ -121,13 +153,15 @@ def _advance(
                 learning_rate=float(rate),
                 updates_per_second=(step - start_step) / elapsed,
                 **timings,
+                **(device_memory(jax.local_devices()[0]) if plan.trace else {}),
             )
         if step == end:
             break
+        if plan.checkpoint_every and step % plan.checkpoint_every == 0:
+            plan.save(state, step)
     if step != end:
         raise RuntimeError("Missing batches in full training epoch")
-    path = full_state.save(plan.root, state, step, plan.identity)
-    plan.report(checkpoint=str(path))
+    plan.save(state, step)
     return state
 
 
@@ -203,6 +237,8 @@ def run(
     platform: str = "tpu",
     trace_phases: bool = False,
     smoke: bool = False,
+    block_mib: int | None = None,
+    checkpoint_every: int | None = None,
 ) -> Path | None:
     """Train the full encoder, projector and tied text model on one device."""
     training_run.require_devices(1, platform)
@@ -216,7 +252,12 @@ def run(
         raise ValueError("Invalid full training schedule")
     if max_steps is not None and max_steps < 1:
         raise ValueError("max_steps must be positive")
+    if checkpoint_every is not None and checkpoint_every < 1:
+        raise ValueError("Checkpoint interval must be positive")
+    blocks = None
     if smoke:
+        if block_mib is not None:
+            raise ValueError("Block mode requires a full mel cache")
         load = functools.partial(train_model.tiny, mode="full")
         records = train_data.tiny(rows, mode="full")
         digest = "synthetic-full-v1"
@@ -224,7 +265,13 @@ def run(
         if model is None or data is None:
             raise ValueError("Full training requires model and data paths")
         load = functools.partial(train_model.load, model, mode="full")
-        records, digest = train_data.read(data, steps, context, mode="full")
+        if block_mib is None:
+            records, digest = train_data.read(data, steps, context, mode="full")
+        else:
+            records, blocks = full_blocks.load(
+                data, output, steps, context, block_mib
+            )
+            digest = blocks.digest
     if select_human and (
         smoke
         or not any(
@@ -237,7 +284,11 @@ def run(
     batches = train_data.batches(
         rows, steps + context, 8 if smoke else 768, mode="full"
     )
-    balance = train_data.balancing(records["train"])
+    balance = (
+        blocks.balance
+        if blocks is not None
+        else train_data.balancing(records["train"])
+    )
     metric = "human_student/macro_f1" if select_human else "agreement/macro_f1"
     identity = _bind(
         output,
@@ -260,6 +311,7 @@ def run(
             "states": train_model.STATES,
             "class_weights": balance,
             "data_sha256": digest,
+            **({"blocks_sha256": blocks.index_sha256} if blocks else {}),
         },
     )
     predict = functools.partial(
@@ -280,6 +332,8 @@ def run(
         seed,
         metric,
         trace_phases,
+        blocks,
+        checkpoint_every,
     )
     state = adafactor.initialize(initial)
     del initial

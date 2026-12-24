@@ -178,10 +178,10 @@ def training_files(directory: Path) -> frozenset[str]:
     return entries
 
 
-def verified_manifest(
+def inventory(
     directory: Path, *, evaluation_only: bool = False, train_only: bool = False
 ) -> dict[str, object]:
-    """Reject incomplete split inventories and tampered session bytes."""
+    """Check split membership only. Readers must verify bytes before use."""
     required = cache_splits(
         evaluation_only=evaluation_only, train_only=train_only
     )
@@ -198,17 +198,58 @@ def verified_manifest(
             for path in (directory / split).glob("*.npz")
         )
     )
+    if set(hashes) != expected:
+        raise ValueError("Artifact file inventory mismatch")
+    if {key.split("/")[0] for key in hashes} != set(required):
+        raise ValueError("Missing sessions in a required split")
+    return hashes
+
+
+def verified_manifest(
+    directory: Path, *, evaluation_only: bool = False, train_only: bool = False
+) -> dict[str, object]:
+    """Reject incomplete split inventories and tampered session bytes."""
+    hashes = inventory(
+        directory, evaluation_only=evaluation_only, train_only=train_only
+    )
     files.verify(
         directory,
         (
             files.FileEntry(key, cast(str, value))
             for key, value in hashes.items()
         ),
-        expected_paths=expected,
     )
-    if {key.split("/")[0] for key in hashes} != set(required):
-        raise ValueError("Missing sessions in a required split")
     return hashes
+
+
+def session_keys(hashes: dict[str, object]) -> list[str]:
+    """Keep a stable order with no session IDs repeated across splits."""
+    keys = sorted(hashes)
+    if len({Path(key).stem for key in keys}) != len(keys):
+        raise ValueError("Session repeated across splits")
+    return keys
+
+
+def read_session(
+    path: Path, steps: int, context: int, *, mode: str
+) -> list[Window]:
+    """Decode one verified cache entry without crossing a recording seam."""
+    with np.load(path, allow_pickle=False) as archive:
+        actual = archive["mode"].item() if "mode" in archive else "lora"
+        if actual != mode:
+            raise ValueError(f"Expected {mode} cache, got {actual}")
+        playing = archive["playing"]
+        labels = archive.get("labels", np.full(len(playing), -1, np.int32))
+        return windows(
+            path.stem,
+            archive["audio"],
+            playing,
+            archive["logits"],
+            labels,
+            steps=steps,
+            context=context,
+            mode=mode,
+        )
 
 
 def read(
@@ -222,35 +263,13 @@ def read(
     """Bind resume to split membership, stable order and exact cache bytes."""
     data: dict[str, list[Window]] = {}
     hashes = verified_manifest(directory, evaluation_only=evaluation_only)
-    seen: set[str] = set()
+    keys = session_keys(hashes)
     for split in (("test",) if evaluation_only else SPLITS):
         rows: list[Window] = []
-        for key in sorted(hashes):
-            if not key.startswith(split + "/"):
-                continue
-            path = directory / key
-            if path.stem in seen:
-                raise ValueError(f"Session repeated across splits: {path.stem}")
-            seen.add(path.stem)
-            with np.load(path, allow_pickle=False) as archive:
-                actual = archive["mode"].item() if "mode" in archive else "lora"
-                if actual != mode:
-                    raise ValueError(f"Expected {mode} cache, got {actual}")
-                playing = archive["playing"]
-                labels = archive.get(
-                    "labels", np.full(len(playing), -1, np.int32)
-                )
+        for key in keys:
+            if key.startswith(split + "/"):
                 rows.extend(
-                    windows(
-                        path.stem,
-                        archive["audio"],
-                        playing,
-                        archive["logits"],
-                        labels,
-                        steps=steps,
-                        context=context,
-                        mode=mode,
-                    )
+                    read_session(directory / key, steps, context, mode=mode)
                 )
         data[split] = rows
     return data, hashlib.sha256(json_io.canonical(hashes).encode()).hexdigest()
@@ -291,8 +310,8 @@ def batches(
     )
 
 
-def balancing(windows_: Sequence[Window]) -> tuple[float, ...]:
-    """Cap inverse square-root weighting at 3x the most common class."""
+def class_counts(windows_: Sequence[Window]) -> NDArray[np.int64]:
+    """Accumulate supervision once per fresh frame, excluding context."""
     counts = np.zeros(8, dtype=np.int64)
     for window in windows_:
         labels = window.labels[window.context :]
@@ -300,6 +319,16 @@ def balancing(windows_: Sequence[Window]) -> tuple[float, ...]:
         counts += np.bincount(
             np.where(labels < 0, teacher, labels), minlength=8
         )
+    return counts
+
+
+def class_weights(counts: NDArray[np.int64]) -> tuple[float, ...]:
+    """Cap inverse square-root weighting at 3x the most common class."""
     return tuple(
         float(x) for x in np.minimum(3, np.sqrt(counts.max() / counts.clip(1)))
     )
+
+
+def balancing(windows_: Sequence[Window]) -> tuple[float, ...]:
+    """Use one set of weights for the entire training inventory."""
+    return class_weights(class_counts(windows_))

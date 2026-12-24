@@ -36,7 +36,11 @@ and finiteness checks. Use the second and later updates for warm timings.
 ## Checkpoints
 
 Each epoch and each interrupted schedule capped by `--max-steps` writes
-one checkpoint under `checkpoints/step-NNNNNNNN`. A snapshot includes
+one checkpoint under `checkpoints/step-NNNNNNNN`. A positive
+`--checkpoint-every N` also saves at global multiples of N without
+restarting the epoch, data order, optimizer or learning-rate schedule.
+The interval may change on resume. All snapshots are retained. Budget
+the output volume for every save. A snapshot includes
 roughly 4 GB of weights plus optimizer statistics. The writer groups
 complete tensors into 512 MiB shards and publishes a directory only
 after writing its SHA-256 manifest. Resume checks the data and model
@@ -59,3 +63,39 @@ the original unrolled path across candidates.
 Preserve this checkpoint as the source for any later
 quantization work. Compare lower-precision candidates with its BF16
 predictions on the same validation examples.
+
+## Large full-mel runs
+
+Use the original `full/` format with a single complete `manifest.json`.
+Keep the original validation and test recordings. Finish the training
+inventory before enrolling the run. Use a separate output per configuration.
+
+```sh
+python -m examples.turn_detection.train --mode full --platform tpu \
+  --model "$MODEL" --data "$FULL" --output "$RUN" --epochs 3 \
+  --block-mib 1024 --rows 4 --checkpoint-every 1000 --max-steps 2 --trace-phases
+```
+
+Inspect the probe's device allocator peak and host memory separately.
+An absent device counter appears as null. To continue, repeat the command
+without `--max-steps 2 --trace-phases`. For a different row count, start a
+new run. More rows change the number of updates and the gradients. The
+full trainer uses one device and one optimizer step per batch.
+
+The initial pass verifies the files and counts each fresh target once.
+`blocks.json` stores the full manifest digest, per-session decoded byte
+and window counts, global class counts and the ordering version. Its
+digest enters `run.json`. A resume checks inventory and index identity,
+then verifies the bytes of each file it consumes. Previously consumed
+blocks can be skipped without reopening their training files.
+
+Each epoch permutes the sorted training session keys using seed plus
+epoch, groups whole sessions up to the uncompressed MiB limit and
+shuffles windows separately within each block. Keep each individual
+file below that limit. Partial rows carry across block boundaries.
+Only the last update in an epoch can have unused rows. The epoch length
+is the total number of windows divided by rows, rounded up. The block
+limit covers training arrays. Allow separate memory for the fixed
+holdouts, carry rows, metadata, JAX compilation and checkpoint buffers.
+FP32 mel data takes about 176 MiB per perspective-hour. The loader
+reads the cache in place and requires no additional mel staging copy.

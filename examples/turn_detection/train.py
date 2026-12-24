@@ -351,19 +351,11 @@ def _memory_reporter(run: Run, completed: int) -> Callable[[str], None]:
     def report(phase: str) -> None:
         nonlocal completed
         for device in jax.local_devices():
-            try:
-                stats = device.memory_stats() or {}
-            except (AttributeError, NotImplementedError, RuntimeError):
-                stats = {}
             run.report(
                 {
                     "phase": phase,
                     "update": completed + 1,
-                    "device": device.id,
-                    "device_kind": device.device_kind,
-                    "bytes_in_use": stats.get("bytes_in_use"),
-                    "peak_bytes_in_use": stats.get("peak_bytes_in_use"),
-                    "bytes_limit": stats.get("bytes_limit"),
+                    **train_full.device_memory(device),
                 }
             )
         if phase == "optimizer.end":
@@ -513,6 +505,7 @@ def main() -> None:
     parser.add_argument("--rank", type=int, default=32)
     parser.add_argument("--placement", choices=_PLACEMENTS)
     parser.add_argument("--checkpoint-every", type=int)
+    parser.add_argument("--block-mib", type=int)
     parser.add_argument("--rare-extra", type=float)
     parser.add_argument(
         "--mode", choices=("lora", "upper", "full"), default="lora"
@@ -523,10 +516,17 @@ def main() -> None:
     parser.add_argument("--microbatches", type=int, default=1)
     args = parser.parse_args()
     if args.mode != "lora" and any(
-        v is not None
-        for v in (args.placement, args.checkpoint_every, args.rare_extra)
+        v is not None for v in (args.placement, args.rare_extra)
     ):
         parser.error("Experiment controls require lora mode")
+    if args.block_mib is not None and (
+        args.mode != "full" or args.block_mib < 1 or args.smoke
+    ):
+        parser.error(
+            "--block-mib requires a positive size and a full mel cache"
+        )
+    if args.mode == "upper" and args.checkpoint_every is not None:
+        parser.error("Checkpoint interval requires lora or full mode")
     if args.checkpoint_every is not None and args.checkpoint_every < 1:
         parser.error("Choose a positive checkpoint interval")
     if args.rare_extra is not None and not 0 <= args.rare_extra <= 1:
@@ -558,6 +558,8 @@ def main() -> None:
             platform=args.platform,
             smoke=args.smoke,
             trace_phases=args.trace_phases,
+            block_mib=args.block_mib,
+            checkpoint_every=args.checkpoint_every,
         )
         return
     if args.smoke:

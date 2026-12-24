@@ -139,8 +139,10 @@ exports and INT4 quantization-aware training.
 
 ## Controlled LoRA trials
 
-Use a fresh output path per configuration. The following options apply to
-`--mode lora` only. Keeping all defaults preserves existing run identities.
+Use a fresh output path per configuration. Placement and rare-window
+sampling apply to LoRA only. [Full training](full.md) also accepts
+`--checkpoint-every` and can stream a large mel cache with `--block-mib`.
+Keeping all defaults preserves existing run identities.
 
 ```sh
 python -m examples.turn_detection.train --platform tpu --model "$MODEL" \
