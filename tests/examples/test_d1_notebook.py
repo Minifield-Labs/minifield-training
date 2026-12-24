@@ -91,9 +91,12 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         }
         actions.update(early_responses=1, stopped_on_ack=2)
         for run in "AB":
-            (directory / f"{run}.json").write_text(
-                json.dumps({"actions": actions}), encoding="utf-8"
-            )
+            for suffix, f1 in (("", 0.75), ("-decoded", 0.72)):
+                agreement = {"accuracy": 0.93, "macro_f1": f1}
+                (directory / f"{run}{suffix}.json").write_text(
+                    json.dumps({"actions": actions, "agreement": agreement}),
+                    encoding="utf-8",
+                )
         if stage == "tpu-research":
             report = variables["ROOT"] / "evaluations/comparison"
             report.mkdir()
@@ -107,7 +110,13 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         # pylint: disable-next=exec-used
         exec(cell, variables)
         assert "Stopped on ack 2" in results[0]
-        assert results[2:] == (["Measured"] if stage == "tpu-research" else [])
+        assert "Macro F1 0.75000" in results[1]
+        if stage == "tpu-research":
+            assert results[2:] == ["Measured"]
+        else:
+            assert len(results) == 4
+            assert "B vs decoded teacher" in results[3]
+            assert "Macro F1 0.72000" in results[3]
         return
     if stage in ("data-probe", "data-sample", "data-inventory", "data-realign"):
         root = variables["EXTRA"]

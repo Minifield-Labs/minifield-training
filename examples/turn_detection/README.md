@@ -112,7 +112,10 @@ with seed 43. Keep these sessions outside training and model selection.
 ## Resume the complete comparison
 
 Select `replay` to score the 2 existing A and B traces with no model load.
-It records counts under `evaluations/replay` and displays them in the final cell.
+It reads `teacher-labels` and records both teacher references under
+`evaluations/replay`. The final cell displays the raw and decoded agreement
+scores and their action counts. The complete experiment saves both
+references for all 10 models under `evaluations/comparison/held-out.json`.
 
 After the rank-32 test and independent sample are present, select
 `tpu-research` on a single TPU. This stage resumes C, D and E, fixes the
