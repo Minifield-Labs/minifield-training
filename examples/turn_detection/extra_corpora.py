@@ -3,7 +3,6 @@
 import argparse
 import collections
 import dataclasses
-import hashlib
 import importlib
 import io
 import json
@@ -12,11 +11,13 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
+from examples.turn_detection import challenge_sample
 from examples.turn_detection import corpus
 from examples.turn_detection import cue_inventory
 from minifield_training.artifacts import files
@@ -196,8 +197,7 @@ def sparse_labels(
     return labels, spans
 
 
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
+_digest = challenge_sample.digest
 
 
 @dataclasses.dataclass
@@ -296,20 +296,41 @@ def _read_audio(
         )
 
 
-def _annotated(hub: Hub, soundfile: Any, key: str, sample: _Sample) -> None:
+def _actors(hub: Hub, key: str) -> tuple[str, str]:
     meta = json.loads(hub.get(key + "/metadata.json").read_bytes())
     if str(meta["task_id"]) != key:
         raise ValueError("Task identifier does not match conversation folder")
     pair = str(meta["speaker_1_actor_id"]), str(meta["speaker_2_actor_id"])
     if not all(pair) or pair[0] == pair[1]:
         raise ValueError("Expected a pair of distinct actor IDs")
+    return pair
+
+
+def _annotated(
+    hub: Hub,
+    soundfile: Any,
+    key: str,
+    sample: _Sample,
+    *,
+    retain_annotations: bool = False,
+) -> None:
+    pair = _actors(hub, key)
     if not sample.eligible(key, pair):
         return
     tracks = []
+    annotations = []
     audio = []
     for i in (1, 2):
         path = f"{key}/speaker_{i}_"
-        tracks.append(events(hub.get(path + "annotation_a.srt").read_bytes()))
+        annotation = hub.get(path + "annotation_a.srt")
+        tracks.append(events(annotation.read_bytes()))
+        if retain_annotations:
+            annotations.append(
+                {
+                    "sha256": json_io.digest_file(annotation),
+                    "cues": [dataclasses.asdict(e) for e in tracks[-1]],
+                }
+            )
         pcm, rate = _read_audio(
             soundfile, hub.get(path + "audio.wav"), 1, sample.seconds
         )
@@ -325,6 +346,10 @@ def _annotated(hub: Hub, soundfile: Any, key: str, sample: _Sample) -> None:
         48000,
         (tracks[0], tracks[1]),
     )
+    if retain_annotations:
+        sample.sessions["turn-" + _digest(key)[:24]][
+            "annotations"
+        ] = annotations
 
 
 def _shard(
@@ -558,15 +583,22 @@ def _timeline(
         return [], None
     channel = 2 if stem.endswith("--1") else 1
     item = row["item"]
-    path = hub.get(f"{item}/speaker_{channel}_annotation_a.srt")
-    _, spans = sparse_labels(events(path.read_bytes()), playing)
+    if "annotations" in row:
+        track = row["annotations"][channel - 1]
+        checksum = str(track["sha256"])
+        cues = [Event(**e) for e in track["cues"]]
+    else:
+        path = hub.get(f"{item}/speaker_{channel}_annotation_a.srt")
+        checksum = json_io.digest_file(path)
+        cues = events(path.read_bytes())
+    _, spans = sparse_labels(cues, playing)
     previous = row["events"][stem]
     if len(previous) != len(spans) or any(
         {**a, "step": b["step"]} != b
         for a, b in zip(previous, spans, strict=True)
     ):
         raise ValueError("Annotation timeline changed")
-    return spans, json_io.digest_file(path)
+    return spans, checksum
 
 
 def _changes(
@@ -666,11 +698,43 @@ def scan_inventory(api: Any, output: Path) -> None:
         cue_inventory.scan(output / "inventory", binding, items, current, read)
 
 
+def challenge(
+    api: Any, soundfile: Any, output: Path, raw: Path, count: int, seed: int
+) -> None:
+    """Keep the separate interruption sample out of both earlier sets."""
+    binding, _ = _binding(output)
+    destination = output.parent / "challenge"
+    if destination.resolve() in (output.resolve(), raw.resolve()):
+        raise ValueError("Challenge requires a separate output")
+    with tempfile.TemporaryDirectory() as scratch:
+        hub = Hub(api, "turn", binding["revision"], Path(scratch))
+
+        def actors(key: str) -> tuple[str, str]:
+            time.sleep(0.7)
+            first, second = _actors(hub, key)
+            return _digest(first), _digest(second)
+
+        plan = challenge_sample.freeze(
+            output, raw, binding, actors, count, seed
+        )
+
+    def fetch(directory: Path, key: str) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory() as temp:
+            task = Hub(api, "turn", binding["revision"], Path(temp))
+            sample = _Sample(directory, set(), set(), set(), seed, None)
+            _annotated(task, soundfile, key, sample, retain_annotations=True)
+            return next(iter(sample.sessions.values()))
+
+    challenge_sample.publish(destination, plan, fetch)
+    realign(api, destination)
+
+
 def main() -> None:
     """Read the explicit data-stage credential only from standard input."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("probe", "sample", "realign", "inventory")
+        "action",
+        choices=("probe", "sample", "realign", "inventory", "challenge"),
     )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--raw", type=Path)
@@ -696,6 +760,10 @@ def main() -> None:
         probe(api, soundfile, args.output)
     elif args.raw is None:
         parser.error("Provide the original --raw cache")
+    elif args.action == "challenge":
+        if args.seconds is not None:
+            parser.error("Challenge requires complete recordings")
+        challenge(api, soundfile, args.output, args.raw, args.count, args.seed)
     else:
         sample_sources(
             api,

@@ -133,3 +133,39 @@ combined competitive and cooperative count, then task ID. These are
 raw counts across complete recordings. Playback and onset filters can
 reduce eligible support. Check speaker pairs before sampling and score
 any enriched set separately from the seeded sample.
+
+## Separate interruption challenge
+
+After the inventory finishes, run this in the same Colab data runtime.
+Use the same standard input credential and original 20h raw directory.
+
+```sh
+python -m examples.turn_detection.extra_corpora challenge --output "$EXTRA" \
+  --raw "$RAW" --count 12 --seed 43
+```
+
+The sibling `challenge/` directory contains a byte-identical probe and
+an evaluation-only cache. The scanner checks the pinned revision, probe,
+independent manifest and original manifest. It chooses 12 unsampled tasks
+with at least 4 competitive floor-taking interruptions and another 12
+with fewer than 4 competitive and at least 8 cooperative interruptions.
+Counts cover both annotation tracks before playback or onset filtering.
+
+The sampler rejects prior sessions and unordered actor pairs across both
+previous datasets. It alternates strata, starting with competitive, and
+removes each chosen pair from both pools. It minimizes the sum of actors
+seen in prior data and actors already selected here, breaking ties by
+prior overlap and then SHA-256 of `seed:task_id`. This greedy rule allows
+repeated speakers when needed. Actor comparisons use hashed IDs.
+
+`selection.json` freezes the choices before audio processing. Each task
+uses separate temporary download storage. Rerun the same command to
+reuse completed pairs. The two perspectives, cue names, times and onset
+steps stay together. The onset sidecar reuses the retained annotations.
+
+Read `raw/manifest.json` under the challenge root. Each session includes
+`stratum`. The `challenge` section gives unique, previously seen and
+repeated actor counts. Each entry in `challenge.strata` gives the initial
+pool size, selected count and IDs, exclusions by ID, supported cue counts
+and eligible onset counts by subtype. Report challenge results separately
+from the original seeded sample. The enrichment changes cue prevalence.
