@@ -69,3 +69,10 @@ For [external recordings](extra_corpora.md), use a separate root and pass
 manifest must declare `evaluation_only: true` and contain only test sessions.
 Load these features with `train_data.read(..., evaluation_only=True)`.
 Regular training still requires all 3 splits and rejects a test-only cache.
+
+For the independent sample, run `data-realign` before extracting features.
+The research stage passes `--use-onsets` with `--evaluation-only` to the
+feature step. This verifies the raw recordings and the separate annotation
+inventory. Each feature identity binds its labels to the same playback
+timeline. The original recording cache and reference logits stay intact.
+The training path rejects the onset option.

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from examples.turn_detection import audio_cache
+from examples.turn_detection import extra_corpora
 from examples.turn_detection import prepare
 from examples.turn_detection import train_data
 from examples.turn_detection import upper_cache
@@ -203,7 +204,9 @@ def test_intermediate_caches(
         upper_cache.run(tmp_path, raw, features, upper, upper)
 
 
-def test_evaluation_only(tmp_path: Path) -> None:
+def test_evaluation_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Require deliberate opt-in for a cache with held-out recordings only."""
     raw = _raw(tmp_path)
     for split in ("train", "validation"):
@@ -223,6 +226,23 @@ def test_evaluation_only(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="evaluation policy"):
         prepare.run(raw, targets, "pin", engine=_Engine())
     prepare.run(raw, targets, "pin", engine=_Engine(), evaluation_only=True)
+    with pytest.raises(ValueError, match="evaluation feature"):
+        prepare.run(
+            raw,
+            targets,
+            "pin",
+            engine=_Engine(),
+            evaluation_only=True,
+            use_onsets=True,
+        )
+
+    def onsets(
+        directory: Path, *, verify_raw: bool
+    ) -> dict[str, np.typing.NDArray[np.int32]]:
+        assert verify_raw and directory == tmp_path
+        return {"session-test": np.array([-1, 3, 4], np.int32)}
+
+    monkeypatch.setattr(extra_corpora, "onsets", onsets)
     prepare.run(
         raw,
         targets,
@@ -231,8 +251,10 @@ def test_evaluation_only(tmp_path: Path) -> None:
         encode=lambda _: np.ones((3, 4, 768), np.float32),
         recipe="v1",
         evaluation_only=True,
+        use_onsets=True,
     )
     with pytest.raises(ValueError, match="required split"):
         train_data.read(features, 3, 0)
     data, _ = train_data.read(features, 3, 0, evaluation_only=True)
     assert list(data) == ["test"] and len(data["test"]) == 1
+    np.testing.assert_array_equal(data["test"][0].labels, [-1, 3, 4])

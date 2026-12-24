@@ -58,5 +58,7 @@ def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         *"ABCDE",
         *variants,
     ]
+    assert "--use-onsets" in calls[9]
+    assert calls[-1] == ("report", "--root", str(tmp_path))
     saved = tmp_path / "evaluations/replay/A.json"
     assert json.loads(saved.read_bytes())["actions"]["action_accuracy"] == 1.0

@@ -16,6 +16,7 @@ import numpy as np
 import numpy.typing as npt
 
 from examples.turn_detection import audio_cache
+from examples.turn_detection import extra_corpora
 from examples.turn_detection import train_data
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
@@ -232,11 +233,19 @@ def run(
     limit: int | None = None,
     steps: int | None = None,
     evaluation_only: bool = False,
+    use_onsets: bool = False,
 ) -> None:
     """Publish one completed session at a time, then the whole inventory."""
     if (limit is not None and limit < 1) or (steps is not None and steps < 1):
         raise ValueError("Smoke limits must be positive")
     keys = _sessions(raw, limit, evaluation_only)
+    revised = {}
+    if use_onsets:
+        if not evaluation_only or features is None or steps or limit:
+            raise ValueError("Onsets require a complete evaluation feature run")
+        revised = extra_corpora.onsets(raw.parent, verify_raw=True)
+        if {Path(key).stem for key in keys} != set(revised):
+            raise ValueError("Onset and recording inventories differ")
     destination = features or targets
     if len({raw.resolve(), targets.resolve(), destination.resolve()}) != (
         3 if features else 2
@@ -265,7 +274,16 @@ def run(
         path = destination / key
         identity = session.identity
         if features:
-            identity = json_io.canonical([identity, recipe, hashes[key]])
+            supervision = hashes[key]
+            if use_onsets:
+                labels = revised[path.stem]
+                if labels.shape != session.playing.shape or np.any(
+                    (labels != -1) & ~session.playing
+                ):
+                    raise ValueError("Onset timeline differs from playback")
+                session = dataclasses.replace(session, labels=labels)
+                supervision = [hashes[key], "onsets", labels.tolist()]
+            identity = json_io.canonical([identity, recipe, supervision])
         if path.exists():
             load_session(files.contained_file(destination, key), identity)
             status = "reused"
@@ -314,6 +332,7 @@ def main() -> None:
     parser.add_argument("--runtime-sha256", required=True)
     parser.add_argument("--features", type=Path)
     parser.add_argument("--evaluation-only", action="store_true")
+    parser.add_argument("--use-onsets", action="store_true")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--steps", type=int)
     args = parser.parse_args()
@@ -346,6 +365,7 @@ def main() -> None:
         limit=args.limit,
         steps=args.steps,
         evaluation_only=args.evaluation_only,
+        use_onsets=args.use_onsets,
     )
 
 

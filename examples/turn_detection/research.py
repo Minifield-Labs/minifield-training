@@ -63,6 +63,7 @@ def _teachers(root: Path, runtime: str) -> None:
             model,
             "--features",
             extra / "features",
+            "--use-onsets",
             *common,
         )
     if not (extra / "full/manifest.json").exists():
@@ -154,6 +155,8 @@ def research(root: Path, runtime: str) -> None:
         series.invoke(
             "compare_runs", "--root", root, "--variant", name, "--external"
         )
+
+    series.invoke("report", "--root", root)
 
 
 def main() -> None:
