@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from examples.turn_detection import audio_cache
 from examples.turn_detection import prepare
 from examples.turn_detection import train_data
+from examples.turn_detection import upper_cache
 
 
 class _Engine:
@@ -152,3 +154,50 @@ def test_teacher_rejects_unverified_archive(tmp_path: Path) -> None:
     archive.write_bytes(b"unexpected")
     with pytest.raises(ValueError, match="Unverified teacher"):
         prepare.load_teacher(tmp_path, "pin", archive, "0" * 64)
+
+
+def test_intermediate_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Match saved pre-projector vectors before publishing any new inputs."""
+    raw = _raw(tmp_path)
+    features = tmp_path / "features"
+    targets = tmp_path / "targets"
+    upper = tmp_path / "upper"
+    full = tmp_path / "full"
+    prepare.run(raw, targets, "pin", engine=_Engine())
+    expected = np.ones((3, 4, 768), np.float32)
+    prepare.run(
+        raw,
+        targets,
+        "pin",
+        features=features,
+        encode=lambda _: expected,
+        recipe="v1",
+    )
+    monkeypatch.setattr(prepare, "encoder_inputs", lambda _: ({}, None, "v1"))
+    mel = np.ones((3, 32, 128), np.float32)
+    final = np.zeros_like(expected)
+    monkeypatch.setattr(
+        audio_cache, "stages", lambda *_: (final, 2 * expected, mel)
+    )
+    with pytest.raises(AssertionError):
+        upper_cache.run(tmp_path, raw, features, upper, full)
+    assert not (upper / "manifest.json").exists()
+    final[:] = expected
+    for _ in range(2):
+        upper_cache.run(tmp_path, raw, features, upper, full)
+    for mode, root, vectors in (
+        ("upper", upper, 2 * expected),
+        ("full", full, mel),
+    ):
+        keys = train_data.verified_manifest(root)
+        assert len(keys) == 3
+        with np.load(
+            root / "train/session-train.npz", allow_pickle=False
+        ) as saved:
+            np.testing.assert_array_equal(saved["audio"], vectors)
+            assert saved["mode"].item() == mode
+            np.testing.assert_array_equal(saved["playing"], [False, True, True])
+    with pytest.raises(ValueError, match="separate"):
+        upper_cache.run(tmp_path, raw, features, upper, upper)

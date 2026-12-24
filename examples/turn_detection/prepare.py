@@ -19,6 +19,7 @@ from examples.turn_detection import audio_cache
 from examples.turn_detection import train_data
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
+from minifield_training.kernels import types
 from minifield_training.models.d1_omni import audio
 from minifield_training.models.d1_omni import pretrained
 from minifield_training.strategies import pretrained as loading
@@ -158,7 +159,8 @@ def load_teacher(
             sys.path.pop(0)
 
 
-def _encoder(model: Path) -> tuple[Encoder, str]:
+def encoder_inputs(model: Path) -> tuple[types.Parameters, Samples, str]:
+    """Load verified audio weights and the exact Slaney filter recipe."""
     # Resolve the installed filter implementation only in the feature runtime.
     # pylint: disable-next=import-outside-toplevel
     from transformers import audio_utils
@@ -180,10 +182,16 @@ def _encoder(model: Path) -> tuple[Encoder, str]:
             hashlib.sha256(filters.tobytes()).hexdigest(),
         ]
     )
+    return base, filters, recipe
+
+
+def _encoder(model: Path) -> tuple[Encoder, str]:
+    base, filters, recipe = encoder_inputs(model)
     return lambda wave: audio_cache.extract(base, wave, filters), recipe
 
 
-def _load(path: Path, identity: str) -> Arrays:
+def load_session(path: Path, identity: str) -> Arrays:
+    """Reject a partial cache built from a different session or recipe."""
     with np.load(path, allow_pickle=False) as archive:
         if archive["identity"].item() != identity:
             raise ValueError(
@@ -194,7 +202,8 @@ def _load(path: Path, identity: str) -> Arrays:
         }
 
 
-def _save(path: Path, identity: str, arrays: Arrays) -> None:
+def save_session(path: Path, identity: str, arrays: Arrays) -> None:
+    """Stage one session next to its destination for atomic publication."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as staging:
         staged = Path(staging) / path.name
@@ -246,11 +255,11 @@ def run(
         if features:
             identity = json_io.canonical([identity, recipe, hashes[key]])
         if path.exists():
-            _load(files.contained_file(destination, key), identity)
+            load_session(files.contained_file(destination, key), identity)
             status = "reused"
         else:
             if encode:
-                target = _load(targets / key, session.identity)
+                target = load_session(targets / key, session.identity)
                 vectors = encode(session.pcm)
                 if (
                     vectors.shape != (session.playing.size, 4, 768)
@@ -265,7 +274,7 @@ def run(
                 )
             else:
                 arrays = infer(engine, session)
-            _save(path, identity, arrays)
+            save_session(path, identity, arrays)
             status = "written"
         completed[key] = json_io.digest_file(path)
         print(

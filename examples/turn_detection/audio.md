@@ -97,3 +97,34 @@ The CLI loads the feature extractor directly from the pinned processor
 settings. This avoids allocating the fused language projections created by
 the high-level decision API. Compare the reference digest in `parity.json`
 against the current `reference.json` before using a prior result.
+
+## Trainable speech layers
+
+Run D starts each window at the input to layer 15, keeping layers 0 to 14
+frozen. It updates the last 2 attention blocks and final RMS normalization
+alongside the existing text and projector adapters. Each block can read
+31 earlier tokens. The input therefore includes 16 extra steps (64 tokens)
+on the left, enough to cover both blocks.
+
+Run E starts at the 128-bin log mel and includes 60 extra steps to cover
+the whole 238-token receptive field. Each biased downsampling stage clears
+negative positions so its outputs at the start of a recording match the
+unpadded encoder. Both modes pass absolute positions to RoPE and remove
+the extra speech history before projection. The speech tower recomputes
+block intermediates during backpropagation.
+
+Use the same TPU environment and directories as the features stage. Choose
+new directories for both derived caches.
+
+```sh
+python -m examples.turn_detection.upper_cache --raw "$RAW" --model "$D1" \
+  --features "$FEATURES" --upper "$UPPER" --full "$FULL"
+```
+
+One pass checks recording hashes and playback order, reproduces the final
+FP32 features for every interval and compares them with the original cache
+using the encoder parity bound (absolute error at most 0.002, zero relative
+tolerance). It prints the maximum absolute difference per recording.
+New caches preserve the original labels and logits. Upper inputs have
+shape [steps, 4, 768]. Full inputs have shape [steps, 32, 128]. A rerun
+recomputes the comparison and checks existing sessions before reuse.
