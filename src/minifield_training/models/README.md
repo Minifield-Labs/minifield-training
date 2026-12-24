@@ -147,6 +147,12 @@ and maximum absolute error with full-strength residual branches.
 See the [audio guide](../../../examples/turn_detection/audio.md) for the
 speech tower, temporal alignment and projector.
 
+`audio.log_mel` applies the same periodic Hann window and 400-point real
+FFT on each backend. On CPU it dispatches one frame per FFT so changing
+worker boundaries can't shift near-silent bins across the power floor.
+Accelerators retain the batched transform. The CPU cache tests require
+exact agreement for both extraction paths across a 128-step seam.
+
 `d1_omni.pretrained.REFERENCE_METADATA_SHA256` binds all 37 top-level
 Python, JSON and Jinja files used by the isolated CPU reference. The example
 checks this digest before loading the released classes.

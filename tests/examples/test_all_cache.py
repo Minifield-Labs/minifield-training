@@ -26,9 +26,14 @@ _RUNTIME = "c" * 64
 _RECIPE = "fixture-bank"
 
 
-def test_mel_without_encoder() -> None:
+@pytest.mark.parametrize("signal", ("ramp", "broadband"))
+def test_mel_without_encoder(signal: str) -> None:
     """Exercise overlap trimming on the 129th step with a tiny speech tower."""
     pcm = np.linspace(-1, 1, 129 * 5120 + 240, dtype=np.float32)
+    if signal == "broadband":
+        rng = np.random.default_rng(43)
+        pcm = rng.normal(0, 0.01, len(pcm)).astype(np.float32)
+        pcm[128 * 5120 - 1 : 128 * 5120 + 1] = [-1, 1]
     filters = np.eye(201, 128, dtype=np.float32)
     weights = {
         key: jnp.zeros(shape, dtype=jnp.float32)
@@ -38,6 +43,19 @@ def test_mel_without_encoder() -> None:
     actual = audio_cache.mels(pcm, filters)
     assert actual.shape == (129, 32, 128)
     np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(audio_cache.mels(pcm, filters), actual)
+
+
+def test_impulse_at_seam() -> None:
+    """Only 3 Hann frames can see a unit impulse 200 samples into step 129."""
+    pcm = np.zeros(129 * 5120 + 240, dtype=np.float32)
+    pcm[128 * 5120 + 200] = 1
+    bank = np.eye(201, 128, dtype=np.float32)
+    mel = audio_cache.mels(pcm, bank).reshape(-1, 128)
+    seam = 128 * 32
+    np.testing.assert_array_equal(mel[seam], np.ones(128, np.float32))
+    active = np.flatnonzero(np.any(mel > -2, axis=1))
+    np.testing.assert_array_equal(active, [seam - 1, seam, seam + 1])
 
 
 class _Engine:

@@ -28,6 +28,11 @@ original 128-step blocks and 60-step overlap, trims repeated context and
 stores 32 by 128 FP32 values per interval. It skips the d1 speech tower.
 Only teacher targets supervise these training intervals.
 
+CPU checks use the shared frame-wise FFT to keep rounding stable across
+worker counts. The TPU uses the original batched FFT. The tests compare
+both extraction paths exactly on a ramp and a seeded broadband signal
+with an impulse pair at the block boundary.
+
 ## Recovery and training
 
 Under `datasets/all`, `cache.json` binds the source manifests, teacher pins

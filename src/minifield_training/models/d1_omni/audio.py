@@ -387,7 +387,14 @@ def log_mel(waveform: jax.Array, filters: jax.Array) -> jax.Array:
     starts = jnp.arange(0, waveform.size - 399, 160)
     frames = waveform.astype(jnp.float32)[starts[:, None] + index]
     window = jnp.sin(jnp.pi * index / 400) ** 2
-    power = jnp.abs(jnp.fft.rfft(frames * window)) ** 2
+    # CPU batched FFTs can change rounding at vectorized worker boundaries.
+    # Fix the per-frame transform there and keep accelerators batched.
+    spectrum = jax.lax.platform_dependent(
+        frames * window,
+        cpu=lambda rows: jax.lax.map(jnp.fft.rfft, rows),
+        default=jnp.fft.rfft,
+    )
+    power = jnp.abs(spectrum) ** 2
     mel = jnp.matmul(
         filters.astype(jnp.float32).T,
         power.T,
