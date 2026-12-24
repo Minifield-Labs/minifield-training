@@ -236,6 +236,14 @@ The notebook requests native, BF16, INT4 and INT4 QAT results. The
 `TUNING_PROBE_ONLY` switch applies only to `tpu-tuning`. Each variant
 writes `evaluations/tuning/finalist/<variant>/metrics.json`.
 
+## CPU diagnostics
+
+Use the pinned training environment and `JAX_PLATFORMS=cpu`.
+[Playback cue timing](cue_timing.md) compares first calls through +3
+intervals with the exact frame results and a within-stream chance baseline.
+[Paired external comparisons](paired_external.md) compare students on
+matching held-out timelines.
+
 ## Standalone GPU stages
 
 The standalone commands `train`, `series`, `research`, `precision`,
