@@ -248,7 +248,7 @@ def members(shards: Sequence[Path], suffix: str) -> Iterator[tuple[str, bytes]]:
                     yield session, stream.read()
 
 
-def _write(
+def write_channels(
     session: str,
     stereo: Samples,
     directory: Path,
@@ -295,7 +295,9 @@ def prepare(
             "split": split,
             "speakers": pairs[session],
             "steps": (len(stereo) - _TAIL) // _STEP,
-            "playing_steps": _write(session, stereo, raw / split, reverse),
+            "playing_steps": write_channels(
+                session, stereo, raw / split, reverse
+            ),
         }
     if set(sessions) != set(pairs):
         raise ValueError("Missing audio for one or more sessions")

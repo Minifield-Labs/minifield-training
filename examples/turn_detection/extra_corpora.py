@@ -105,12 +105,13 @@ class Hub:
     source: str
     revision: str
     directory: Path
+    repository: str | None = None
 
     def get(self, name: str) -> Path:
         """Use only explicit paths from the source inventory."""
         return Path(
             self.api.hf_hub_download(
-                repo_id=SOURCES[self.source],
+                repo_id=self.repository or SOURCES[self.source],
                 filename=files.relative_path(name).as_posix(),
                 repo_type="dataset",
                 revision=self.revision,
@@ -146,7 +147,8 @@ def _inspect(hub: Hub, key: str, soundfile: Any) -> dict[str, Any]:
     }
 
 
-def _reports(path: Path) -> dict[str, dict[str, Any]]:
+def pinned_reports(path: Path) -> dict[str, dict[str, Any]]:
+    """Read the immutable probe inventory, allowing incomplete probes."""
     reports: dict[str, dict[str, Any]] = json.loads(path.read_bytes())
     if not isinstance(reports, dict) or set(reports) != set(SOURCES):
         raise ValueError("Unexpected probe inventory")
@@ -174,7 +176,7 @@ def probe(api: Any, soundfile: Any, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     path = output / "probe.json"
     reports = (
-        _reports(files.contained_file(output, path.name))
+        pinned_reports(files.contained_file(output, path.name))
         if path.exists()
         else {}
     )
@@ -345,7 +347,8 @@ def _read_audio(
         )
 
 
-def _actors(hub: Hub, key: str) -> tuple[str, str]:
+def turn_actors(hub: Hub, key: str) -> tuple[str, str]:
+    """Validate task identity and read channel-ordered actor IDs."""
     meta = json.loads(hub.get(key + "/metadata.json").read_bytes())
     if str(meta["task_id"]) != key:
         raise ValueError("Task identifier does not match conversation folder")
@@ -353,6 +356,28 @@ def _actors(hub: Hub, key: str) -> tuple[str, str]:
     if not all(pair) or pair[0] == pair[1]:
         raise ValueError("Expected a pair of distinct actor IDs")
     return pair
+
+
+def stereo_recording(
+    soundfile: Any,
+    hub: Hub,
+    key: str,
+    payload: bytes | None = None,
+    *,
+    seconds: int | None = None,
+) -> tuple[corpus.Samples, int]:
+    """Decode stereo FLAC or both synchronized WAV channels."""
+    if payload is not None:
+        return _read_audio(soundfile, io.BytesIO(payload), 2, seconds)
+    channels = []
+    for i in (1, 2):
+        pcm, rate = _read_audio(
+            soundfile, hub.get(f"{key}/speaker_{i}_audio.wav"), 1, seconds
+        )
+        if rate != 48000:
+            raise ValueError("Expected 48 kHz speaker tracks")
+        channels.append(pcm)
+    return np.concatenate(channels, axis=1), 48000
 
 
 def _annotated(
@@ -363,12 +388,11 @@ def _annotated(
     *,
     retain_annotations: bool = False,
 ) -> None:
-    pair = _actors(hub, key)
+    pair = turn_actors(hub, key)
     if not sample.eligible(key, pair):
         return
     tracks = []
     annotations = []
-    audio = []
     for i in (1, 2):
         path = f"{key}/speaker_{i}_"
         annotation = hub.get(path + "annotation_a.srt")
@@ -380,19 +404,14 @@ def _annotated(
                     "cues": [dataclasses.asdict(e) for e in tracks[-1]],
                 }
             )
-        pcm, rate = _read_audio(
-            soundfile, hub.get(path + "audio.wav"), 1, sample.seconds
-        )
-        if rate != 48000:
-            raise ValueError("Expected 48 kHz speaker tracks")
-        audio.append(pcm)
+    wave, rate = stereo_recording(soundfile, hub, key, seconds=sample.seconds)
     sample.write(
         hub.source,
         key,
         key,
         pair,
-        np.concatenate(audio, axis=1),
-        48000,
+        wave,
+        rate,
         (tracks[0], tracks[1]),
     )
     if retain_annotations:
@@ -430,8 +449,8 @@ def sample_shard(
                 break
     for key, payload in corpus.members([shard], ".flac"):
         if key in chosen:
-            wave, rate = _read_audio(
-                soundfile, io.BytesIO(payload), 2, sample.seconds
+            wave, rate = stereo_recording(
+                soundfile, hub, key, payload, seconds=sample.seconds
             )
             sample.write(
                 hub.source, item, key, chosen.pop(key), wave, rate, ([], [])
@@ -459,7 +478,7 @@ def sample_sources(
     if destination.exists():
         raise ValueError("Use a fresh output root")
     probe_path = files.contained_file(output, "probe.json")
-    reports = _reports(probe_path)
+    reports = pinned_reports(probe_path)
     if any("error" in row for row in reports.values()):
         raise ValueError("Retry the failed probe before sampling")
     original = files.contained_file(raw, "manifest.json")
@@ -754,7 +773,7 @@ def challenge(
 
         def actors(key: str) -> tuple[str, str]:
             time.sleep(0.7)
-            first, second = _actors(hub, key)
+            first, second = turn_actors(hub, key)
             return _digest(first), _digest(second)
 
         plan = challenge_sample.freeze(

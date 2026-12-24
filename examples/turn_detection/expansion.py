@@ -83,7 +83,8 @@ class _Exclusions:
             raise ValueError("Incomplete evaluation sources")
 
 
-def _inputs(data: Path) -> tuple[Record, Record, _Exclusions]:
+def exclusion_inputs(data: Path) -> tuple[Record, Record, _Exclusions]:
+    """Verify the original split and both external evaluation cohorts."""
     paths = {
         key: files.contained_file(data, key)
         for key in (_PROBE, _ORIGINAL, _HOLDOUT, _CHALLENGE)
@@ -262,7 +263,7 @@ def _metadata(
 ) -> tuple[Record, Record, _Exclusions]:
     if count < 1:
         raise ValueError("Expected a positive pair count")
-    probe, hashes, blocked = _inputs(data)
+    probe, hashes, blocked = exclusion_inputs(data)
     metadata = {
         "format": "minifield.turn-expansion/2",
         "training_only": True,
