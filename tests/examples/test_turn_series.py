@@ -120,3 +120,47 @@ def test_exit_during_sample(monkeypatch: pytest.MonkeyPatch) -> None:
         assert error.value.returncode == 7
         child.terminate.assert_not_called()
         child.kill.assert_not_called()
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_missing_rss_during_teardown(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """Linux can release the address space before waitpid sees the exit."""
+    monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
+    with (
+        mock.patch.object(subprocess, "Popen") as launch,
+        mock.patch.object(Path, "read_text", return_value="State: R"),
+    ):
+        child = launch.return_value.__enter__.return_value
+        child.poll.side_effect = [None, None, code]
+        child.wait.side_effect = [subprocess.TimeoutExpired("train", 1), code]
+        child.returncode = code
+        if code:
+            with pytest.raises(subprocess.CalledProcessError) as error:
+                series.invoke("train")
+            assert error.value.returncode == code
+        else:
+            series.invoke("train")
+        child.wait.assert_called_with(timeout=5)
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+
+def test_missing_rss_persists(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop an unmonitorable child after one bounded grace period."""
+    monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
+    timeout = subprocess.TimeoutExpired("train", 1)
+    with (
+        mock.patch.object(subprocess, "Popen") as launch,
+        mock.patch.object(Path, "read_text", return_value="State: R") as read,
+    ):
+        child = launch.return_value.__enter__.return_value
+        child.pid = 433
+        child.poll.return_value = None
+        child.wait.side_effect = [timeout, timeout, -15]
+        with pytest.raises(RuntimeError, match="Missing VmRSS for PID 433"):
+            series.invoke("train")
+        assert read.call_count == 2
+        child.terminate.assert_called_once_with()
+        child.kill.assert_not_called()

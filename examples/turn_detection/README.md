@@ -144,6 +144,10 @@ stops that child, waits up to 5 seconds, then kills it if still running.
 The stage reports the PID and measured RSS and exits with an error.
 Rerun from the last saved checkpoint after addressing memory pressure.
 
+Linux can drop `VmRSS` while a child exits. The launcher waits up to
+5 seconds for its exit status, then retries the reading once. A second
+missing reading stops the child and reports the monitoring error.
+
 This sampled cutoff tracks one process's resident host memory. Other
 processes and device memory are outside its scope. Leave the variable
 unset for the default unmonitored launch.

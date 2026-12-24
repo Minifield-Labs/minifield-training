@@ -54,7 +54,14 @@ def invoke(name: str, *args: str | Path) -> None:
                 except (OSError, RuntimeError):
                     if child.poll() is not None:
                         break
-                    raise
+                    # Linux may release the address space before waitpid
+                    # reports exit. Give teardown time, then retry once.
+                    try:
+                        child.wait(timeout=5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    rss = _rss_gib(child.pid)
                 if rss > limit:
                     raise MemoryError(
                         f"{name} PID {child.pid} host RSS {rss:.3f} GiB "
