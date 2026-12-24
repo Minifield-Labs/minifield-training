@@ -1,7 +1,5 @@
 """d1-Omni audio tower and projector over complete 80 ms windows."""
 
-import functools
-
 import jax
 import jax.numpy as jnp
 
@@ -201,7 +199,6 @@ def downsample(
     )
 
 
-@functools.partial(_checkpoint, static_argnums=(4,))
 def _layer(
     block: types.Parameters,
     hidden: jax.Array,
@@ -209,7 +206,7 @@ def _layer(
     positions: jax.Array,
     index: int,
 ) -> jax.Array:
-    """Recompute a single audio layer during the backward pass."""
+    """Run one audio operator and its feed-forward residual."""
     ffn = feed_forward.FeedForwardWeights(
         block["ffn_norm.weight"],
         block["feed_forward.w1.weight"],
@@ -257,6 +254,41 @@ def _layer(
     return hidden
 
 
+_remat_layer = _checkpoint(_layer, static_argnums=(4,))
+
+
+def _scan_lower(
+    weights: types.Parameters, hidden: jax.Array, positions: jax.Array
+) -> jax.Array:
+    """Scan five distinct conv/conv/attention groups with flat checkpoints."""
+    mask = jnp.broadcast_to(positions >= 0, hidden.shape[:2])
+    groups = []
+    for offset in range(3):
+        blocks = [
+            types.slice_parameters(weights, f"{_ENCODER}lfm.layers.{i}.")
+            for i in range(offset, _SPLIT, 3)
+        ]
+        groups.append(
+            {
+                key: jnp.stack([block[key] for block in blocks])
+                for key in blocks[0]
+            }
+        )
+
+    def group(
+        x: jax.Array, layers: list[types.Parameters]
+    ) -> tuple[jax.Array, None]:
+        # Only the operator kind depends on the index. The three kinds
+        # repeat in this order for layers 0 through 14.
+        for index, block in enumerate(layers):
+            x = _layer(block, x, mask, positions, index)
+        return x, None
+
+    remat = _checkpoint(group, prevent_cse=False)
+    hidden, _ = jax.lax.scan(remat, hidden, groups)
+    return hidden
+
+
 def _layers(
     weights: types.Parameters,
     hidden: jax.Array,
@@ -268,7 +300,7 @@ def _layers(
         block = types.slice_parameters(
             weights, f"{_ENCODER}lfm.layers.{index}."
         )
-        hidden = _layer(block, hidden, mask, positions, index)
+        hidden = _remat_layer(block, hidden, mask, positions, index)
     return hidden
 
 
@@ -304,12 +336,16 @@ def audio_features(
     audio_start: jax.Array,
     *,
     full: bool,
+    scan: bool = False,
 ) -> jax.Array:
     """Replay padded windows from either mel frames or layer 15 inputs.
 
     audio_start counts 320 ms steps including burn-in. Negative positions
     identify left padding. Only post-burn-in outputs reach the projector.
+    Full training can scan the first 15 layers to bound compiler work.
     """
+    if scan and not full:
+        raise ValueError("Scanning requires the full audio encoder")
     context = FULL_CONTEXT if full else UPPER_CONTEXT
     batch, steps = inputs.shape[:2]
     gain = weights[_ENCODER + "lfm.embedding_norm.weight"]
@@ -329,7 +365,10 @@ def audio_features(
             if k.startswith(_ENCODER + "downsample.")
         }
         hidden = _checkpoint(downsample)(stem, mel, audio_start)
-        hidden = _layers(weights, hidden, positions, range(_SPLIT))
+        if scan:
+            hidden = _scan_lower(weights, hidden, positions)
+        else:
+            hidden = _layers(weights, hidden, positions, range(_SPLIT))
     else:
         hidden = inputs.reshape(batch, steps * 4, gain.size).astype(gain.dtype)
     final = _finish(weights, hidden, positions)

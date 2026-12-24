@@ -171,3 +171,35 @@ def test_encoder_training_windows(full: bool) -> None:
         assert np.isfinite(value).all() and np.any(value), key
     low = forward({k: v.astype(jnp.bfloat16) for k, v in selected.items()})
     assert low.dtype == jnp.bfloat16 and np.isfinite(low).all()
+
+
+def test_full_scan_gradients() -> None:
+    """Compare all VJP leaves against the original 17-layer encoder."""
+    rng = np.random.default_rng(733)
+    weights = _toy_encoder()
+    mel = jnp.asarray(rng.normal(size=(2, 63, 32, 128)), jnp.float32)
+    starts = jnp.asarray([-60, 5], jnp.int32)
+    direction = jnp.asarray(rng.normal(size=(2, 3, 4, 4)), jnp.float32)
+
+    def score(
+        params: types.Parameters, frames: jax.Array, scan: bool
+    ) -> tuple[jax.Array, jax.Array]:
+        features = audio.audio_features(
+            params, frames, starts, full=True, scan=scan
+        )
+        return jnp.sum(features * direction), features
+
+    differentiate = jax.jit(
+        jax.value_and_grad(score, argnums=(0, 1), has_aux=True),
+        static_argnums=(2,),
+    )
+    (_, ref), (expected, dmel) = differentiate(weights, mel, False)
+    (_, actual), (grads, dframes) = differentiate(weights, mel, True)
+    np.testing.assert_allclose(actual, ref, rtol=3e-5, atol=1e-5)
+    np.testing.assert_allclose(dframes, dmel, rtol=1e-4, atol=1e-5)
+    assert grads.keys() == expected.keys() == audio.encoder_shapes().keys()
+    for name, value in expected.items():
+        assert np.isfinite(value).all() and np.any(value), name
+        np.testing.assert_allclose(
+            grads[name], value, rtol=1e-4, atol=1e-5, err_msg=name
+        )

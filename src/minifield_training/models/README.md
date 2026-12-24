@@ -150,3 +150,12 @@ signed start steps with 16 steps of history for the last 2 blocks or
 60 steps for the full tower. Its output excludes that extra history.
 The CPU tests compare padded and interior windows against uninterrupted
 encoding, differentiate all selected FP32 tensors and exercise BF16 output.
+
+Full training calls `audio.audio_features(..., full=True, scan=True)`.
+A single scan body applies 2 convolutions and 1 attention block per
+iteration, with separate weights for each of the 5 groups. The backward
+pass recomputes each group. Layers 15 and 16 retain their existing path.
+Stacking occurs inside the forward call so the optimizer and checkpoints
+keep the original 170 flat keys. The feature cache and upper-only training
+still use individually unrolled layers. The synthetic FP32 parity test
+compares outputs, mel gradients and all 170 weight gradients.
