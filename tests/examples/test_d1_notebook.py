@@ -411,6 +411,7 @@ def test_diagnostics(
         "tpu-finalist",
         "diagnostics",
         "data-all",
+        "tpu-all-prelabel",
         "tpu-all-cache",
         "tpu-all-pilot",
         "tpu-all-train",
@@ -518,12 +519,14 @@ def test_stage_boundaries(
             "tpu-finalist",
             "tpu-all-pilot",
             "tpu-all-train",
+            "tpu-all-prelabel",
             "tpu-all-cache",
             "tpu-all-eval",
         )
         assert kw["env"].get("TURN_MAX_RSS_GIB") == ("35" if nested else None)
         module = {
             "data-all": "all_corpora",
+            "tpu-all-prelabel": "prelabel",
             "tpu-all-cache": "all_cache",
             "tpu-all-eval": "all_eval",
             "data-expansion": "expansion",
@@ -545,6 +548,14 @@ def test_stage_boundaries(
                 "--revision",
                 variables["REVISION"],
             ]
+        if stage == "tpu-all-prelabel":
+            assert args[6:] == [
+                "--runtime-sha256",
+                "b" * 64,
+                "--through-batch",
+                "1",
+            ]
+            assert not any("transformers==5.19.0" in call for call, _ in calls)
         if stage == "tpu-all-cache":
             assert args[-4:] == [
                 "--runtime-sha256",
@@ -720,4 +731,27 @@ def test_full_train_controls(tmp_path: Path) -> None:
     assert first[-2:] == ("--max-steps", "3")
     assert "full-pilot-r8-" in first[first.index("--output") + 1]
     variables.update(STAGE="tpu-all-cache", ALL_CACHE_RECORDINGS=0)
-    assert "--max-recordings" not in launch()
+    default = launch()
+    assert "--max-recordings" not in default and "--prelabels" not in default
+    variables["ALL_PRELABELS"] = True
+    assert launch() == (*default, "--prelabels")
+    variables.update(STAGE="tpu-all-prelabel", ALL_THROUGH_BATCH=12)
+    assert launch()[-2:] == ("--through-batch", "12")
+
+
+@pytest.mark.parametrize(
+    "stage,setting,value",
+    [
+        ("tpu-all-prelabel", "ALL_THROUGH_BATCH", "0"),
+        ("tpu-all-prelabel", "ALL_THROUGH_BATCH", "True"),
+        ("tpu-all-cache", "ALL_PRELABELS", '"False"'),
+    ],
+)
+def test_prelabel_guards(stage: str, setting: str, value: str) -> None:
+    """Reject ambiguous prelabel controls before installing or mounting."""
+    source = _cells()[0].replace("cpu-smoke", stage, 1)
+    default = "1" if setting == "ALL_THROUGH_BATCH" else "False"
+    source = source.replace(f"{setting} = {default}", f"{setting} = {value}")
+    with pytest.raises(ValueError, match=setting):
+        # pylint: disable-next=exec-used
+        exec(source, {})

@@ -126,6 +126,7 @@ probe and both external sample manifests.
 | Stage | Runtime | Inputs and outputs |
 | --- | --- | --- |
 | `data-all` | CPU | Scan all 4 sources into `datasets/all` using the existing Colab secret |
+| `tpu-all-prelabel` | TPU | Optionally [prepare provisional teacher targets](prelabel.md) for completed source batches |
 | `tpu-all-cache` | TPU | Generate teacher targets and mels, then publish `datasets/all/full` with original validation and test entries |
 | `tpu-all-pilot` | TPU | Trace 3 updates on the original `datasets/full` in a fresh `runs/full-pilot-r<rows>-<timestamp>` |
 | `tpu-all-train` | TPU | Train all layers on `datasets/all/full` in `checkpoints/full-all/<ALL_RUN>` |
@@ -137,6 +138,16 @@ ones. Only a completed scan publishes the training split. Cache generation
 uses the same pinned teacher archive and Transformers 5.19.0.
 `ALL_CACHE_RECORDINGS=1` processes the next recording in both directions.
 Use 0 to process all remaining recordings.
+
+To start teacher inference during the scan, choose `tpu-all-prelabel`.
+`ALL_THROUGH_BATCH` sets an inclusive upper bound from 1 to 190. Set it
+to 190 to process every batch committed by the time the job reaches it.
+The job stops at the first missing batch without waiting for intake.
+Rerun the stage to resume from its receipts. It uses the pinned runtime
+and keeps provisional targets separate until the final split is known.
+Finish the prelabel job and the source scan before running `tpu-all-cache`.
+Set `ALL_PRELABELS=True` there to reuse matching targets. The default
+`False` runs the original cache path.
 
 Run `tpu-all-pilot` once with `ALL_ROWS=4` and again with 8 to compare
 device memory and warmed update times. This stage needs only the original
