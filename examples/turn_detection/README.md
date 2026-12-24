@@ -238,11 +238,23 @@ writes `evaluations/tuning/finalist/<variant>/metrics.json`.
 
 ## CPU diagnostics
 
+When continuing an existing enrollment, keep its original source `REVISION` for
+validation, tuning and finalist stages. Switch to the notebook's updated
+pin for `diagnostics` and restore the original revision before resuming.
+
 Use the pinned training environment and `JAX_PLATFORMS=cpu`.
 [Playback cue timing](cue_timing.md) compares first calls through +3
 intervals with the exact frame results and a within-stream chance baseline.
 [Paired external comparisons](paired_external.md) compare students on
 matching held-out timelines.
+
+Run the notebook's CPU-only `diagnostics` stage after the comparison and
+challenge finish. It runs cue timing for all 10 variants on both cohorts,
+then compares B to E, INT4 to QAT INT4 and BF16 to INT8 on the independent
+recordings. Once all 4 finalist receipts exist, a separate invocation scores
+their cues and compares E to the native finalist. Rerun the stage after
+the last receipt arrives. Reports go to `evaluations/cue-timing` and
+`evaluations/paired-external` on Drive.
 
 ## Standalone GPU stages
 

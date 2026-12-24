@@ -321,6 +321,67 @@ def test_expanded_trials(tmp_path: Path, stage: str, flag: str) -> None:
     assert command[-3:] == ("--combined", str(tmp_path / "expanded"), flag)
 
 
+@pytest.mark.parametrize("receipts", [0, 3, 4])
+def test_diagnostics(
+    tmp_path: Path, receipts: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Run both default cohorts, keeping completed finalists separate."""
+    folder = tmp_path / "evaluations/tuning/finalist"
+    names = ("native", "bf16", "int4", "qat-int4")
+    for name in names[:receipts]:
+        (folder / name).mkdir(parents=True)
+        (folder / name / "receipt.json").touch()
+    commands: list[tuple[str, ...]] = []
+    variables: dict[str, Any] = {
+        "STAGE": "diagnostics",
+        "ROOT": tmp_path,
+        "run": lambda *args: commands.append(tuple(map(str, args))),
+    }
+    # pylint: disable-next=exec-used
+    exec(_cells()[-2], variables)
+    output = capsys.readouterr().out
+    cues = ("-m", "examples.turn_detection.cue_timing", "--root", str(tmp_path))
+    pairs = ("-m", "examples.turn_detection.paired_external", *cues[2:])
+    assert commands[:2] == [
+        cues,
+        (
+            *pairs,
+            "--pair",
+            "B",
+            "E",
+            "--pair",
+            "int4",
+            "qat-int4",
+            "--pair",
+            "bf16",
+            "int8",
+            "--save",
+        ),
+    ]
+    if receipts == 4:
+        assert not output
+        assert commands[2:] == [
+            (
+                *cues,
+                "--variant",
+                "finalist-native",
+                "--variant",
+                "finalist-bf16",
+                "--variant",
+                "finalist-int4",
+                "--variant",
+                "finalist-qat-int4",
+            ),
+            (*pairs, "--pair", "E", "finalist-native", "--save"),
+        ]
+    else:
+        assert len(commands) == 2
+        assert output.strip() == (
+            "Primary diagnostics ran. Missing finalist receipts for "
+            + ", ".join(names[receipts:])
+        )
+
+
 @pytest.mark.parametrize(
     "stage",
     (
@@ -348,6 +409,7 @@ def test_expanded_trials(tmp_path: Path, stage: str, flag: str) -> None:
         "tpu-expand",
         "tpu-tuning",
         "tpu-finalist",
+        "diagnostics",
     ),
 )
 def test_stage_boundaries(
@@ -425,7 +487,11 @@ def test_stage_boundaries(
     assert "TURN_MAX_RSS_GIB" not in options["env"]
     assert "TURN_MAX_RSS_GIB" not in os.environ
     compile(preflight[preflight.index("-c") + 1], "preflight", "exec")
-    assert len(invoked) == (2 if stage in ("cpu-smoke", "tpu-smoke") else 1)
+    twice = stage in ("cpu-smoke", "tpu-smoke", "diagnostics")
+    assert len(invoked) == (2 if twice else 1)
+    if stage == "diagnostics":
+        assert preflight[-2] == "diagnostics"
+        assert all(kw["env"]["JAX_PLATFORMS"] == "cpu" for _, kw in invoked)
     for args, kw in invoked:
         assert sentinel not in repr(args)
         assert "HF_TOKEN" not in kw["env"]
