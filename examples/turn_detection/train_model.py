@@ -104,12 +104,14 @@ def full_forward(
     base: types.Parameters,
     weights: types.Parameters,
     batch: types.DeviceBatch,
+    *,
+    scan: bool = False,
 ) -> jax.Array:
     """Train the entire speech tower, projector and causal language stack."""
     if base:
         raise ValueError("Full training has no frozen tensors")
     encoded = audio.audio_features(
-        weights, batch["audio"], batch["audio_start"], full=True
+        weights, batch["audio"], batch["audio_start"], full=True, scan=scan
     )
     return forward(cfg, layout, weights, {}, {**batch, "audio": encoded})
 

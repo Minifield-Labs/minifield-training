@@ -62,7 +62,9 @@ def _native(
     del data
     if mode == "full":
         cfg, layout, params = compressed.load_winner(mode, run, model)
-        predict = functools.partial(train_model.full_forward, cfg, layout)
+        predict = functools.partial(
+            train_model.full_forward, cfg, layout, scan=True
+        )
         base: types.Parameters = {}
     else:
         cfg, layout, base = train_model.load(model, mode="full")

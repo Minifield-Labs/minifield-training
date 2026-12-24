@@ -1,6 +1,5 @@
 """One-device whole-model turn distillation with resumable BF16 updates."""
 
-from collections.abc import Callable
 import dataclasses
 import functools
 import hashlib
@@ -13,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from examples.turn_detection import evaluate
+from examples.turn_detection import full_gradient
 from examples.turn_detection import full_state
 from examples.turn_detection import train_data
 from examples.turn_detection import train_model
@@ -24,10 +24,6 @@ from minifield_training.models.d1_omni import pretrained
 from minifield_training.optimizers import adafactor
 from minifield_training.optimizers import schedule
 
-type Gradient = Callable[
-    [types.Parameters, types.DeviceBatch], tuple[jax.Array, types.Parameters]
-]
-
 
 @dataclasses.dataclass(frozen=True)
 class _Plan:
@@ -37,7 +33,7 @@ class _Plan:
     identity: str
     records: dict[str, list[train_data.Window]]
     evaluator: evaluate.Evaluator
-    gradient: Gradient
+    gradient: full_gradient.Gradient
     epochs: int
     learning_rate: float
     seed: int
@@ -266,13 +262,9 @@ def run(
             "data_sha256": digest,
         },
     )
-    predict = functools.partial(train_model.full_forward, cfg, layout)
-
-    def loss(params: types.Parameters, batch: types.DeviceBatch) -> jax.Array:
-        numerator, mass = train_model.objective(
-            predict, balance, {}, params, batch
-        )
-        return numerator / jnp.where(mass > 0, mass, jnp.nan)
+    predict = functools.partial(
+        train_model.full_forward, cfg, layout, scan=True
+    )
 
     evaluator = evaluate.Evaluator(
         jax.jit(predict), {}, batches, output / "evaluations", synthetic=smoke
@@ -282,7 +274,7 @@ def run(
         identity,
         records,
         evaluator,
-        jax.jit(jax.value_and_grad(loss)),
+        full_gradient.build(cfg, layout, balance, trace=trace_phases),
         epochs,
         learning_rate,
         seed,

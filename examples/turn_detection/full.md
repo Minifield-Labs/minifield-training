@@ -18,6 +18,14 @@ statistics for each leading layer. The peak learning rate defaults to
 `1e-5` with 3% warmup and cosine decay. Each optimizer shape compiles
 separately from backpropagation to keep temporary buffers small.
 
+The gradient compiles in 3 parts to limit peak compiler memory. The
+encoder produces 4 features per interval. The next stage differentiates
+the normalized loss with respect to the projector, tied language model
+and those features. The final stage recomputes the encoder and propagates
+the feature gradient to every speech parameter. Each stage waits for the
+preceding result on device. The optimizer still sees one complete gradient
+per batch. Use `--trace-phases` to see where each compilation starts.
+
 Each loss event in `events.jsonl` includes `updates_per_second` averaged
 from the start of this epoch or its resume point. It includes compilation
 and excludes batch loading, logging, validation and checkpoint writes.
@@ -40,7 +48,14 @@ the run and its run identity. Ties favor the earlier epoch. Training
 stops after 2 epochs without improvement. `full_state.restore` accepts
 the checkpoint root, an initialized state template, step and identity.
 The returned `params` mapping uses the same stacked language tensors as
-`train_model.load(..., mode="full")` and feeds `train_model.full_forward`
-directly. Preserve this checkpoint as the source for any later
+`train_model.load(..., mode="full")`. Use `train_model.full_forward(..., scan=True)`
+for native E validation and test replay. This matches the 5 groups of 3
+speech layers scanned during training. BF16 rounding can differ between
+scanned and unrolled computation. The CPU test compares all split gradients
+to joint backpropagation with the same scan in BF16 and to the original
+unrolled joint calculation in FP32. The shared precision replay keeps
+the original unrolled path across candidates.
+
+Preserve this checkpoint as the source for any later
 quantization work. Compare lower-precision candidates with its BF16
 predictions on the same validation examples.

@@ -1,15 +1,62 @@
 """Check full training, storage integrity and exact continuation."""
 
+import functools
 import json
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from examples.turn_detection import full_gradient
 from examples.turn_detection import full_state
+from examples.turn_detection import train_data
 from examples.turn_detection import train_full
+from examples.turn_detection import train_model
+from minifield_training.kernels import types
 from minifield_training.optimizers import adafactor
+
+
+@pytest.mark.parametrize(
+    "bf16", [True, False], ids=["bf16-scan", "fp32-unrolled"]
+)
+def test_split_gradient_matches_joint_backpropagation(bf16: bool) -> None:
+    """Check the BF16 training path and the original FP32 unrolled oracle."""
+    cfg, layout, params = train_model.tiny(mode="full")
+    dtype = jnp.bfloat16 if bf16 else jnp.float32
+    params = {name: value.astype(dtype) for name, value in params.items()}
+    records = train_data.tiny(1, mode="full")["train"]
+    balance = train_data.balancing(records)
+    strategy = train_data.batches(1, 4, 8, mode="full")
+    _, last = strategy.iter_updates(records, seed=0, shuffle=False)
+    batch = {k: jnp.asarray(v[0]) for k, v in last.microbatches.items()}
+    predict = functools.partial(
+        train_model.full_forward, cfg, layout, scan=bf16
+    )
+
+    def joint(
+        weights: types.Parameters, inputs: types.DeviceBatch
+    ) -> jax.Array:
+        total, mass = train_model.objective(
+            predict, balance, {}, weights, inputs
+        )
+        return total / mass
+
+    expected, reference = jax.jit(jax.value_and_grad(joint))(params, batch)
+    loss, gradients = full_gradient.build(cfg, layout, balance)(params, batch)
+    np.testing.assert_allclose(loss, expected, rtol=1e-5)
+    assert gradients.keys() == reference.keys() == params.keys()
+    for name, actual in gradients.items():
+        assert actual.shape == params[name].shape
+        assert actual.dtype == reference[name].dtype == dtype
+        np.testing.assert_allclose(
+            np.asarray(actual, np.float32),
+            np.asarray(reference[name], np.float32),
+            rtol=1e-2 if bf16 else 1e-4,
+            atol=1e-6,
+            err_msg=name,
+        )
 
 
 def test_checked_resume_and_rejection(tmp_path: Path) -> None:
