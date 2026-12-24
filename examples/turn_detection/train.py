@@ -118,7 +118,8 @@ class Run:
         return metrics
 
 
-def _mesh(platform: str, rows: int) -> sharding.Mesh | None:
+def data_mesh(platform: str, rows: int) -> sharding.Mesh | None:
+    """Check the requested devices before loading dataset and model arrays."""
     devices = training_run.require_devices(jax.device_count(), platform)
     if rows % len(devices):
         raise ValueError("Rows must divide evenly across local devices")
@@ -164,7 +165,7 @@ def prepare(
     """Bind the same training code to a tiny fixture or verified real model."""
     if settings.mode not in ("lora", "upper"):
         raise ValueError("Expected an adapter training mode")
-    mesh = _mesh(platform, settings.rows)
+    mesh = data_mesh(platform, settings.rows)
     if settings.smoke:
         if settings.select_human:
             raise ValueError("Synthetic fixtures have no human annotations")
@@ -182,6 +183,32 @@ def prepare(
         ):
             raise ValueError("Human selection requires validation annotations")
         cfg, layout, base = train_model.load(model, mode=settings.mode)
+    predict = functools.partial(
+        train_model.forward,
+        cfg,
+        layout,
+        alpha=2.0 * settings.rank,
+        upper=settings.mode == "upper",
+    )
+    return bind(
+        settings, output, mesh, cfg, layout, base, records, digest, predict
+    )
+
+
+def bind(
+    settings: Settings,
+    output: Path,
+    mesh: sharding.Mesh | None,
+    cfg: text.Config,
+    layout: train_model.Template,
+    base: types.Parameters,
+    records: dict[str, list[train_data.Window]],
+    digest: str,
+    predict: train_model.Forward,
+    *,
+    source: dict[str, object] | None = None,
+) -> Run:
+    """Bind a fixed forward and weight source to the shared LoRA schedule."""
     batches = train_data.batches(
         settings.rows,
         settings.steps + settings.context,
@@ -195,6 +222,8 @@ def prepare(
     optimizer = adamw.AdamWConfig(settings.learning_rate)
     optimizer_id = optax_adamw.implementation_identity(optimizer, rates)
     metadata = _metadata(settings, layout, balance, digest, optimizer_id)
+    if source is not None:
+        metadata["source"] = source
     encoded = json_io.canonical(metadata)
     output.mkdir(parents=True, exist_ok=True)
     description = output / "run.json"
@@ -216,13 +245,6 @@ def prepare(
         format_id=_FORMAT,
         decayed_names=frozenset(initial),
         source_dtype="float32",
-    )
-    predict = functools.partial(
-        train_model.forward,
-        cfg,
-        layout,
-        alpha=2.0 * settings.rank,
-        upper=settings.mode == "upper",
     )
     if mesh is None:
         evaluate_rows = jax.jit(predict)

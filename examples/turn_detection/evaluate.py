@@ -84,6 +84,30 @@ def compare(
     return metrics
 
 
+def timeline(
+    records: Sequence[train_data.Window],
+) -> tuple[
+    list[str],
+    NDArray[np.int64],
+    NDArray[np.float32],
+    NDArray[np.int32],
+    NDArray[np.bool_],
+]:
+    """Recover session order and target rows once per scored interval."""
+    lengths: dict[str, int] = {}
+    for row in records:
+        lengths[row.session] = (
+            lengths.get(row.session, 0) + len(row.input_ids) - row.context
+        )
+    offsets = np.cumsum([0, *lengths.values()])
+    teacher = np.concatenate([row.logits[row.context :] for row in records])
+    labels = np.concatenate([row.labels[row.context :] for row in records])
+    playing = np.concatenate(
+        [row.input_ids[row.context :] for row in records]
+    ).astype(np.bool_)
+    return list(lengths), offsets, teacher, labels, playing
+
+
 @dataclasses.dataclass(frozen=True)
 class Evaluator:
     """Run a fixed-shape prediction function and save chronological traces."""
@@ -112,23 +136,13 @@ class Evaluator:
         scores = np.concatenate(traces)
         if not np.isfinite(scores).all():
             raise ValueError("Nonfinite turn predictions")
-        lengths: dict[str, int] = {}
-        for row in records:
-            lengths[row.session] = (
-                lengths.get(row.session, 0) + len(row.input_ids) - row.context
-            )
-        offsets = np.cumsum([0, *lengths.values()])
-        teacher = np.concatenate([row.logits[row.context :] for row in records])
-        labels = np.concatenate([row.labels[row.context :] for row in records])
-        playing = np.concatenate(
-            [row.input_ids[row.context :] for row in records]
-        ).astype(np.bool_)
+        sessions, offsets, teacher, labels, playing = timeline(records)
         starts = np.zeros(playing.size, dtype=np.bool_)
         starts[offsets[:-1]] = True
         self.directory.mkdir(parents=True, exist_ok=True)
         np.savez(
             self.directory / f"{name}.npz",
-            sessions=np.asarray(list(lengths)),
+            sessions=np.asarray(sessions),
             offsets=offsets,
             playing=playing,
             labels=labels,
