@@ -268,8 +268,8 @@ def _score(
 
 
 def _verified_trace(root: Path, cohort: str, name: str) -> tuple[Path, str]:
-    if name in independent.FINALISTS:
-        path = independent.finalist_trace(root, name, cohort)
+    if name in independent.FINALISTS or independent.FULL.fullmatch(name):
+        path = independent.supplemental_trace(root, name, cohort)
         return path, json_io.digest_file(path)
     folder, filename, key = (
         ("comparison", "external.npz", "external")
@@ -292,7 +292,10 @@ def measure(root: Path, cohort: str, variants: list[str]) -> Record:
     if (
         cohort not in _COHORTS
         or not variants
-        or not set(variants) <= set(_CHOICES)
+        or any(
+            v not in _CHOICES and not independent.FULL.fullmatch(v)
+            for v in variants
+        )
     ):
         raise ValueError("Invalid cohort or variants")
     data = root / "datasets" / cohort
@@ -338,7 +341,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--cohort", choices=_COHORTS)
-    parser.add_argument("--variant", choices=_CHOICES, action="append")
+    parser.add_argument("--variant", action="append")
     args = parser.parse_args()
     variants = sorted(set(args.variant)) if args.variant else list(_VARIANTS)
     for cohort in ([args.cohort] if args.cohort else _COHORTS):

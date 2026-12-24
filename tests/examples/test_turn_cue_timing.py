@@ -58,7 +58,8 @@ def test_playback_reentry() -> None:
     assert truncated.tolist() == [True, False]
 
 
-def _sample(root: Path, cohort: str) -> Path:
+def sample(root: Path, cohort: str) -> Path:
+    """Publish a short annotated timeline for either diagnostic cohort."""
     data = root / "datasets" / cohort
     for sub in ("raw", "teacher-labels/test", "onsets"):
         (data / sub).mkdir(parents=True)
@@ -119,7 +120,7 @@ def _sample(root: Path, cohort: str) -> Path:
 @pytest.mark.parametrize("cohort", ("independent", "challenge"))
 def test_paired_deadlines(tmp_path: Path, cohort: str) -> None:
     """Keep raw and decoded distinct, cluster perspectives and bind digests."""
-    path = _sample(tmp_path, cohort)
+    path = sample(tmp_path, cohort)
     report = cue_timing.measure(tmp_path, cohort, ["B"])
     assert report["primary_lag"] == 3
     scores = report["scores"]
@@ -161,7 +162,7 @@ def test_explicit_finalists(
     tmp_path: Path, cohort: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each explicit variant reads its own receipt and preserves all.json."""
-    reference = _sample(tmp_path, cohort)
+    reference = sample(tmp_path, cohort)
     destination = tmp_path / "evaluations/cue-timing" / cohort
     destination.mkdir(parents=True)
     original = destination / "all.json"

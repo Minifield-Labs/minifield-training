@@ -26,8 +26,8 @@ type Values = NDArray[np.float64]
 
 
 def _path(root: Path, name: str) -> Path:
-    if name.startswith("finalist-"):
-        return independent.finalist_trace(root, name, "independent")
+    if name.startswith(("finalist-", "full-all-")):
+        return independent.supplemental_trace(root, name, "independent")
     _, descriptor, _ = compare_runs.inputs(root, name)
     folder = f"evaluations/comparison/{name}"
     result = json.loads(

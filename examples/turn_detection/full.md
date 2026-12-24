@@ -99,3 +99,8 @@ limit covers training arrays. Allow separate memory for the fixed
 holdouts, carry rows, metadata, JAX compilation and checkpoint buffers.
 FP32 mel data takes about 176 MiB per perspective-hour. The loader
 reads the cache in place and requires no additional mel staging copy.
+
+For a block run, `--test` writes `evaluations/native-test-receipt.json`
+after scoring the selected weights with the scanned training forward.
+The receipt binds both test outputs to the run, selection and checkpoint
+manifest. Keep it for the [full-corpus comparison](all_eval.md).

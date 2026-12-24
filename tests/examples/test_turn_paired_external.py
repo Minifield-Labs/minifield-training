@@ -69,7 +69,8 @@ def publish_finalist(root: Path, folder: Path) -> None:
     )
 
 
-def _fixtures(root: Path, *, mismatch: bool = False) -> None:
+def fixtures(root: Path, *, mismatch: bool = False) -> None:
+    """Create two external traces for all 36 synthetic recording pairs."""
     keys = [
         f"{source}-{i:024x}"
         for i, source in enumerate(["turn", "v2", "processed"] * 12)
@@ -138,7 +139,7 @@ def test_paired_cli(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Check matched shifts, unsupported states, uncertainty and rate signs."""
-    _fixtures(tmp_path)
+    fixtures(tmp_path)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -178,7 +179,7 @@ def test_paired_cli(
 
 def test_reject_timeline_and_bytes(tmp_path: Path) -> None:
     """Even changes preserving the teacher argmax invalidate the pair."""
-    _fixtures(tmp_path, mismatch=True)
+    fixtures(tmp_path, mismatch=True)
     with pytest.raises(ValueError, match="teacher_logits"):
         paired_external.compare(tmp_path, "E", "finalist-native")
     path = tmp_path / "evaluations/tuning/finalist/native/independent.npz"
@@ -189,7 +190,7 @@ def test_reject_timeline_and_bytes(tmp_path: Path) -> None:
 
 def test_reject_changed_finalist_inputs(tmp_path: Path) -> None:
     """Bind the frozen selection and both cohort inventories to the receipt."""
-    _fixtures(tmp_path)
+    fixtures(tmp_path)
     selection = tmp_path / "evaluations/tuning/finalist/selection.json"
     files.write_json(selection, {"selected": "another"})
     with pytest.raises(ValueError, match="SHA-256"):

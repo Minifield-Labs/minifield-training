@@ -220,6 +220,21 @@ def _bind(output: Path, metadata: dict[str, object]) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def native_receipt(output: Path, step: int) -> dict[str, str]:
+    """Bind a scanned test replay to its exact selected checkpoint and run."""
+    keys = (
+        "run.json",
+        "selected.json",
+        f"checkpoints/step-{step:08d}/manifest.json",
+        "evaluations/adapted-test.json",
+        "evaluations/adapted-test.npz",
+    )
+    return {
+        key: json_io.digest_file(files.contained_file(output, key))
+        for key in keys
+    }
+
+
 def run(
     *,
     model: Path | None,
@@ -365,5 +380,10 @@ def run(
             "identity": identity,
         },
     )
+    if blocks is not None and test:
+        files.write_json(
+            evaluator.directory / "native-test-receipt.json",
+            native_receipt(output, best),
+        )
     plan.report(checkpoint=str(path), selected_step=best)
     return path

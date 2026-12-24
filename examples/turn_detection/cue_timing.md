@@ -27,6 +27,8 @@ input digests and output inventory in `evaluations/tuning/finalist/<variant>`.
 The two traces there are `independent.npz` and `challenge.npz`. The
 primary deadline and matching rules are shared across all models.
 Explicit requests write a separate result and leave `all.json` intact.
+For a [named full run](all_eval.md), use `--variant "full-all-$ALL_RUN"`
+after its evaluation receipt has been published.
 
 ## Scoring
 

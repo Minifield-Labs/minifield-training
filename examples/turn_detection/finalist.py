@@ -206,34 +206,8 @@ def _sources(root: Path, selection: Record, variant: str) -> dict[str, str]:
     keys = [
         f"{_REPORT}/selection.json",
         f"checkpoints/tuning/{name}/adapter/config.json",
-        "teacher-labels/manifest.json",
-        "evaluations/comparison/B/metrics.json",
-        "evaluations/challenge/B/metrics.json",
+        *baseline_inputs(root),
     ]
-    for cohort in ("independent", "challenge"):
-        for part in ("full", "teacher-labels", "onsets", "raw"):
-            keys.append(f"datasets/{cohort}/{part}/manifest.json")
-    baseline = _read(root, "evaluations/comparison/B/metrics.json")
-    _, descriptor, _ = compare_runs.inputs(root, "B")
-    compare_runs.verify(
-        root,
-        baseline,
-        {
-            "variant": "B",
-            "model": "models/d1-omni",
-            "descriptor": descriptor.relative_to(root).as_posix(),
-            "sha256": json_io.digest_file(descriptor),
-        },
-    )
-    previous = _read(root, "evaluations/challenge/B/metrics.json")
-    if json_io.digest_file(
-        root / "evaluations/challenge/B/test.npz"
-    ) != previous["sha256"]["test.npz"] or any(
-        json_io.digest_file(root / f"datasets/challenge/{key}/manifest.json")
-        != digest
-        for key, digest in previous["inputs"]["manifests"].items()
-    ):
-        raise ValueError("Original challenge changed")
     if variant != "native":
         chosen = _read(root, f"{_PACKED}/selection.json")
         entry = chosen["selected"]
@@ -270,6 +244,40 @@ def _sources(root: Path, selection: Record, variant: str) -> dict[str, str]:
     return {k: json_io.digest_file(files.contained_file(root, k)) for k in keys}
 
 
+def baseline_inputs(root: Path) -> list[str]:
+    """Verify B's held-out traces and identify the shared cohort manifests."""
+    keys = [
+        "teacher-labels/manifest.json",
+        "evaluations/comparison/B/metrics.json",
+        "evaluations/challenge/B/metrics.json",
+    ]
+    for cohort in ("independent", "challenge"):
+        for part in ("full", "teacher-labels", "onsets", "raw"):
+            keys.append(f"datasets/{cohort}/{part}/manifest.json")
+    baseline = _read(root, "evaluations/comparison/B/metrics.json")
+    _, descriptor, _ = compare_runs.inputs(root, "B")
+    compare_runs.verify(
+        root,
+        baseline,
+        {
+            "variant": "B",
+            "model": "models/d1-omni",
+            "descriptor": descriptor.relative_to(root).as_posix(),
+            "sha256": json_io.digest_file(descriptor),
+        },
+    )
+    previous = _read(root, "evaluations/challenge/B/metrics.json")
+    if json_io.digest_file(
+        root / "evaluations/challenge/B/test.npz"
+    ) != previous["sha256"]["test.npz"] or any(
+        json_io.digest_file(root / f"datasets/challenge/{key}/manifest.json")
+        != digest
+        for key, digest in previous["inputs"]["manifests"].items()
+    ):
+        raise ValueError("Original challenge changed")
+    return keys
+
+
 def _measure(
     root: Path,
     selection: Record,
@@ -288,6 +296,18 @@ def _measure(
     else:
         test = root / _PACKED / variant / "evaluations/test.npz"
         loaded = precision.load_export(root / _PACKED, model, variant)
+    return measure(root, loaded, test, output, variant)
+
+
+def measure(
+    root: Path,
+    loaded: compare_runs.Loaded,
+    test: Path,
+    output: Path,
+    variant: str = "native",
+) -> Record:
+    """Use the same decision suite, human cues and B timelines for all runs."""
+    model = root / "models/d1-omni"
     result: Record = {
         "replay": replay.trace(test),
         "replay_decoded": replay.trace(test, decoded=root / "teacher-labels"),

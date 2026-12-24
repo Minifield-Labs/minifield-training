@@ -19,6 +19,7 @@ FINALISTS = (
     "finalist-int4",
     "finalist-qat-int4",
 )
+FULL = re.compile(r"full-all-([A-Za-z0-9][A-Za-z0-9_-]{0,63})")
 _DRAWS = 2000
 _SEED = 43
 _NAMES = ("take_turn", "acknowledge", "other")
@@ -29,13 +30,19 @@ type Codes = NDArray[np.int32]
 type Report = dict[str, Any]
 
 
-def finalist_trace(root: Path, name: str, cohort: str) -> Path:
+def supplemental_trace(root: Path, name: str, cohort: str) -> Path:
     """Verify the frozen scoring receipt without opening any model weights."""
-    if name not in FINALISTS or cohort not in ("independent", "challenge"):
+    match = FULL.fullmatch(name)
+    if (not match and name not in FINALISTS) or cohort not in (
+        "independent",
+        "challenge",
+    ):
         raise ValueError("Unknown finalist or cohort")
     variant = name.removeprefix("finalist-")
     base = "evaluations/tuning/finalist"
-    folder = f"{base}/{variant}"
+    folder = (
+        f"evaluations/full-all/{match[1]}" if match else f"{base}/{variant}"
+    )
     receipt = json.loads(
         files.contained_file(root, folder + "/receipt.json").read_bytes()
     )
@@ -48,13 +55,32 @@ def finalist_trace(root: Path, name: str, cohort: str) -> Path:
         for source in ("independent", "challenge")
         for part in ("raw", "onsets", "teacher-labels", "full")
     }
-    if selection not in inputs or not required <= inputs.keys():
+    if match:
+        run = f"checkpoints/full-all/{match[1]}"
+        selected = f"{run}/selected.json"
+        if selected not in inputs:
+            raise ValueError("Missing full checkpoint selection")
+        step = json.loads(inputs[selected].read_bytes())["selected_step"]
+        required.update(
+            {
+                f"{run}/run.json",
+                f"{run}/checkpoints/step-{step:08d}/manifest.json",
+                f"{run}/evaluations/adapted-test.npz",
+                f"{run}/evaluations/adapted-test.json",
+                f"{run}/evaluations/native-test-receipt.json",
+                "datasets/all/full/manifest.json",
+            }
+        )
+    else:
+        if selection not in inputs:
+            raise ValueError("Missing finalist scoring inputs")
+        winner = json.loads(inputs[selection].read_bytes())["selected"]
+        if f"checkpoints/tuning/{winner}/adapter/config.json" not in inputs:
+            raise ValueError("Missing selected adapter identity")
+    if not required <= inputs.keys():
         raise ValueError("Missing finalist scoring inputs")
-    winner = json.loads(inputs[selection].read_bytes())["selected"]
-    if f"checkpoints/tuning/{winner}/adapter/config.json" not in inputs:
-        raise ValueError("Missing selected adapter identity")
     traces = {"independent", "challenge"}
-    if variant == "native":
+    if match or variant == "native":
         traces.add("test")
     elif (
         f"checkpoints/tuning/finalist/precision/{variant}/model/manifest.json"
@@ -68,6 +94,13 @@ def finalist_trace(root: Path, name: str, cohort: str) -> Path:
         expected_paths=frozenset(expected | {"metrics.json"}),
     )
     return published[f"{cohort}.npz"]
+
+
+def finalist_trace(root: Path, name: str, cohort: str) -> Path:
+    """Read only a named tuning finalist."""
+    if name not in FINALISTS:
+        raise ValueError("Unknown finalist")
+    return supplemental_trace(root, name, cohort)
 
 
 @dataclasses.dataclass(frozen=True)

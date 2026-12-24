@@ -13,6 +13,7 @@ The native finalist's external trace uses merged BF16 weights for full
 mel replay. Its original test trace used separate low-rank factors.
 The other finalist names are `finalist-bf16`, `finalist-int4` and
 `finalist-qat-int4`. QAT includes an extra training epoch.
+For a [named full run](all_eval.md), use `--pair E "full-all-$ALL_RUN"`.
 
 The command prints aggregate results. `--save` writes one aggregate JSON per
 pair to `evaluations/paired-external/{before}-to-{after}.json`. It checks
