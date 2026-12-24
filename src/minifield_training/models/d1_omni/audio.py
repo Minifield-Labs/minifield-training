@@ -1,5 +1,7 @@
 """d1-Omni audio tower and projector over complete 80 ms windows."""
 
+import functools
+
 import jax
 import jax.numpy as jnp
 
@@ -18,11 +20,41 @@ _ATTENTION = frozenset((2, 5, 8, 11, 14, 15, 16))
 _LAYERS = 17
 _WINDOW = 32
 _EPS = 1e-5
+# JAX 0.7.2 exposes checkpoint through a renamed import.
+_checkpoint = jax.checkpoint  # type: ignore[attr-defined]
 # Each attention layer adds 31 left tokens and each short conv adds 2.
 # One more token covers the downsampler's seven frames to the left.
 LEFT_TOKENS = (
     1 + len(_ATTENTION) * (_WINDOW - 1) + (_LAYERS - len(_ATTENTION)) * 2
 )
+
+
+_SPLIT = 15
+UPPER_CONTEXT = ((_LAYERS - _SPLIT) * (_WINDOW - 1) + 3) // 4
+FULL_CONTEXT = (LEFT_TOKENS + 3) // 4
+UPPER_PREFIXES = (
+    _ENCODER + "lfm.embedding_norm.",
+    *(f"{_ENCODER}lfm.layers.{i}." for i in range(_SPLIT, _LAYERS)),
+)
+
+
+def upper_shapes() -> dict[str, tuple[int, ...]]:
+    """Select the final two attention blocks and output RMS norm."""
+    return {
+        name: shape
+        for name, shape in encoder_shapes().items()
+        if name.startswith(UPPER_PREFIXES)
+    }
+
+
+def tiny_shapes(*, full: bool) -> dict[str, tuple[int, ...]]:
+    """Scale the speech tower to 8 channels for synthetic gradient checks."""
+    widths = {256: 1, 4096: 16, 768: 8, 2304: 24, 1792: 16, 384: 4, 96: 4}
+    shapes = encoder_shapes() if full else upper_shapes()
+    return {
+        name: tuple(widths.get(d, d) for d in shape)
+        for name, shape in shapes.items()
+    }
 
 
 def projector_shapes(
@@ -121,7 +153,9 @@ def encoder_shapes() -> dict[str, tuple[int, ...]]:
     return shapes
 
 
-def downsample(weights: types.Parameters, mel: jax.Array) -> jax.Array:
+def downsample(
+    weights: types.Parameters, mel: jax.Array, start: jax.Array | None = None
+) -> jax.Array:
     """Reduce [batch, 128, 8*tokens] to [batch, tokens, width] without flush."""
     if (
         mel.ndim != 3
@@ -134,6 +168,10 @@ def downsample(weights: types.Parameters, mel: jax.Array) -> jax.Array:
         )
     params = types.slice_parameters(weights, _ENCODER + "downsample.")
     hidden = mel[:, None].astype(params["conv_in.weight"].dtype)
+    scale = 32
+    if start is not None:
+        valid = start[:, None] * scale + jnp.arange(hidden.shape[-1]) >= 0
+        hidden = jnp.where(valid[:, None, None, :], hidden, 0)
     for op in ("conv_in", "conv_mid", "lin_mid", "conv_end", "lin_end"):
         spatial = op.startswith("conv")
         hidden = (
@@ -149,6 +187,12 @@ def downsample(weights: types.Parameters, mel: jax.Array) -> jax.Array:
         )
         if op in ("conv_in", "lin_mid", "lin_end"):
             hidden = jax.nn.silu(hidden)
+        if start is not None:
+            # Mask every biased stage. Padding the input alone leaks bias
+            # through later strides at the left edge of the recording.
+            scale //= 2 if spatial else 1
+            valid = start[:, None] * scale + jnp.arange(hidden.shape[-1]) >= 0
+            hidden = jnp.where(valid[:, None, None, :], hidden, 0)
     # Keep the released [channel, frequency] flattening order.
     flat = hidden.reshape(hidden.shape[0], -1, hidden.shape[-1]).swapaxes(1, 2)
     return (
@@ -157,64 +201,139 @@ def downsample(weights: types.Parameters, mel: jax.Array) -> jax.Array:
     )
 
 
+@functools.partial(_checkpoint, static_argnums=(4,))
+def _layer(
+    block: types.Parameters,
+    hidden: jax.Array,
+    mask: jax.Array,
+    positions: jax.Array,
+    index: int,
+) -> jax.Array:
+    """Recompute a single audio layer during the backward pass."""
+    ffn = feed_forward.FeedForwardWeights(
+        block["ffn_norm.weight"],
+        block["feed_forward.w1.weight"],
+        block["feed_forward.w3.weight"],
+        block["feed_forward.w2.weight"],
+    )
+    norm = block["operator_norm.weight"]
+    if index in _ATTENTION:
+        attn = types.slice_parameters(block, "self_attn.")
+        hidden = attention.attention_block(
+            hidden,
+            attention.AttentionWeights(
+                norm,
+                attn["q_proj.weight"],
+                attn["k_proj.weight"],
+                attn["v_proj.weight"],
+                attn["out_proj.weight"],
+                attn["q_layernorm.weight"],
+                attn["k_layernorm.weight"],
+            ),
+            ffn,
+            mask,
+            head_dim=attn["q_layernorm.weight"].shape[0],
+            rope_theta=1_000_000.0,
+            eps=_EPS,
+            backend="dense",
+            window=_WINDOW,
+            positions=positions,
+        )
+    else:
+        conv = types.slice_parameters(block, "conv.")
+        hidden = convolution.conv_block(
+            hidden,
+            convolution.ConvWeights(
+                norm,
+                conv["in_proj.weight"],
+                conv["conv.weight"][:, 0],
+                conv["out_proj.weight"],
+            ),
+            ffn,
+            mask,
+            kernel_size=3,
+            eps=_EPS,
+        )
+    return hidden
+
+
+def _layers(
+    weights: types.Parameters,
+    hidden: jax.Array,
+    positions: jax.Array,
+    indices: range,
+) -> jax.Array:
+    mask = jnp.broadcast_to(positions >= 0, hidden.shape[:2])
+    for index in indices:
+        block = types.slice_parameters(
+            weights, f"{_ENCODER}lfm.layers.{index}."
+        )
+        hidden = _layer(block, hidden, mask, positions, index)
+    return hidden
+
+
+def _finish(
+    weights: types.Parameters, hidden: jax.Array, positions: jax.Array
+) -> jax.Array:
+    hidden = _layers(weights, hidden, positions, range(_SPLIT, _LAYERS))
+    return normalization.rms_norm(
+        hidden, weights[_ENCODER + "lfm.embedding_norm.weight"], _EPS
+    )
+
+
+def encode_stages(
+    weights: types.Parameters, mel: jax.Array, offset: jax.Array | int = 0
+) -> tuple[jax.Array, jax.Array]:
+    """Return the upper-layer input and final normalized features together."""
+    hidden = downsample(weights, mel)
+    positions = jnp.arange(hidden.shape[1]) + offset
+    lower = _layers(weights, hidden, positions, range(_SPLIT))
+    return lower, _finish(weights, lower, positions)
+
+
 def encode(
     weights: types.Parameters, mel: jax.Array, offset: jax.Array | int = 0
 ) -> jax.Array:
     """Encode complete mel frames with causal attention and absolute RoPE."""
-    hidden = downsample(weights, mel)
-    mask = jnp.ones(hidden.shape[:2], dtype=jnp.bool_)
-    positions = jnp.arange(hidden.shape[1]) + offset
-    for index in range(_LAYERS):
-        block = types.slice_parameters(
-            weights, f"{_ENCODER}lfm.layers.{index}."
-        )
-        ffn = feed_forward.FeedForwardWeights(
-            block["ffn_norm.weight"],
-            block["feed_forward.w1.weight"],
-            block["feed_forward.w3.weight"],
-            block["feed_forward.w2.weight"],
-        )
-        norm = block["operator_norm.weight"]
-        if index in _ATTENTION:
-            attn = types.slice_parameters(block, "self_attn.")
-            hidden = attention.attention_block(
-                hidden,
-                attention.AttentionWeights(
-                    norm,
-                    attn["q_proj.weight"],
-                    attn["k_proj.weight"],
-                    attn["v_proj.weight"],
-                    attn["out_proj.weight"],
-                    attn["q_layernorm.weight"],
-                    attn["k_layernorm.weight"],
-                ),
-                ffn,
-                mask,
-                head_dim=attn["q_layernorm.weight"].shape[0],
-                rope_theta=1_000_000.0,
-                eps=_EPS,
-                backend="dense",
-                window=_WINDOW,
-                positions=positions,
-            )
-        else:
-            conv = types.slice_parameters(block, "conv.")
-            hidden = convolution.conv_block(
-                hidden,
-                convolution.ConvWeights(
-                    norm,
-                    conv["in_proj.weight"],
-                    conv["conv.weight"][:, 0],
-                    conv["out_proj.weight"],
-                ),
-                ffn,
-                mask,
-                kernel_size=3,
-                eps=_EPS,
-            )
-    return normalization.rms_norm(
-        hidden, weights[_ENCODER + "lfm.embedding_norm.weight"], _EPS
-    )
+    return encode_stages(weights, mel, offset)[1]
+
+
+def audio_features(
+    weights: types.Parameters,
+    inputs: jax.Array,
+    audio_start: jax.Array,
+    *,
+    full: bool,
+) -> jax.Array:
+    """Replay padded windows from either mel frames or layer 15 inputs.
+
+    audio_start counts 320 ms steps including burn-in. Negative positions
+    identify left padding. Only post-burn-in outputs reach the projector.
+    """
+    context = FULL_CONTEXT if full else UPPER_CONTEXT
+    batch, steps = inputs.shape[:2]
+    gain = weights[_ENCODER + "lfm.embedding_norm.weight"]
+    expected = (32, 128) if full else (4, gain.size)
+    if (
+        inputs.shape[2:] != expected
+        or steps <= context
+        or audio_start.shape != (batch,)
+    ):
+        raise ValueError("Invalid speech windows or signed start offsets")
+    positions = 4 * audio_start[:, None] + jnp.arange(4 * steps)
+    if full:
+        mel = inputs.reshape(batch, steps * 32, 128).transpose(0, 2, 1)
+        stem = {
+            k: v
+            for k, v in weights.items()
+            if k.startswith(_ENCODER + "downsample.")
+        }
+        hidden = _checkpoint(downsample)(stem, mel, audio_start)
+        hidden = _layers(weights, hidden, positions, range(_SPLIT))
+    else:
+        hidden = inputs.reshape(batch, steps * 4, gain.size).astype(gain.dtype)
+    final = _finish(weights, hidden, positions)
+    return final[:, context * 4 :].reshape(batch, steps - context, 4, gain.size)
 
 
 def log_mel(waveform: jax.Array, filters: jax.Array) -> jax.Array:

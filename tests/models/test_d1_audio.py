@@ -118,3 +118,56 @@ def test_block_cache() -> None:
     assert not np.allclose(replay[1], cache[1])
     with pytest.raises(ValueError, match="finite mono"):
         audio_cache.extract(weights, wave[:-1], bank)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_encoder_training_windows(full: bool) -> None:
+    """Check padded and interior windows and all layer gradients."""
+    rng = np.random.default_rng(93)
+    weights = _toy_encoder()
+    selected = (
+        weights
+        if full
+        else {
+            k: v
+            for k, v in weights.items()
+            if k.startswith(audio.UPPER_PREFIXES)
+        }
+    )
+    assert selected.keys() == audio.tiny_shapes(full=full).keys()
+    assert audio.upper_shapes().keys() <= weights.keys()
+    context = 60 if full else 16
+    mel = jnp.asarray(rng.normal(size=(1, 128, 32 * 69)), jnp.float32)
+    lower, final = audio.encode_stages(weights, mel)
+    complete = (
+        mel[0].T.reshape(69, 32, 128) if full else lower.reshape(69, 4, -1)
+    )
+    # Poison negative times to check masking of every biased stride.
+    windows = jnp.stack(
+        [
+            jnp.pad(
+                complete[:3],
+                ((context, 0), (0, 0), (0, 0)),
+                constant_values=5.0,
+            ),
+            complete[65 - context : 68],
+        ]
+    )
+    starts = jnp.array([-context, 65 - context], jnp.int32)
+
+    def forward(params: types.Parameters) -> jax.Array:
+        return audio.audio_features(params, windows, starts, full=full)
+
+    expected = final.reshape(69, 4, -1)
+    np.testing.assert_allclose(
+        forward(selected),
+        jnp.stack([expected[:3], expected[65:68]]),
+        atol=1e-5,
+    )
+    gradients = jax.jit(jax.grad(lambda params: forward(params).sum()))(
+        selected
+    )
+    for key, value in gradients.items():
+        assert np.isfinite(value).all() and np.any(value), key
+    low = forward({k: v.astype(jnp.bfloat16) for k, v in selected.items()})
+    assert low.dtype == jnp.bfloat16 and np.isfinite(low).all()

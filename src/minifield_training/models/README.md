@@ -143,3 +143,10 @@ speech tower, temporal alignment and projector.
 `d1_omni.pretrained.REFERENCE_METADATA_SHA256` binds all 37 top-level
 Python, JSON and Jinja files used by the isolated CPU reference. The example
 checks this digest before loading the released classes.
+
+For turn adaptation, `audio.encode_stages` exposes the layer 15 input and
+the normalized encoder output. `audio.audio_features` accepts per-row
+signed start steps with 16 steps of history for the last 2 blocks or
+60 steps for the full tower. Its output excludes that extra history.
+The CPU tests compare padded and interior windows against uninterrupted
+encoding, differentiate all selected FP32 tensors and exercise BF16 output.
