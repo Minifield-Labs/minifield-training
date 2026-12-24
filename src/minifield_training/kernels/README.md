@@ -15,6 +15,8 @@ Document each added public contract, consumer, example, and test here.
 scales, and `quantization.decode` turns them back into FP32; the fake
 quantizer is exactly `decode(codes(w))`. Codes use the runtime's
 `minifield.nf4.v1` and `minifield.ternary.v1` meanings.
+Both codebooks stay on the host until decode. Importing the module leaves
+the accelerator available for a child process.
 `quantization.Group128Quantizer` implements ternary and NF4 fake quantization
 for FP32 rank-2 matrices whose reduction width divides 128. Each group uses
 its FP32 absmax converted to FP16 and back before decoding. Ternary uses

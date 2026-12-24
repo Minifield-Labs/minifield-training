@@ -9,6 +9,8 @@ the exported adapter. It uses temporary runtime storage.
 Each run reinstalls the wheel and compares its Python files with the
 pinned checkout. The preflight prints package versions and visible
 devices, then runs a small matrix multiply on accelerated stages.
+The research launcher leaves the TPU free. Each child process acquires
+it for its own stage and releases it when the process exits.
 
 Each TPU stage using real data streams child output to Colab and
 `runs/<stage>-<timestamp>.log` on Drive. The log includes the preflight,

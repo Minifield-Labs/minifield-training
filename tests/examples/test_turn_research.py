@@ -1,7 +1,10 @@
 """Verify the experiment matrix and credential-free accelerator stages."""
 
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -9,6 +12,15 @@ import pytest
 from examples.turn_detection import challenge
 from examples.turn_detection import research
 from examples.turn_detection import series
+
+
+def test_launcher_import_leaves_accelerator_free() -> None:
+    """The launcher must import before a training child owns the TPU."""
+    subprocess.run(
+        [sys.executable, "-c", "import examples.turn_detection.research"],
+        env={**os.environ, "JAX_PLATFORMS": "unavailable_for_launcher"},
+        check=True,
+    )
 
 
 def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

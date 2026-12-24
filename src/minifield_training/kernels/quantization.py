@@ -40,7 +40,6 @@ _NF4_LEVELS = (
     0.7229568362236023,
     1.0,
 )
-_NF4 = jnp.asarray(_NF4_LEVELS, dtype=jnp.float32)
 
 
 def _nf4_transitions() -> tuple[float, ...]:
@@ -119,7 +118,7 @@ def decode(indices: jax.Array, scales: jax.Array, kind: str) -> jax.Array:
     if kind == "ternary-g128-absmax-f16-v1":
         levels = jnp.asarray((-1.0, 0.0, 1.0), jnp.float32)
     elif kind == "nf4-g128-absmax-f16-v1":
-        levels = _NF4
+        levels = jnp.asarray(_NF4_LEVELS, dtype=jnp.float32)
     else:
         raise ValueError("Unknown quantizer")
     rows, columns = indices.shape
