@@ -23,3 +23,22 @@ as raw classifications, separate from decisions after temporal smoothing.
 
 `tests/examples/test_turn_model.py` changes future inputs and checks earlier
 logits. It also checks event starts across session boundaries.
+
+## Replay and decision regression
+
+`replay.trace` reports raw scores alongside simulated playback and turn
+actions. A speaking, takeover or resumption prediction opens a turn.
+A possible end prepares a draft once. Further speech cancels that draft.
+A confirmed end can respond once per open turn. An interruption can stop
+each uninterrupted playback segment once. An acknowledgement continues
+active playback. Silence waits and third-party speech is ignored. The
+recorded playback timeline remains fixed. Compare both streams at identical
+320 ms offsets. This replay never speaks, starts work or writes to a device.
+
+`decisions.measure` tests 48 fixed transcript requests with 8 in each of
+6 routing categories. The native d1 single-question prompt includes any
+prior dialogue, the transcript, and 6 choices. The last answer slot selects
+the route by maximum logit. Run the same requests on the original model and
+each reloaded checkpoint with the update active. Report correct answers,
+lost correct answers and recovered errors. The task measures transcript
+routing. The independent speech comparison uses recorded audio.
