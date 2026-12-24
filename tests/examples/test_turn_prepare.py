@@ -201,3 +201,38 @@ def test_intermediate_caches(
             np.testing.assert_array_equal(saved["playing"], [False, True, True])
     with pytest.raises(ValueError, match="separate"):
         upper_cache.run(tmp_path, raw, features, upper, upper)
+
+
+def test_evaluation_only(tmp_path: Path) -> None:
+    """Require deliberate opt-in for a cache with held-out recordings only."""
+    raw = _raw(tmp_path)
+    for split in ("train", "validation"):
+        (raw / split / f"session-{split}.npz").unlink()
+    manifest = {
+        "evaluation_only": True,
+        "sessions": {
+            "session-test": {
+                "split": "test",
+                "playing_steps": {"session-test": 2},
+            }
+        },
+    }
+    (raw / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    targets = tmp_path / "targets"
+    features = tmp_path / "features"
+    with pytest.raises(ValueError, match="evaluation policy"):
+        prepare.run(raw, targets, "pin", engine=_Engine())
+    prepare.run(raw, targets, "pin", engine=_Engine(), evaluation_only=True)
+    prepare.run(
+        raw,
+        targets,
+        "pin",
+        features=features,
+        encode=lambda _: np.ones((3, 4, 768), np.float32),
+        recipe="v1",
+        evaluation_only=True,
+    )
+    with pytest.raises(ValueError, match="required split"):
+        train_data.read(features, 3, 0)
+    data, _ = train_data.read(features, 3, 0, evaluation_only=True)
+    assert list(data) == ["test"] and len(data["test"]) == 1

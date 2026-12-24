@@ -40,16 +40,23 @@ class Session:
     identity: str
 
 
-def _sessions(raw: Path, limit: int | None) -> list[str]:
+def _sessions(raw: Path, limit: int | None, evaluation_only: bool) -> list[str]:
     manifest = files.contained_file(raw, "manifest.json")
-    records = json.loads(manifest.read_text(encoding="utf-8"))["sessions"]
+    index = json.loads(manifest.read_text(encoding="utf-8"))
+    if index.get("evaluation_only", False) != evaluation_only:
+        raise ValueError("Recording cache has a different evaluation policy")
+    records = index["sessions"]
+    if evaluation_only and any(
+        row["split"] != "test" for row in records.values()
+    ):
+        raise ValueError("Expected held-out recordings only")
     expected = sorted(
         str(record["split"]) + "/" + name + ".npz"
         for record in records.values()
         for name in record["playing_steps"]
     )
     selected = []
-    for split in train_data.SPLITS:
+    for split in (("test",) if evaluation_only else train_data.SPLITS):
         keys = sorted(
             f"{split}/{path.name}" for path in (raw / split).glob("*.npz")
         )
@@ -224,11 +231,12 @@ def run(
     recipe: str = "",
     limit: int | None = None,
     steps: int | None = None,
+    evaluation_only: bool = False,
 ) -> None:
     """Publish one completed session at a time, then the whole inventory."""
     if (limit is not None and limit < 1) or (steps is not None and steps < 1):
         raise ValueError("Smoke limits must be positive")
-    keys = _sessions(raw, limit)
+    keys = _sessions(raw, limit, evaluation_only)
     destination = features or targets
     if len({raw.resolve(), targets.resolve(), destination.resolve()}) != (
         3 if features else 2
@@ -237,13 +245,17 @@ def run(
     if features:
         if encode is None or not recipe:
             raise ValueError("Feature extraction requires a versioned encoder")
-        hashes = train_data.verified_manifest(targets)
+        hashes = train_data.verified_manifest(
+            targets, evaluation_only=evaluation_only
+        )
         if set(hashes) != set(keys):
             raise ValueError("Teacher cache has different sessions")
     elif engine is None:
         raise ValueError("Teacher inference requires a streaming engine")
     if (destination / "manifest.json").exists():
-        previous = train_data.verified_manifest(destination)
+        previous = train_data.verified_manifest(
+            destination, evaluation_only=evaluation_only
+        )
         if set(previous) != set(keys):
             raise ValueError("Completed cache has different sessions")
     completed = {}
@@ -301,6 +313,7 @@ def main() -> None:
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--runtime-sha256", required=True)
     parser.add_argument("--features", type=Path)
+    parser.add_argument("--evaluation-only", action="store_true")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--steps", type=int)
     args = parser.parse_args()
@@ -332,6 +345,7 @@ def main() -> None:
         recipe=recipe,
         limit=args.limit,
         steps=args.steps,
+        evaluation_only=args.evaluation_only,
     )
 
 

@@ -54,17 +54,25 @@ def _stage(path: Path, identity: str, arrays: prepare.Arrays) -> str:
 
 
 def run(
-    model: Path, raw: Path, features: Path, upper: Path, full: Path
+    model: Path,
+    raw: Path,
+    features: Path,
+    upper: Path,
+    full: Path,
+    *,
+    evaluation_only: bool = False,
 ) -> None:
     """Check every final feature before admitting either cache."""
     if len({p.resolve() for p in (model, raw, features, upper, full)}) != 5:
         raise ValueError("Expected separate input and output directories")
-    sources = train_data.verified_manifest(features)
+    sources = train_data.verified_manifest(
+        features, evaluation_only=evaluation_only
+    )
     destinations = {"upper": upper, "full": full}
     manifests: dict[str, dict[str, str]] = {"upper": {}, "full": {}}
     for mode, root in destinations.items():
         if (root / "manifest.json").exists() and set(
-            train_data.verified_manifest(root)
+            train_data.verified_manifest(root, evaluation_only=evaluation_only)
         ) != set(sources):
             raise ValueError(f"Different {mode} inventory")
         paths = {p.relative_to(root).as_posix() for p in root.glob("*/*.npz")}
@@ -109,6 +117,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("model", "raw", "features", "upper", "full"):
         parser.add_argument("--" + flag, required=True, type=Path)
+    parser.add_argument("--evaluation-only", action="store_true")
     run(**vars(parser.parse_args()))
 
 

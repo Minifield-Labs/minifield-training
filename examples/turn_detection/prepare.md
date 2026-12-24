@@ -61,3 +61,11 @@ The session identity binds the raw bytes, split, perspective, teacher pin, runti
 step count. Features also bind the teacher output bytes, encoder release and
 mel bank. Bump the corresponding recipe version if any preprocessing,
 teacher settings or encoder arithmetic change.
+
+## Evaluation-only caches
+
+For [external recordings](extra_corpora.md), use a separate root and pass
+`--evaluation-only` to both `prepare` stages and `upper_cache`. The raw
+manifest must declare `evaluation_only: true` and contain only test sessions.
+Load these features with `train_data.read(..., evaluation_only=True)`.
+Regular training still requires all 3 splits and rejects a test-only cache.

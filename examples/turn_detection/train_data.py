@@ -158,7 +158,9 @@ def windows(
     return result
 
 
-def verified_manifest(directory: Path) -> dict[str, object]:
+def verified_manifest(
+    directory: Path, *, evaluation_only: bool = False
+) -> dict[str, object]:
     """Reject incomplete split inventories and tampered session bytes."""
     manifest = files.contained_file(directory, "manifest.json")
     hashes = json_io.object_map(
@@ -177,21 +179,25 @@ def verified_manifest(directory: Path) -> dict[str, object]:
         ),
         expected_paths=expected,
     )
-    if not all(
-        any(key.startswith(split + "/") for key in hashes) for split in SPLITS
-    ):
+    required = ("test",) if evaluation_only else SPLITS
+    if {key.split("/")[0] for key in hashes} != set(required):
         raise ValueError("Missing sessions in a required split")
     return hashes
 
 
 def read(
-    directory: Path, steps: int, context: int, *, mode: str = "lora"
+    directory: Path,
+    steps: int,
+    context: int,
+    *,
+    mode: str = "lora",
+    evaluation_only: bool = False,
 ) -> tuple[dict[str, list[Window]], str]:
     """Bind resume to split membership, stable order and exact cache bytes."""
     data: dict[str, list[Window]] = {}
-    hashes = verified_manifest(directory)
+    hashes = verified_manifest(directory, evaluation_only=evaluation_only)
     seen: set[str] = set()
-    for split in SPLITS:
+    for split in (("test",) if evaluation_only else SPLITS):
         rows: list[Window] = []
         for key in sorted(hashes):
             if not key.startswith(split + "/"):
