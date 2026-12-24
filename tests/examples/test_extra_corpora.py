@@ -1,5 +1,6 @@
 """Offline structural checks for the Colab-only evaluation data stage."""
 
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -163,8 +164,111 @@ def test_paired_external_sample(
     assert manifest["evaluation_only"]
     paths = list((target / "test").glob("*.npz"))
     assert len(paths) == 6
+    extra.realign(api, tmp_path)
+    aligned = extra.onsets(tmp_path, verify_raw=True)
+    assert len(aligned) == 6
     for path in paths:
         with np.load(path, allow_pickle=False) as row:
             assert row["pcm"].size == 5120 * 3 + 240
             expected = 4 if path.name.startswith("turn-") else -1
             np.testing.assert_array_equal(row["labels"], [expected, -1, -1])
+            np.testing.assert_array_equal(
+                aligned[path.stem], [expected, -1, -1]
+            )
+
+
+def test_late_backchannel_cannot_reactivate_old_interruption() -> None:
+    """Use only the first two steps and prefer the earliest sufficient one."""
+    kind = "Floor-taking Competitive Interruption"
+    track = [extra.Event(50, 2800, kind)]
+    playing = np.array([False, False, False, False, True, True])
+    labels, spans = extra.sparse_labels(track, playing)
+    assert spans[0]["step"] is None
+    np.testing.assert_array_equal(labels, [-1] * len(playing))
+    playing[:] = True
+    labels, _ = extra.sparse_labels(track, playing)
+    np.testing.assert_array_equal(labels, [3, -1, -1, -1, -1, -1])
+    labels, _ = extra.sparse_labels([extra.Event(205, 2800, kind)], playing)
+    np.testing.assert_array_equal(labels, [-1, 3, -1, -1, -1, -1])
+
+
+def test_onset_sidecar_preserves_sample(tmp_path: Path) -> None:
+    """Only pinned annotation tracks can be fetched for existing recordings."""
+    pin = "4" * 40
+    report = {
+        "turn": {
+            "repo": extra.SOURCES["turn"],
+            "revision": pin,
+            "items": ["task"],
+        }
+    }
+    probe = tmp_path / "probe.json"
+    probe.write_text(json.dumps(report), encoding="utf-8")
+    title = "Floor-taking Competitive Interruption"
+    track = f"1\n00:00:00,010 --> 00:00:03,000\n[{title}] private".encode()
+    called: list[str] = []
+
+    def download(
+        filename: str, revision: str, local_dir: str, **_: str
+    ) -> Path:
+        assert revision == pin
+        called.append(filename)
+        path = Path(local_dir) / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(track)
+        return path
+
+    source = tmp_path / "raw/test"
+    source.mkdir(parents=True)
+    hashed = hashlib.sha256(b"task").hexdigest()
+    name = "turn-" + hashed[:24]
+    paths = (name, name + "--1")
+    for stem in paths:
+        np.savez(
+            source / (stem + ".npz"),
+            playing=np.asarray([False, False, False, True]),
+            labels=np.asarray([-1, -1, -1, 3], np.int32),
+        )
+    event = {"start": 10, "stop": 3000, "kind": title, "step": 3}
+    record = {
+        "split": "test",
+        "item": "task",
+        "source": "turn",
+        "session_hash": hashed,
+        "steps": 4,
+        "playing_steps": dict.fromkeys(paths, 1),
+        "events": dict.fromkeys(paths, [event]),
+    }
+    manifest = {
+        "sessions": {name: record},
+        "split_counts": {"test": 1},
+        "probe_sha256": hashlib.sha256(probe.read_bytes()).hexdigest(),
+        "revisions": {"turn": pin},
+        "evaluation_only": True,
+        "reverse": True,
+    }
+    (tmp_path / "raw/manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    originals = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    api = SimpleNamespace(hf_hub_download=download)
+    extra.realign(api, tmp_path)
+    extra.realign(api, tmp_path)
+    assert called == [f"task/speaker_{i}_annotation_a.srt" for i in (1, 2)]
+    assert all(path.read_bytes() == data for path, data in originals.items())
+    sidecar = tmp_path / "onsets"
+    info = json.loads((sidecar / "manifest.json").read_bytes())
+    assert info["class_before"] == {"3": 2, "4": 0}
+    assert info["class_after"] == {"3": 0, "4": 0}
+    assert info["late_removed"] == info["changed_steps"] == info["dropped"] == 2
+    assert b"private" not in (sidecar / "labels.json").read_bytes()
+    result = extra.onsets(tmp_path)
+    assert set(result) == set(paths)
+    for labels in result.values():
+        np.testing.assert_array_equal(labels, [-1] * 4)
+    (source / (name + ".npz")).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Raw recording checksum"):
+        extra.onsets(tmp_path, verify_raw=True)
+    (sidecar / "labels.json").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="sidecar checksum"):
+        extra.onsets(tmp_path)

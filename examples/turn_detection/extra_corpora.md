@@ -57,9 +57,10 @@ recordings have no human turn labels. Report teacher agreement separately.
 For the annotated corpus the driver retains timing and event names,
 discarding words. It maps competitive and cooperative floor-taking
 interruptions to class 3, and acknowledgement and continuer backchannels
-to class 4. It selects a single 320 ms interval with maximum cue overlap
-among active playback intervals that contain no other annotated cue.
-Ties favor the earlier step. Require at least half the shorter of the
+to class 4. It checks the 320 ms onset interval and the next interval only.
+Choose the earliest interval with active playback, no other cue from
+that annotation track and enough overlap. Later partner audio may be
+a new backchannel after yielding. Require at least half the shorter of the
 cue length and a step. Include the resampler's 1 ms delay. Other steps
 remain unscored (-1), including ambiguous reactions and non-floor-taking
 interruptions. The manifest records the chosen step or null for each
@@ -69,3 +70,37 @@ Compare both models on these same sparse steps. Report class support,
 recall, confusion between classes 3 and 4, and predictions outside both
 classes. These labels provide no independent endpoint, silence or
 onset-latency measurement.
+
+## Realign a previously sampled cache
+
+Before examining model results, run this in the Colab data environment
+with the same standard input credential as the sample stage.
+
+```sh
+python -m examples.turn_detection.extra_corpora realign --output "$EXTRA"
+```
+
+The command reuses the original session list, speaker order and playback
+flags. It downloads only the 2 pinned SRT tracks per turn recording into
+temporary storage. This restores the competing cues needed for ambiguity
+checks. It verifies that candidate names and boundaries match the sampled
+manifest. The original NPZ files and manifests stay untouched.
+
+`onsets/labels.json` stores per-perspective cue timings and corrected step
+choices. `onsets/manifest.json` records SHA-256 digests for the original
+manifest, probe, raw files and corrected label file. The raw hashes start
+at realignment. The older sample manifest didn't record per-file hashes.
+Rerunning the command verifies these files and skips the download.
+
+`supported` and `selected` count candidate and selected cues by annotation
+name. `class_before` and `class_after` give support by class. `added`,
+`moved` and `dropped` count cues. `late_removed` includes every former
+selection beyond the second interval, including moves to an earlier
+interval. `changed_steps` compares dense label vectors, so a move can
+change 2 steps.
+
+Use `extra_corpora.onsets(output)` to obtain a dictionary keyed by
+perspective ID, with one int32 class vector per full session. Apply
+these vectors to the test timeline before scoring. The loader verifies
+the label checksum and binding to the probe and sample manifest on each
+call. Pass `verify_raw=True` to rehash every original NPZ too.

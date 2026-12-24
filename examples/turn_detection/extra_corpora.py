@@ -183,20 +183,20 @@ def sparse_labels(
         start, end = cue.start + 1, cue.stop + 1
         if cue.kind not in _TARGETS or start >= 320 * len(playing):
             continue
-        # Prefer maximum available cue evidence, then the earliest interval.
-        candidates = [
-            (min(end, (i + 1) * 320) - max(start, i * 320), -i)
-            for i in range(start // 320, min((end + 319) // 320, len(playing)))
-            if playing[i] and touched[i] == 1
-        ]
-        overlap, negative = max(candidates, default=(0, 0))
-        step = -negative
-        selected = 2 * overlap >= min(320, end - start)
-        if selected:
-            labels[step] = _TARGETS[cue.kind]
-        spans.append(
-            {**dataclasses.asdict(cue), "step": step if selected else None}
-        )
+        # Later playback may be a new partner backchannel, long after yield.
+        span = {**dataclasses.asdict(cue), "step": None}
+        first = start // 320
+        for i in range(first, min(first + 2, len(playing))):
+            overlap = min(end, (i + 1) * 320) - max(start, i * 320)
+            if (
+                playing[i]
+                and touched[i] == 1
+                and 2 * overlap >= min(320, end - start)
+            ):
+                labels[i] = _TARGETS[cue.kind]
+                span["step"] = i
+                break
+        spans.append(span)
     return labels, spans
 
 
@@ -455,10 +455,210 @@ def sample_sources(
         print(json_io.canonical(summary), flush=True)
 
 
+_FORMAT = "minifield.turn-onsets/1"
+
+
+def _binding(output: Path) -> tuple[dict[str, str], dict[str, Any]]:
+    probe_path = files.contained_file(output, "probe.json")
+    raw_path = files.contained_file(output, "raw/manifest.json")
+    probe_hash = json_io.digest_file(probe_path)
+    report = json.loads(probe_path.read_bytes())["turn"]
+    raw = json.loads(raw_path.read_bytes())
+    revision = report["revision"]
+    if (
+        report["repo"] != SOURCES["turn"]
+        or not re.fullmatch("[0-9a-f]{40}", revision)
+        or raw["probe_sha256"] != probe_hash
+        or raw["revisions"]["turn"] != revision
+        or not raw["evaluation_only"]
+        or not raw["reverse"]
+    ):
+        raise ValueError("Invalid annotation source")
+    items = set(report["items"])
+    inventory_: dict[str, Any] = {}
+    for name, row in raw["sessions"].items():
+        source = row["source"]
+        if (
+            source not in SOURCES
+            or row["split"] != "test"
+            or name != source + "-" + row["session_hash"][:24]
+            or not re.fullmatch("[0-9a-f]{64}", row["session_hash"])
+            or set(row["playing_steps"]) != {name, name + "--1"}
+            or (
+                source == "turn"
+                and (
+                    row["item"] not in items
+                    or _digest(row["item"]) != row["session_hash"]
+                )
+            )
+        ):
+            raise ValueError("Invalid held-out session")
+        for stem in (name, name + "--1"):
+            inventory_[stem] = row
+    if not inventory_ or len(inventory_) != 2 * raw["split_counts"]["test"]:
+        raise ValueError("Incomplete onset inventory")
+    return {
+        "format": _FORMAT,
+        "raw_sha256": json_io.digest_file(raw_path),
+        "probe_sha256": probe_hash,
+        "revision": revision,
+    }, inventory_
+
+
+def onsets(
+    output: Path, *, verify_raw: bool = False
+) -> dict[str, npt.NDArray[np.int32]]:
+    """Load an immutable onset sidecar tied to the sampled raw manifest."""
+    binding, index = _binding(output)
+    root = output / "onsets"
+    manifest = json.loads(
+        files.contained_file(root, "manifest.json").read_bytes()
+    )
+    path = files.contained_file(root, "labels.json")
+    if (
+        any(manifest[k] != v for k, v in binding.items())
+        or json_io.digest_file(path) != manifest["labels_sha256"]
+    ):
+        raise ValueError("Onset sidecar checksum mismatch")
+    rows = json.loads(path.read_bytes())
+    if (
+        rows.keys() != index.keys()
+        or manifest["raw_files"].keys() != index.keys()
+    ):
+        raise ValueError("Wrong onset sessions")
+    result = {}
+    for stem, record in index.items():
+        if verify_raw:
+            path = files.contained_file(output, f"raw/test/{stem}.npz")
+            if json_io.digest_file(path) != manifest["raw_files"][stem]:
+                raise ValueError("Raw recording checksum mismatch")
+        labels = np.full(record["steps"], -1, np.int32)
+        for span in rows[stem]["events"]:
+            step = span["step"]
+            if step is None:
+                continue
+            if (
+                record["source"] != "turn"
+                or not 0 <= step < len(labels)
+                or step - (span["start"] + 1) // 320 not in (0, 1)
+                or labels[step] != -1
+            ):
+                raise ValueError("Invalid onset step")
+            labels[step] = _TARGETS[span["kind"]]
+        result[stem] = labels
+    return result
+
+
+def _timeline(
+    hub: Hub, stem: str, row: dict[str, Any], playing: npt.NDArray[np.bool_]
+) -> tuple[list[dict[str, Any]], str | None]:
+    if (
+        playing.shape != (row["steps"],)
+        or playing.dtype != np.bool_
+        or playing.sum() != row["playing_steps"][stem]
+    ):
+        raise ValueError("Playback timeline changed")
+    if row["source"] != "turn":
+        return [], None
+    channel = 2 if stem.endswith("--1") else 1
+    item = row["item"]
+    path = hub.get(f"{item}/speaker_{channel}_annotation_a.srt")
+    _, spans = sparse_labels(events(path.read_bytes()), playing)
+    previous = row["events"][stem]
+    if len(previous) != len(spans) or any(
+        {**a, "step": b["step"]} != b
+        for a, b in zip(previous, spans, strict=True)
+    ):
+        raise ValueError("Annotation timeline changed")
+    return spans, json_io.digest_file(path)
+
+
+def _changes(
+    previous: list[dict[str, Any]],
+    spans: list[dict[str, Any]],
+    labels: npt.NDArray[np.int32],
+    counts: dict[str, Any],
+) -> None:
+    old = np.full(labels.shape, -1, np.int32)
+    new = old.copy()
+    for left, right in zip(previous, spans, strict=True):
+        kind = left["kind"]
+        code = _TARGETS[kind]
+        a, b = left["step"], right["step"]
+        counts["supported"][kind] += 1
+        if a is not None:
+            old[a] = code
+            counts["class_before"][str(code)] += 1
+            if a > (left["start"] + 1) // 320 + 1:
+                counts["late_removed"] += 1
+        if b is not None:
+            new[b] = code
+            counts["selected"][kind] += 1
+            counts["class_after"][str(code)] += 1
+        if a != b:
+            key = "added" if a is None else "dropped" if b is None else "moved"
+            counts[key] += 1
+    if not np.array_equal(labels, old):
+        raise ValueError("Original labels differ from sampled cues")
+    counts["changed_steps"] += int(np.count_nonzero(old != new))
+
+
+def realign(api: Any, output: Path) -> None:
+    """Fetch pinned SRT tracks only and leave the original cache immutable."""
+    destination = output / "onsets"
+    if destination.exists():
+        print(
+            "Verified onset sessions",
+            len(onsets(output, verify_raw=True)),
+            flush=True,
+        )
+        return
+    binding, index = _binding(output)
+    rows = {}
+    hashes = {}
+    counts: dict[str, Any] = {
+        "class_before": {"3": 0, "4": 0},
+        "class_after": {"3": 0, "4": 0},
+        "supported": dict.fromkeys(_TARGETS, 0),
+        "selected": dict.fromkeys(_TARGETS, 0),
+        "changed_steps": 0,
+        "late_removed": 0,
+        "added": 0,
+        "dropped": 0,
+        "moved": 0,
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        hub = Hub(api, "turn", binding["revision"], Path(scratch))
+        for stem, row in index.items():
+            raw = files.contained_file(output, f"raw/test/{stem}.npz")
+            hashes[stem] = json_io.digest_file(raw)
+            with np.load(raw, allow_pickle=False) as data:
+                playing = data["playing"]
+                labels = data["labels"]
+            spans, checksum = _timeline(hub, stem, row, playing)
+            _changes(row["events"][stem], spans, labels, counts)
+            rows[stem] = {"events": spans, "annotation_sha256": checksum}
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        staging = Path(temporary) / "onsets"
+        staging.mkdir()
+        path = staging / "labels.json"
+        files.write_json(path, rows)
+        manifest = {
+            **binding,
+            "labels_sha256": json_io.digest_file(path),
+            "sessions": len(rows),
+            "raw_files": hashes,
+            **counts,
+        }
+        files.write_json(staging / "manifest.json", manifest)
+        staging.rename(destination)
+        print(json_io.canonical({"sessions": len(rows), **counts}), flush=True)
+
+
 def main() -> None:
     """Read the explicit data-stage credential only from standard input."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("probe", "sample"))
+    parser.add_argument("action", choices=("probe", "sample", "realign"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--raw", type=Path)
     parser.add_argument("--count", type=int, default=12)
@@ -471,8 +671,11 @@ def main() -> None:
     if not token:
         parser.error("Missing read token on stdin")
     # Optional dependencies live only in the Colab data environment.
-    soundfile = importlib.import_module("soundfile")
     api = importlib.import_module("huggingface_hub").HfApi(token=token)
+    if args.action == "realign":
+        realign(api, args.output)
+        return
+    soundfile = importlib.import_module("soundfile")
     if args.action == "probe":
         probe(api, soundfile, args.output)
     elif args.raw is None:
