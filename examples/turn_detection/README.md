@@ -19,6 +19,9 @@ The credential-bearing data download uses a separate input pipe.
 
 ## Prepare the experiment
 
+For a fresh run, use the [fixed dataset revisions](extra_corpora.md)
+from the published experiment. A completed probe keeps its original bytes.
+
 The notebook checks out a pinned Git commit before installing the
 Minifield training library. To switch versions, set `REVISION` in the
 first cell to a reviewed 40-character lowercase commit hash on the
