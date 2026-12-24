@@ -30,7 +30,8 @@ type Loaded = tuple[text.Config, train_model.Template, types.Parameters]
 type Report = dict[str, Any]
 
 
-def _inputs(root: Path, variant: str) -> tuple[Path, Path, Path]:
+def inputs(root: Path, variant: str) -> tuple[Path, Path, Path]:
+    """Resolve the run, descriptor and native test trace for a variant."""
     runs = series.paths(root)
     if variant in precision.VARIANTS:
         run = root / "checkpoints/precision" / variant
@@ -92,7 +93,8 @@ def _load(variant: str, run: Path, model: Path) -> Loaded:
     return compressed.load_winner(_MODES[variant], run, model)
 
 
-def _verify(root: Path, result: Report, source: Report) -> None:
+def verify(root: Path, result: Report, source: Report) -> None:
+    """Check saved source identity and every referenced trace."""
     if source != result["source"]:
         raise ValueError("Comparison source changed")
     for key, path in result["paths"].items():
@@ -106,7 +108,7 @@ def _verify(root: Path, result: Report, source: Report) -> None:
 def compare(root: Path, variant: str, *, external: bool = False) -> Report:
     """Reuse finished comparisons and optionally add external mel replay."""
     model = root / "models/d1-omni"
-    run, descriptor, test = _inputs(root, variant)
+    run, descriptor, test = inputs(root, variant)
     directory = root / "evaluations/comparison" / variant
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / "metrics.json"
@@ -119,7 +121,7 @@ def compare(root: Path, variant: str, *, external: bool = False) -> Report:
     weights: Loaded | None = None
     if output.exists():
         result: Report = json.loads(output.read_bytes())
-        _verify(root, result, source)
+        verify(root, result, source)
     else:
         if variant in ("C", "D", "E") and not test.exists():
             weights = _native(root, run, _MODES[variant], model, test)

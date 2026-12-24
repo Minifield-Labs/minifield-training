@@ -1,0 +1,37 @@
+# Publish the turn comparison
+
+Run the [comparison](comparison.md) with external evaluation for A to E
+and all 5 [precision exports](precision.md). Then use the same environment.
+
+```sh
+python -m examples.turn_detection.report --root "$ROOT"
+```
+
+The command reads existing local run artifacts. It runs no model and
+requires no access token. Under `evaluations/comparison/`, it writes
+`report.md` followed by `summary.json`, a list of display blocks of at
+most 450 characters each. Each block repeats the header when a table spans
+multiple displays. Both files are replaced only after validating the
+complete comparison.
+
+The reader verifies descriptor and trace hashes, compares the timelines
+and external cache identity across all 10 runs, and recomputes replay and
+paired external measurements from each trace. It checks the 48 transcript
+routes in prompt order, checks selected steps against epoch logs and
+validation scores, and checks each precision summary against its model
+manifest and selection digest. It does not reload the model shards or
+regenerate transcript responses.
+
+The tables separate teacher agreement, simulated actions, transcript
+routing and [sparse human labels](independent.md). Lost and recovered
+count changes in correctness against the original model on identical
+prompts. Delta columns are absolute differences in proportions. The
+adapter and full-model training runs use different input caches. The
+precision exports use a common replay from mel features.
+
+The private speaker table compares opaque IDs from the 20h and independent
+raw manifests. The report checks the exclusion manifest digest and rejects
+a repeated unordered pair. It emits only counts. The count of people who
+appear in multiple recordings may differ from the number of matching IDs
+when releases use different identifier namespaces. Interpret intervals as
+approximate recording-level estimates. They pool both channels per recording.
