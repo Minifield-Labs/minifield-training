@@ -220,3 +220,85 @@ def test_excluded_alias(
     published = json.loads((pool / "teacher-labels/manifest.json").read_bytes())
     assert set(published) == {"train/b.npz", "train/b--1.npz"}
     assert engine.calls == 4
+
+
+def _moved(pool: Path) -> Path:
+    """Simulate intake after eligible streams moved but before publication."""
+    raw = pool / "raw"
+    raw.mkdir()
+    (pool / "future/train").rename(raw / "train")
+    return raw / "train"
+
+
+def test_moved_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read only the launch snapshot and reuse prior entries on restart."""
+    engine = _prefix(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    directory = _moved(pool)
+    late = directory / (_NAME + "--1.npz")
+    pending = pool / "late.npz"
+    late.rename(pending)
+    load = prepare.load_teacher
+
+    def arrive(*args: Any) -> Any:
+        pending.rename(late)
+        return load(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prepare, "load_teacher", arrive)
+        prelabel.stage(tmp_path, _RUNTIME, 1)
+    assert engine.calls == 1
+    assert not (pool / "prelabels" / (_NAME + "--1")).exists()
+    prelabel.stage(tmp_path, _RUNTIME, 1)
+    assert engine.calls == 2
+    assert not (pool / "raw/manifest.json").exists()
+    assert not (pool / "full").exists()
+
+
+def test_stop_at_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finish the active stream and yield immediately to final admission."""
+    engine = _prefix(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    _moved(pool)
+    infer = prepare.infer
+
+    def publish(*args: Any) -> prepare.Arrays:
+        (pool / "future/manifest.json").rename(pool / "raw/manifest.json")
+        return infer(*args)
+
+    monkeypatch.setattr(prepare, "infer", publish)
+    prelabel.stage(tmp_path, _RUNTIME, 1)
+    prelabel.stage(tmp_path, _RUNTIME, 1)
+    assert engine.calls == 1
+    assert len(list((pool / "prelabels").glob("*/receipt.json"))) == 1
+
+
+@pytest.mark.parametrize(
+    "problem", ["bytes", "symlink", "directory", "request"]
+)
+def test_moved_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Moved files still require valid receipts, checksums and containment."""
+    engine = _prefix(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    directory = _moved(pool)
+    stream = directory / (_NAME + ".npz")
+    batch = pool / "staging/original-0000"
+    if problem == "bytes":
+        stream.write_bytes(b"changed")
+    elif problem == "symlink":
+        stream.unlink()
+        stream.symlink_to(batch / stream.name)
+    elif problem == "directory":
+        directory.rename(pool / "future/train")
+        directory.symlink_to(pool / "future/train")
+    else:
+        files.write_json(batch / "batch.json", {"request": {}})
+    with pytest.raises(ValueError, match="SHA-256|Symlink|Unsafe|batch"):
+        prelabel.stage(tmp_path, _RUNTIME, 1)
+    assert not engine.calls

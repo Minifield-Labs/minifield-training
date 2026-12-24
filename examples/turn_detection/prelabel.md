@@ -16,8 +16,16 @@ aliases and speaker pairs. Each stream uses a fresh teacher reset and
 the final training key, checked PCM bytes and playback counts.
 
 Only committed batches are eligible. The worker stops at the first missing
-batch or as soon as it notices final raw publication. A stream read before
-publication can finish. Rerun with a larger limit to resume. One writer
+batch. A run started before `raw/train` exists reads from staging and stops
+when intake starts moving files.
+
+Relaunch the same command with `--through-batch 190` during raw verification
+to label streams already in `raw/train`. The worker snapshots filenames
+once, checks each new stream against its original batch receipt, and skips
+files still in staging. It stops when `raw/manifest.json` appears. A stream
+already in progress can finish. Final cache generation fills any gaps.
+
+One writer
 owns `datasets/all/prelabels`. Each entry commits the targets and receipt
 together. No mels, raw files or training manifests are written there.
 

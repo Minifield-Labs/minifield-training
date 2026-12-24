@@ -143,8 +143,10 @@ To start teacher inference during the scan, choose `tpu-all-prelabel`.
 `ALL_THROUGH_BATCH` sets an inclusive upper bound from 1 to 190. Set it
 to 190 to process every batch committed by the time the job reaches it.
 The job stops at the first missing batch without waiting for intake.
-Rerun the stage to resume from its receipts. It uses the pinned runtime
-and keeps provisional targets separate until the final split is known.
+When intake starts moving files, the worker stops. Rerun during raw
+verification to label files already in `raw/train` at launch. It uses the
+same batch receipts and stops once the raw manifest appears. Targets
+stay provisional until the full cache checks final training membership.
 Finish the prelabel job and the source scan before running `tpu-all-cache`.
 Set `ALL_PRELABELS=True` there to reuse matching targets. The default
 `False` runs the original cache path.

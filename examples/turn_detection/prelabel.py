@@ -157,17 +157,31 @@ class Store:
             entry.rename(self._entry(session.key))
 
 
+def _snapshot(pool: Path) -> tuple[Path, set[str] | None]:
+    """Freeze the read location and the publication boundary at launch."""
+    raw = pool / "raw"
+    train = raw / "train"
+    manifest = raw / "manifest.json"
+    if any(path.is_symlink() for path in (raw, train, manifest)):
+        raise ValueError("Unsafe raw publication path")
+    if manifest.exists():
+        return manifest, set()
+    if not train.exists():
+        return train, None
+    return manifest, set(os.listdir(train))
+
+
 def stage(root: Path, runtime: str, through_batch: int) -> None:
-    """Process a completed prefix, stopping when intake begins publication."""
+    """Process one prefix from either staged or moved streams."""
     data = root / "datasets"
     pool = data / "all"
-    publishing = pool / "raw/train"
     lock = all_corpora.checked_plan(data)
+    boundary, moved = _snapshot(pool)
     batches = list(all_corpora.batches(lock, _digest(lock)))
     if not 1 <= through_batch <= len(batches):
         raise ValueError("Invalid batch prefix")
-    if publishing.exists():
-        print("Raw publication started")
+    if boundary.exists():
+        print("Reached publication boundary")
         return
     held = recording_pool.holdouts(data)
     pin = expand_cache.teacher_pin(root, runtime)
@@ -182,7 +196,7 @@ def stage(root: Path, runtime: str, through_batch: int) -> None:
     count = steps = 0
     for number, (batch, request) in enumerate(batches[:through_batch], 1):
         directory = pool / "staging" / batch
-        if publishing.exists() or not directory.exists():
+        if boundary.exists() or not directory.exists():
             print("Reached intake boundary", number, flush=True)
             return
         path = files.contained_file(pool, f"staging/{batch}/batch.json")
@@ -201,9 +215,11 @@ def stage(root: Path, runtime: str, through_batch: int) -> None:
             ):
                 raise ValueError("Unexpected staged recording")
             for stem in (name, name + "--1"):
-                if publishing.exists():
-                    print("Raw publication started", flush=True)
+                if boundary.exists():
+                    print("Reached publication boundary", flush=True)
                     return
+                if moved is not None and stem + ".npz" not in moved:
+                    continue
                 key = f"train/{stem}.npz"
                 digest = row["hashes"][stem]
                 expected = prepare.session_identity(
@@ -213,11 +229,16 @@ def stage(root: Path, runtime: str, through_batch: int) -> None:
                     continue
                 try:
                     session = stream(
-                        directory, key, row, digest, identity, flat=True
+                        directory if moved is None else pool / "raw",
+                        key,
+                        row,
+                        digest,
+                        identity,
+                        flat=moved is None,
                     )
                 except (FileNotFoundError, ValueError):
-                    if publishing.exists():
-                        print("Raw publication started", flush=True)
+                    if moved is None and boundary.exists():
+                        print("Reached publication boundary", flush=True)
                         return
                     raise
                 store.write(session, row, engine)
