@@ -88,3 +88,17 @@ traces and the `adapter/` export in the same run. Use validation for
 rank selection. Run `tpu-test` once on the chosen rank. See
 [evaluation](evaluation.md) for the distinction between teacher
 agreement and quality against independent human annotations.
+
+## Audio and full-model comparisons
+
+After preparing the 20h feature cache, select `tpu-extend` on one TPU.
+The stage checks the original encoder outputs while building the
+[upper and full caches](audio.md). It runs D with rank 32 and trainable
+upper audio layers, then E with full fine-tuning. Each run starts with a
+2-update checkpoint and reloads it in a fresh process. Rerun the stage
+after a disconnect to continue from disk. The trainer verifies the cache
+and checkpoint identities when it resumes.
+
+The selected artifacts are `checkpoints/upper/rank-32/adapter/` and
+`checkpoints/full-sft/selected.json`. Keep the full snapshot referenced by
+the latter. This stage uses validation alone and skips completed exports.

@@ -154,6 +154,7 @@ def test_revision_field_requires_full_commit() -> None:
         "tpu-probe",
         "tpu-train",
         "tpu-test",
+        "tpu-extend",
     ),
 )
 def test_stage_boundaries(
