@@ -69,6 +69,36 @@ def _cache(root: Path) -> None:
 def _summary(cell: str, variables: dict[str, Any]) -> None:
     """Verify saved JSON reports without loading the training environment."""
     stage = variables["STAGE"]
+    if stage in ("replay", "tpu-research"):
+        directory = variables["ROOT"] / "evaluations/replay"
+        directory.mkdir(parents=True)
+        actions = {
+            f"{a}/{m}": 5
+            for a in [
+                "wait",
+                "listen",
+                "ignore",
+                "stop",
+                "continue",
+                "prepare",
+                "discard",
+                "respond",
+            ]
+            for m in ("matched", "missed", "extra")
+        }
+        actions.update(early_responses=1, stopped_on_ack=2)
+        for run in "AB":
+            (directory / f"{run}.json").write_text(
+                json.dumps({"actions": actions}), encoding="utf-8"
+            )
+        results: list[str] = []
+        variables["display"] = lambda block, raw: results.append(
+            block["text/plain"]
+        )
+        # pylint: disable-next=exec-used
+        exec(cell, variables)
+        assert len(results) == 2 and "Stopped on ack 2" in results[0]
+        return
     if stage in ("data-probe", "data-sample"):
         root = variables["EXTRA"]
         (root / "raw").mkdir(parents=True)
@@ -175,6 +205,8 @@ def test_revision_field_requires_full_commit() -> None:
         "tpu-extend",
         "data-probe",
         "data-sample",
+        "replay",
+        "tpu-research",
     ),
 )
 def test_stage_boundaries(
