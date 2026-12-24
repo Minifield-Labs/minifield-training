@@ -1,5 +1,9 @@
 # Paired external evaluation
 
+`independent.load(path)` returns the validated arrays and per-recording
+spans. Use `independent.require_same(left, right)` before comparing students
+on [paired external traces](paired_external.md).
+
 Pass a completed external evaluation trace to
 `examples.turn_detection.independent.measure(path)`. The function reads
 only the saved NPZ and returns JSON-compatible metrics. Keep model choice

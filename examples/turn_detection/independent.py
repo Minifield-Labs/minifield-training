@@ -22,7 +22,7 @@ type Report = dict[str, Any]
 
 
 @dataclasses.dataclass(frozen=True)
-class _Trace:
+class Trace:
     """Validated predictions from one external test inventory."""
 
     teacher: Codes
@@ -30,9 +30,20 @@ class _Trace:
     labels: Codes
     playing: Bool
     groups: dict[str, dict[str, list[slice]]]
+    sessions: NDArray[np.str_]
+    offsets: Counts
+    teacher_logits: NDArray[np.float32]
 
 
-def _load(path: Path) -> _Trace:
+def require_same(left: Trace, right: Trace) -> None:
+    """Require identical input timelines before pairing two students."""
+    for key in ("sessions", "offsets", "playing", "labels", "teacher_logits"):
+        if not np.array_equal(getattr(left, key), getattr(right, key)):
+            raise ValueError(f"Different external timeline: {key}")
+
+
+def load(path: Path) -> Trace:
+    """Read aligned external predictions grouped by source and recording."""
     with np.load(path, allow_pickle=False) as data:
         sessions, offsets = np.asarray(data["sessions"]), np.asarray(
             data["offsets"]
@@ -82,12 +93,15 @@ def _load(path: Path) -> _Trace:
         for pair in recordings.values():
             if len(pair) != 2 or len(playing[pair[0]]) != len(playing[pair[1]]):
                 raise ValueError("Expected two aligned perspectives")
-    return _Trace(
+    return Trace(
         teacher.argmax(-1).astype(np.int32),
         student.argmax(-1).astype(np.int32),
         labels.astype(np.int32),
         playing,
         groups,
+        sessions,
+        offsets,
+        teacher,
     )
 
 
@@ -183,7 +197,7 @@ def _annotated(counts: Counts, draws: Counts) -> Report | None:
     return result
 
 
-def _corpus(trace: _Trace, recordings: dict[str, list[slice]]) -> Report:
+def _corpus(trace: Trace, recordings: dict[str, list[slice]]) -> Report:
     order = []
     boundaries = []
     for cluster, key in enumerate(sorted(recordings)):
@@ -225,7 +239,7 @@ def _corpus(trace: _Trace, recordings: dict[str, list[slice]]) -> Report:
 
 def measure(path: Path, *, decoded: Path | None = None) -> Report:
     """Compare both models on matched test steps and resample whole pairs."""
-    trace = _load(path)
+    trace = load(path)
     if decoded is not None:
         trace = dataclasses.replace(
             trace,
