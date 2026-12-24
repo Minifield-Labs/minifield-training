@@ -69,6 +69,9 @@ def _cache(root: Path) -> None:
 def _summary(cell: str, variables: dict[str, Any]) -> None:
     """Verify saved JSON reports without loading the training environment."""
     stage = variables["STAGE"]
+    if stage in ("data-challenge", "tpu-challenge"):
+        _supplement(cell, variables)
+        return
     if stage in ("replay", "tpu-research"):
         directory = variables["ROOT"] / "evaluations/replay"
         directory.mkdir(parents=True)
@@ -213,6 +216,34 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         ]
 
 
+def _supplement(cell: str, variables: dict[str, Any]) -> None:
+    """The supplemental notebook imports only its own saved counts."""
+    if variables["STAGE"] == "data-challenge":
+        path = variables["EXTRA"].parent / "challenge/raw/manifest.json"
+        info = dict(
+            pool=46, selected=12, cues={}, eligible={}, items=["secret-id"]
+        )
+        data = dict(
+            strata={"competitive": info},
+            unique_speakers=24,
+            prior_speakers=0,
+            repeated_speakers=0,
+        )
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"challenge": data}), encoding="utf-8")
+        expected = "competitive pool 46"
+    else:
+        path = variables["ROOT"] / "evaluations/challenge/summary.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('["Challenge recall"]', encoding="utf-8")
+        expected = "Challenge recall"
+    blocks: list[str] = []
+    variables["display"] = lambda block, raw: blocks.append(block["text/plain"])
+    # pylint: disable-next=exec-used
+    exec(cell, variables)
+    assert blocks[0] == expected and "secret-id" not in str(blocks)
+
+
 def test_revision_field_requires_full_commit() -> None:
     """Keep form input out of paths and Git arguments until validated."""
     settings = _cells()[0]
@@ -243,7 +274,9 @@ def test_revision_field_requires_full_commit() -> None:
         "data-probe",
         "data-sample",
         "data-inventory",
+        "data-challenge",
         "data-realign",
+        "tpu-challenge",
         "replay",
         "tpu-research",
     ),
@@ -333,6 +366,8 @@ def test_stage_boundaries(
             assert args[args.index("--runtime") + 1] == str(runtime)
         if stage.startswith(("teacher", "features")):
             assert args[args.index("--runtime-sha256") + 1] == "b" * 64
+        if stage == "tpu-challenge":
+            assert args[args.index("--challenge-sha256") + 1] == "b" * 64
         if stage.startswith("data-"):
             assert (
                 args[args.index("examples.turn_detection.extra_corpora") + 1]

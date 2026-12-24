@@ -140,3 +140,17 @@ inventory. The original recordings remain unchanged.
 
 The research stage finishes with a [comparison report](report.md)
 under `evaluations/comparison/`. Its final cell reads the saved tables.
+
+## Separate interruption evaluation
+
+Run `data-challenge` on the Colab data VM after the annotation inventory.
+This selects 12 conversations per stratum before scoring. It checks for
+previous conversations and speaker pairs. The notebook displays only
+aggregate counts. Both playback directions stay in `datasets/challenge`.
+
+After the main report exists, run `tpu-challenge` on the TPU. This
+separate [comparison](challenge.md) scores the same 10 frozen models
+using the same teacher and 320 ms onset rules. It writes
+`evaluations/challenge/report.md` and `summary.json`. Interpret the
+class recalls within the sampled conversations. Keep the two reports
+separate because the challenge deliberately samples frequent interruptions.
