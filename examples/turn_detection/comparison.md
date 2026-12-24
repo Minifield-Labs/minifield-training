@@ -1,0 +1,43 @@
+# Compare selected checkpoints
+
+Freeze the selection on validation before reviewing test scores. Run
+one command per variant in the pinned single-device TPU environment.
+
+```sh
+python -m examples.turn_detection.compare_runs --root "$ROOT" --variant C
+python -m examples.turn_detection.compare_runs --root "$ROOT" --variant C --external
+```
+
+| Variant | Test predictions |
+| --- | --- |
+| A | Rank-32 run's original base-test trace |
+| B | Rank-32 run's original adapted-test trace |
+| C | Rank-64 adapter over cached encoder features |
+| D | Upper encoder updates and adapter over the intermediate cache |
+| E | Selected full-model checkpoint over mel windows |
+| bf16, fp8, int8, int4, qat-int4 | Reloaded [precision](precision.md) traces from `--test` |
+
+For C, D and E the command creates a missing `evaluations/adapted-test.npz`
+under the selected run, using its own data digest, window settings, weights
+and forward pass. It never trains or changes the selected epoch. A and B
+depend on the original rank-32 test run. Precision variants depend on
+their matching test runs under `checkpoints/precision/`.
+
+Read `evaluations/comparison/<variant>/metrics.json` for each result.
+
+- `replay` holds [agreement and simulated actions](evaluation.md).
+- `decisions` contains expected and predicted routes in prompt order plus
+  correct and total counts. Pair these with A by index to count lost and
+  recovered answers. The routing probe uses merged, active model weights.
+- `independent` starts as null. Pass `--external` to replay the merged model
+  on `datasets/independent/full` and record [external metrics](independent.md).
+  The new trace lives beside the report in `external.npz`.
+- `source`, `paths` and `sha256` identify the descriptor and trace files
+  relative to the experiment root. Repeating the command checks their
+  digests and reuses completed measurements. Start a separate experiment
+  root for a new dataset, model or protocol.
+
+External scores use the same mel path for all models. The native test
+replay for B, C and D retains separate adapters. Inspect the BF16
+[merge control](precision.md#bf16-merge-control) to quantify differences
+for the selected precision candidate.
