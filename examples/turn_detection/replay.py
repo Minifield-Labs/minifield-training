@@ -7,6 +7,7 @@ from numpy.typing import NDArray
 
 from examples.turn_detection import evaluate
 from examples.turn_detection import teacher_trace
+from examples.turn_detection import train_model
 
 ACTIONS = (
     "wait",
@@ -64,6 +65,25 @@ def actions(
     return output
 
 
+def _adjacent(
+    missed: NDArray[np.bool_],
+    extra: NDArray[np.bool_],
+    starts: NDArray[np.bool_],
+) -> tuple[int, int]:
+    """Pair remaining actions once, without crossing recording boundaries."""
+    available = set(np.flatnonzero(extra).tolist())
+    early = late = 0
+    for t in np.flatnonzero(missed).tolist():
+        # No later reference can use t-1. Reserve t+1 when both exist.
+        if not starts[t] and t - 1 in available:
+            early += 1
+            available.remove(t - 1)
+        elif t + 1 in available and not starts[t + 1]:
+            late += 1
+            available.remove(t + 1)
+    return early, late
+
+
 def compare(
     teacher: NDArray[np.int32],
     student: NDArray[np.int32],
@@ -78,11 +98,19 @@ def compare(
         wanted = left == index
         got = right == index
         result[f"{name}/matched"] = float(np.sum(got & wanted))
-        result[f"{name}/missed"] = float(np.sum(~got & wanted))
-        result[f"{name}/extra"] = float(np.sum(got & ~wanted))
-    result["early_responses"] = float(
-        np.sum((right == 7) & np.isin(teacher, [1, 3, 5, 6]))
-    )
+        missed, extra = ~got & wanted, got & ~wanted
+        result[f"{name}/missed"] = float(np.sum(missed))
+        result[f"{name}/extra"] = float(np.sum(extra))
+        if name in ("stop", "prepare", "discard", "respond"):
+            early, late = _adjacent(missed, extra, starts)
+            result[f"{name}/one_step_early"] = float(early)
+            result[f"{name}/one_step_late"] = float(late)
+    responses = np.bincount(teacher[right == 7], minlength=8)
+    result["early_responses"] = 0.0
+    for index in evaluate.OPEN_STATES:
+        count = float(responses[index])
+        result[f"early_responses/{train_model.STATES[index]}"] = count
+        result["early_responses"] += count
     result["stopped_on_ack"] = float(np.sum((right == 3) & (teacher == 4)))
     return result
 

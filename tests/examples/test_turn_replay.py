@@ -74,7 +74,78 @@ def test_decoded_replay(tmp_path: Path) -> None:
     result = replay.trace(path, decoded=targets)
     assert result["actions"]["early_responses"] == 1
     assert result["actions"]["respond/missed"] == 1
+    assert result["actions"]["respond/one_step_early"] == 1
+    assert result["actions"]["early_responses/eager_end"] == 1
     assert result["agreement"]["accuracy"] == 2 / 3
+
+
+def test_trace_action_timing(tmp_path: Path) -> None:
+    """Run the four actions early, late and exactly on time."""
+    path = tmp_path / "timing.npz"
+    first = [3, 5, 6, 7, 0]
+    second = [0, 3, 5, 6, 7]
+    np.savez(
+        path,
+        sessions=["early", "late", "exact"],
+        offsets=[0, 5, 10, 15],
+        playing=[True, True, False, False, False] * 3,
+        teacher_logits=np.eye(8)[second + first + first],
+        student_logits=np.eye(8)[first + second + first],
+    )
+    result = replay.trace(path)["actions"]
+    for action in ("stop", "prepare", "discard", "respond"):
+        assert result[f"{action}/matched"] == 1
+        assert result[f"{action}/missed"] == 2
+        assert result[f"{action}/extra"] == 2
+        assert result[f"{action}/one_step_early"] == 1
+        assert result[f"{action}/one_step_late"] == 1
+    for action in ("wait", "listen", "continue", "ignore"):
+        assert f"{action}/one_step_early" not in result
+        assert f"{action}/one_step_late" not in result
+
+
+def test_nearest_response_is_consumed_once() -> None:
+    """Prefer an earlier student tie and process teacher events in order."""
+    outer = np.asarray([1, 7, 1, 7], np.int32)
+    middle = np.asarray([1, 1, 7, 0], np.int32)
+    playing = np.zeros(4, bool)
+    starts = np.arange(4) == 0
+    tied = replay.compare(middle, outer, playing, starts)
+    assert tied["respond/one_step_early"] == 1
+    assert tied["respond/one_step_late"] == 0
+    shared = replay.compare(outer, middle, playing, starts)
+    assert shared["respond/one_step_early"] == 0
+    assert shared["respond/one_step_late"] == 1
+
+
+def test_stop_cannot_cross_conversations() -> None:
+    """A stop at the next session start cannot repair a missed stop."""
+    first = np.asarray([3, 0], np.int32)
+    last = first[::-1]
+    flags = np.ones(2, bool)
+    for left, right in ((first, last), (last, first)):
+        result = replay.compare(left, right, flags, flags)
+        assert result["stop/missed"] == result["stop/extra"] == 1
+        assert result["stop/one_step_early"] == 0
+        assert result["stop/one_step_late"] == 0
+
+
+def test_premature_responses_by_teacher_state() -> None:
+    """Count only dispatched responses against each premature state."""
+    codes = [1, 3, 3, 5, 5, 5, 6, 6, 6, 6, 0, 2, 4, 7]
+    teacher = np.asarray([[1, s, s] for s in codes], np.int32).ravel()
+    student = np.asarray([1, 7, 7] * len(codes), np.int32)
+    result = replay.compare(
+        teacher,
+        student,
+        np.zeros(len(teacher), bool),
+        np.arange(len(teacher)) % 3 == 0,
+    )
+    assert result["early_responses"] == 10
+    assert result["early_responses/speaking"] == 1
+    assert result["early_responses/take_turn"] == 2
+    assert result["early_responses/eager_end"] == 3
+    assert result["early_responses/resumed"] == 4
 
 
 def test_decisions(tmp_path: Path) -> None:

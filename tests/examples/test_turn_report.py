@@ -310,6 +310,8 @@ def test_both_references(experiment: Path) -> None:
                 assert json.loads(path.read_bytes()) == item[ref]
             assert "premature_end_steps" in item[ref]["agreement"]
             assert "respond/missed" in item[ref]["actions"]
+            assert "respond/one_step_early" in item[ref]["actions"]
+            assert "early_responses/resumed" in item[ref]["actions"]
             for state in (
                 "silent",
                 "speaking",

@@ -18,7 +18,8 @@ complete comparison.
 Under `runs.<variant>`, both `argmax` and `decoded` include an `agreement`
 section with every state's support, precision, recall and F1, false and
 premature ends, and event starts. Their `actions` sections retain the
-complete matched, missed and extra counts. The file includes the source
+complete matched, missed and extra counts, [one-step timing pairs](evaluation.md)
+and premature replies by teacher state. The file includes the source
 descriptor and trace digest per variant and the teacher manifest digest.
 
 The reader verifies descriptor and trace hashes, compares the timelines

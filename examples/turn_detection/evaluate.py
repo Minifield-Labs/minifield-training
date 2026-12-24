@@ -14,6 +14,7 @@ from minifield_training.batching import dense
 from minifield_training.kernels import types
 
 type Forward = train_model.Forward
+OPEN_STATES = (1, 3, 5, 6)
 
 
 def compare(
@@ -34,7 +35,7 @@ def compare(
         "steps": float(count),
         "accuracy": float(matrix.trace() / count),
         "false_end_steps": float(matrix[:7, 7].sum()),
-        "premature_end_steps": float(matrix[[1, 3, 5, 6], 7].sum()),
+        "premature_end_steps": float(matrix[OPEN_STATES, 7].sum()),
         "ack_as_interrupt": float(
             np.count_nonzero(playing & (reference == 4) & (prediction == 3))
         ),

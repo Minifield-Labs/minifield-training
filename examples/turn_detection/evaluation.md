@@ -42,6 +42,17 @@ The reader checks the test session IDs and raw logits against the stored
 teacher predictions. Both streams use the same action rules after state
 selection. Agreement with either reference measures imitation.
 
+Exact counts remain the primary timing measure. For stop, prepare,
+discard and respond, the replay pairs remaining misses and extras one
+320 ms step apart within each recording. It visits teacher actions in
+order and takes the earlier student action first on a tie. Each action
+can match only once. Subtract `one_step_early` and `one_step_late` from
+each exact error count to find the remaining misses and extras.
+
+`early_responses/<state>` counts simulated responses during speech,
+takeover, tentative end or resumption. These counts can overlap the
+timing pairs. A nearby prediction can still interrupt a speaker.
+
 `decisions.measure` tests 48 fixed transcript requests with 8 in each of
 6 routing categories. The native d1 single-question prompt includes any
 prior dialogue, the transcript, and 6 choices. The last answer slot selects
