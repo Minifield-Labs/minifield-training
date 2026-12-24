@@ -1,5 +1,6 @@
 """CPU tests of staged teacher inference, cache integrity and handoff."""
 
+import argparse
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from examples.turn_detection import extra_corpora
 from examples.turn_detection import prepare
 from examples.turn_detection import train_data
 from examples.turn_detection import upper_cache
+from minifield_training.core import json_io
 
 
 class _Engine:
@@ -157,16 +159,33 @@ def test_teacher_rejects_unverified_archive(tmp_path: Path) -> None:
         prepare.load_teacher(tmp_path, "pin", archive, "0" * 64)
 
 
+def _training_sample(root: Path) -> Path:
+    raw = _raw(root)
+    for split in ("validation", "test"):
+        (raw / split / f"session-{split}.npz").unlink()
+    key = "train/session-train.npz"
+    path = raw / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["training_only"] = True
+    manifest["raw_files"] = {key: json_io.digest_file(raw / key)}
+    manifest["sessions"] = {
+        "session-train": manifest["sessions"]["session-train"]
+    }
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return raw
+
+
+@pytest.mark.parametrize("train_only", [False, True])
 def test_intermediate_caches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, train_only: bool
 ) -> None:
     """Match saved pre-projector vectors before publishing any new inputs."""
-    raw = _raw(tmp_path)
+    raw = _training_sample(tmp_path) if train_only else _raw(tmp_path)
     features = tmp_path / "features"
     targets = tmp_path / "targets"
     upper = tmp_path / "upper"
     full = tmp_path / "full"
-    prepare.run(raw, targets, "pin", engine=_Engine())
+    prepare.run(raw, targets, "pin", engine=_Engine(), train_only=train_only)
     expected = np.ones((3, 4, 768), np.float32)
     prepare.run(
         raw,
@@ -175,6 +194,7 @@ def test_intermediate_caches(
         features=features,
         encode=lambda _: expected,
         recipe="v1",
+        train_only=train_only,
     )
     monkeypatch.setattr(prepare, "encoder_inputs", lambda _: ({}, None, "v1"))
     mel = np.ones((3, 32, 128), np.float32)
@@ -183,17 +203,21 @@ def test_intermediate_caches(
         audio_cache, "stages", lambda *_: (final, 2 * expected, mel)
     )
     with pytest.raises(AssertionError):
-        upper_cache.run(tmp_path, raw, features, upper, full)
+        upper_cache.run(
+            tmp_path, raw, features, upper, full, train_only=train_only
+        )
     assert not (upper / "manifest.json").exists()
     final[:] = expected
     for _ in range(2):
-        upper_cache.run(tmp_path, raw, features, upper, full)
+        upper_cache.run(
+            tmp_path, raw, features, upper, full, train_only=train_only
+        )
     for mode, root, vectors in (
         ("upper", upper, 2 * expected),
         ("full", full, mel),
     ):
-        keys = train_data.verified_manifest(root)
-        assert len(keys) == 3
+        keys = train_data.verified_manifest(root, train_only=train_only)
+        assert len(keys) == (1 if train_only else 3)
         with np.load(
             root / "train/session-train.npz", allow_pickle=False
         ) as saved:
@@ -258,3 +282,39 @@ def test_evaluation_only(
     data, _ = train_data.read(features, 3, 0, evaluation_only=True)
     assert list(data) == ["test"] and len(data["test"]) == 1
     np.testing.assert_array_equal(data["test"][0].labels, [-1, 3, 4])
+
+
+def test_explicit_training_policy(tmp_path: Path) -> None:
+    """Reject conflicting flags, stale files and misidentified recordings."""
+    parser = argparse.ArgumentParser()
+    prepare.cache_flags(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--evaluation-only", "--train-only"])
+    raw = _training_sample(tmp_path)
+    targets = tmp_path / "targets"
+    engine = _Engine()
+    with pytest.raises(ValueError, match="training policy"):
+        prepare.run(raw, targets, "pin", engine=engine)
+    with pytest.raises(ValueError, match="evaluation feature"):
+        prepare.run(
+            raw, targets, "pin", engine=engine, train_only=True, use_onsets=True
+        )
+    path = raw / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    for flag in (False, 1):
+        manifest["training_only"] = flag
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="training policy"):
+            prepare.run(raw, targets, "pin", engine=engine, train_only=True)
+    manifest["training_only"] = True
+    record = manifest["sessions"]["session-train"]
+    record["split"] = "validation"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="training recordings"):
+        prepare.run(raw, targets, "pin", engine=engine, train_only=True)
+    record["split"] = "train"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    (raw / "train/session-train.npz").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        prepare.run(raw, targets, "pin", engine=engine, train_only=True)
+    assert not engine.history

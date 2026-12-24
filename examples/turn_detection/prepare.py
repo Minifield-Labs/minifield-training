@@ -41,12 +41,29 @@ class Session:
     identity: str
 
 
-def _sessions(raw: Path, limit: int | None, evaluation_only: bool) -> list[str]:
+def session_keys(
+    raw: Path,
+    limit: int | None,
+    evaluation_only: bool,
+    *,
+    train_only: bool = False,
+) -> list[str]:
+    """Check split policy and raw inventory before starting inference."""
+    splits = train_data.cache_splits(
+        evaluation_only=evaluation_only, train_only=train_only
+    )
     manifest = files.contained_file(raw, "manifest.json")
     index = json.loads(manifest.read_text(encoding="utf-8"))
     if index.get("evaluation_only", False) != evaluation_only:
         raise ValueError("Recording cache has a different evaluation policy")
+    if index.get("training_only", False) is not train_only:
+        raise ValueError("Recording cache has a different training policy")
     records = index["sessions"]
+    if train_only and any(
+        row["split"] != "train" or not row["playing_steps"]
+        for row in records.values()
+    ):
+        raise ValueError("Expected training recordings only")
     if evaluation_only and any(
         row["split"] != "test" for row in records.values()
     ):
@@ -57,7 +74,7 @@ def _sessions(raw: Path, limit: int | None, evaluation_only: bool) -> list[str]:
         for name in record["playing_steps"]
     )
     selected = []
-    for split in (("test",) if evaluation_only else train_data.SPLITS):
+    for split in splits:
         keys = sorted(
             f"{split}/{path.name}" for path in (raw / split).glob("*.npz")
         )
@@ -69,6 +86,16 @@ def _sessions(raw: Path, limit: int | None, evaluation_only: bool) -> list[str]:
         != expected
     ):
         raise ValueError("Raw cache does not match the corpus manifest")
+    if train_only:
+        hashes = json_io.object_map(index.get("raw_files"))
+        files.verify(
+            raw,
+            (
+                files.FileEntry(key, str(digest))
+                for key, digest in hashes.items()
+            ),
+            expected_paths=train_data.training_files(raw),
+        )
     return selected
 
 
@@ -233,12 +260,13 @@ def run(
     limit: int | None = None,
     steps: int | None = None,
     evaluation_only: bool = False,
+    train_only: bool = False,
     use_onsets: bool = False,
 ) -> None:
     """Publish one completed session at a time, then the whole inventory."""
     if (limit is not None and limit < 1) or (steps is not None and steps < 1):
         raise ValueError("Smoke limits must be positive")
-    keys = _sessions(raw, limit, evaluation_only)
+    keys = session_keys(raw, limit, evaluation_only, train_only=train_only)
     revised = {}
     if use_onsets:
         if not evaluation_only or features is None or steps or limit:
@@ -255,7 +283,7 @@ def run(
         if encode is None or not recipe:
             raise ValueError("Feature extraction requires a versioned encoder")
         hashes = train_data.verified_manifest(
-            targets, evaluation_only=evaluation_only
+            targets, evaluation_only=evaluation_only, train_only=train_only
         )
         if set(hashes) != set(keys):
             raise ValueError("Teacher cache has different sessions")
@@ -263,10 +291,12 @@ def run(
         raise ValueError("Teacher inference requires a streaming engine")
     if (destination / "manifest.json").exists():
         previous = train_data.verified_manifest(
-            destination, evaluation_only=evaluation_only
+            destination, evaluation_only=evaluation_only, train_only=train_only
         )
         if set(previous) != set(keys):
             raise ValueError("Completed cache has different sessions")
+    if train_only and not train_data.training_files(destination).issubset(keys):
+        raise ValueError("Unexpected sessions in the output cache")
     completed = {}
     for number, key in enumerate(keys, 1):
         start = time.monotonic()
@@ -320,6 +350,13 @@ def run(
     files.write_json(destination / "manifest.json", completed)
 
 
+def cache_flags(parser: argparse.ArgumentParser) -> None:
+    """Select at most one restricted cache policy."""
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument("--evaluation-only", action="store_true")
+    split.add_argument("--train-only", action="store_true")
+
+
 def main() -> None:
     """Run only the selected stage on its assigned runtime."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -331,7 +368,7 @@ def main() -> None:
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--runtime-sha256", required=True)
     parser.add_argument("--features", type=Path)
-    parser.add_argument("--evaluation-only", action="store_true")
+    cache_flags(parser)
     parser.add_argument("--use-onsets", action="store_true")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--steps", type=int)
@@ -365,6 +402,7 @@ def main() -> None:
         limit=args.limit,
         steps=args.steps,
         evaluation_only=args.evaluation_only,
+        train_only=args.train_only,
         use_onsets=args.use_onsets,
     )
 

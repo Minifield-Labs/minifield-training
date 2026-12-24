@@ -119,3 +119,30 @@ def test_audio_replay_alignment(
     np.testing.assert_array_equal(
         np.asarray(batch["logits"])[0, :, :, 0][score], times
     )
+
+
+def test_training_manifest_only(tmp_path: Path) -> None:
+    """Train-only inputs need a complete inventory and an explicit reader."""
+    train = tmp_path / "train"
+    train.mkdir()
+    np.savez(train / "new.npz", payload=np.arange(3))
+    _manifest(tmp_path)
+    assert set(train_data.verified_manifest(tmp_path, train_only=True)) == {
+        "train/new.npz"
+    }
+    with pytest.raises(ValueError, match="required split"):
+        train_data.read(tmp_path, 3, 0)
+    with pytest.raises(ValueError, match="required split"):
+        train_data.verified_manifest(tmp_path, evaluation_only=True)
+    with pytest.raises(ValueError, match="Conflicting"):
+        train_data.verified_manifest(
+            tmp_path, train_only=True, evaluation_only=True
+        )
+    np.savez(train / "undeclared.npz", payload=np.arange(2))
+    with pytest.raises(ValueError, match="inventory"):
+        train_data.verified_manifest(tmp_path, train_only=True)
+    (tmp_path / "test").mkdir()
+    np.savez(tmp_path / "test/leak.npz", payload=np.arange(2))
+    _manifest(tmp_path)
+    with pytest.raises(ValueError, match="only in train"):
+        train_data.verified_manifest(tmp_path, train_only=True)

@@ -158,18 +158,45 @@ def windows(
     return result
 
 
+def cache_splits(*, evaluation_only: bool, train_only: bool) -> tuple[str, ...]:
+    """Keep supplementary training and independent test recordings separate."""
+    if evaluation_only and train_only:
+        raise ValueError("Conflicting cache policies")
+    if train_only:
+        return ("train",)
+    return ("test",) if evaluation_only else SPLITS
+
+
+def training_files(directory: Path) -> frozenset[str]:
+    """Reject stray NPZs outside the single training split."""
+    entries = frozenset(
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*.npz")
+    )
+    if any(Path(name).parent != Path("train") for name in entries):
+        raise ValueError("Expected files only in train/")
+    return entries
+
+
 def verified_manifest(
-    directory: Path, *, evaluation_only: bool = False
+    directory: Path, *, evaluation_only: bool = False, train_only: bool = False
 ) -> dict[str, object]:
     """Reject incomplete split inventories and tampered session bytes."""
+    required = cache_splits(
+        evaluation_only=evaluation_only, train_only=train_only
+    )
     manifest = files.contained_file(directory, "manifest.json")
     hashes = json_io.object_map(
         json.loads(manifest.read_text(encoding="utf-8"))
     )
-    expected = frozenset(
-        f"{split}/{path.name}"
-        for split in SPLITS
-        for path in (directory / split).glob("*.npz")
+    expected = (
+        training_files(directory)
+        if train_only
+        else frozenset(
+            f"{split}/{path.name}"
+            for split in SPLITS
+            for path in (directory / split).glob("*.npz")
+        )
     )
     files.verify(
         directory,
@@ -179,7 +206,6 @@ def verified_manifest(
         ),
         expected_paths=expected,
     )
-    required = ("test",) if evaluation_only else SPLITS
     if {key.split("/")[0] for key in hashes} != set(required):
         raise ValueError("Missing sessions in a required split")
     return hashes

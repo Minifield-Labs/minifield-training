@@ -61,21 +61,32 @@ def run(
     full: Path,
     *,
     evaluation_only: bool = False,
+    train_only: bool = False,
 ) -> None:
     """Check every final feature before admitting either cache."""
     if len({p.resolve() for p in (model, raw, features, upper, full)}) != 5:
         raise ValueError("Expected separate input and output directories")
     sources = train_data.verified_manifest(
-        features, evaluation_only=evaluation_only
+        features, evaluation_only=evaluation_only, train_only=train_only
     )
+    if train_only and set(
+        prepare.session_keys(raw, None, False, train_only=True)
+    ) != set(sources):
+        raise ValueError("Training cache has different sessions")
     destinations = {"upper": upper, "full": full}
     manifests: dict[str, dict[str, str]] = {"upper": {}, "full": {}}
     for mode, root in destinations.items():
         if (root / "manifest.json").exists() and set(
-            train_data.verified_manifest(root, evaluation_only=evaluation_only)
+            train_data.verified_manifest(
+                root, evaluation_only=evaluation_only, train_only=train_only
+            )
         ) != set(sources):
             raise ValueError(f"Different {mode} inventory")
-        paths = {p.relative_to(root).as_posix() for p in root.glob("*/*.npz")}
+        paths = (
+            train_data.training_files(root)
+            if train_only
+            else {p.relative_to(root).as_posix() for p in root.glob("*/*.npz")}
+        )
         if not paths <= sources.keys():
             raise ValueError(f"Unexpected {mode} sessions")
     base, filters, recipe = prepare.encoder_inputs(model)
@@ -117,7 +128,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("model", "raw", "features", "upper", "full"):
         parser.add_argument("--" + flag, required=True, type=Path)
-    parser.add_argument("--evaluation-only", action="store_true")
+    prepare.cache_flags(parser)
     run(**vars(parser.parse_args()))
 
 

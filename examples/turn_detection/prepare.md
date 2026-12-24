@@ -76,3 +76,22 @@ feature step. This verifies the raw recordings and the separate annotation
 inventory. Each feature identity binds its labels to the same playback
 timeline. The original recording cache and reference logits stay intact.
 The training path rejects the onset option.
+
+## Supplementary training caches
+
+For fresh training recordings, choose a separate root. Pass `--train-only`
+to `prepare teacher`, `prepare features` and `upper_cache`. The flag excludes
+`--evaluation-only`. Onset overlays remain exclusive to external evaluation.
+
+The raw manifest must declare `training_only: true`, with `evaluation_only`
+absent or false. Each session belongs to `train` and lists its perspective
+stems under `playing_steps`. The `raw_files` mapping must give the SHA-256
+of every `train/<stem>.npz`. All 3 stages check those hashes and reject
+extra recordings, missing perspectives and other splits. Use complete
+feature inventories for upper-layer and mel conversion.
+
+Verify a finished stage with
+`train_data.verified_manifest(directory, train_only=True)`. Only the
+training split is present. The ordinary trainer still requires all 3
+splits. Combine the verified additional training records with the original
+experiment in a new cache, preserving validation and test membership.
