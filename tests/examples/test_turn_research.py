@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from examples.turn_detection import challenge
 from examples.turn_detection import research
 from examples.turn_detection import series
 
@@ -62,3 +63,50 @@ def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[-1] == ("report", "--root", str(tmp_path))
     saved = tmp_path / "evaluations/replay/A.json"
     assert json.loads(saved.read_bytes())["actions"]["action_accuracy"] == 1.0
+
+
+def test_supplement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replay only frozen models, after the main report exists."""
+    with pytest.raises(ValueError, match="main comparison"):
+        research.supplemental_test(tmp_path, "b" * 64)
+    main = tmp_path / "evaluations/comparison/summary.json"
+    main.parent.mkdir(parents=True)
+    main.write_text("[]", encoding="utf-8")
+    dest = tmp_path / "evaluations/challenge"
+    dest.mkdir()
+    data = tmp_path / "datasets/challenge/raw"
+    data.mkdir(parents=True)
+    (data / "manifest.json").write_text(
+        json.dumps(
+            dict(
+                evaluation_only=True,
+                source_counts={"turn": 24},
+                challenge={"seed": 43},
+            )
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "teacher-manifest.sha256").write_text(
+        "a" * 64, encoding="utf-8"
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def record(*args: str | Path) -> None:
+        calls.append(tuple(map(str, args)))
+
+    monkeypatch.setattr(series, "invoke", record)
+    monkeypatch.setattr(challenge, "summary", lambda root: ["summary"])
+    research.supplemental_test(tmp_path, "b" * 64)
+    assert [c[0] for c in calls[:3]] == ["prepare", "prepare", "upper_cache"]
+    assert all("--evaluation-only" in c for c in calls[:3])
+    assert all(str(data) in c for c in calls[:3])
+    assert [c[-1] for c in calls[3:] if c[0] == "challenge"] == [
+        *"ABCDE",
+        "bf16",
+        "fp8",
+        "int8",
+        "int4",
+        "qat-int4",
+    ]
+    assert json.loads((dest / "summary.json").read_bytes()) == ["summary"]
+    assert "summary" in (dest / "report.md").read_text(encoding="utf-8")

@@ -53,3 +53,8 @@ test-only manifest and requires every perspective exactly once. It checks
 each recording's raw logits against its span in the trace and returns
 the signed int32 decoded vector in trace order. Use `evaluation_only=False`
 for the original 3-split cache. Both modes require the full test inventory.
+
+`independent.paired(counts, draws)` takes one row of cue count, teacher
+hits, student hits and joint hits per conversation. Each draw is a row
+of conversation multiplicities shared by both models and both speakers.
+The [supplementary challenge](challenge.md) also uses this estimator.

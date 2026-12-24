@@ -123,9 +123,8 @@ def _event_counts(reference: Codes, teacher: Codes, student: Codes) -> Counts:
     ).reshape((2, 3, 3))
 
 
-def _paired(counts: Counts, draws: Counts) -> Report:
-    # Each row holds annotations, teacher hits, student hits and joint hits
-    # from both perspectives of a single conversation.
+def paired(counts: Counts, draws: Counts) -> Report:
+    """Resample teacher, student and joint hits by conversation."""
     totals = counts.sum(axis=0)
     n, t, s, joint = map(int, totals)
     summary: Report = {
@@ -177,9 +176,9 @@ def _annotated(counts: Counts, draws: Counts) -> Report | None:
             key: {col: int(row[j]) for j, col in enumerate(_NAMES)}
             for key, row in zip(_NAMES[:2], confusion, strict=True)
         }
-    result["paired"] = _paired(hits[0] + hits[1], draws)
+    result["paired"] = paired(hits[0] + hits[1], draws)
     result["recall"] = {
-        name: _paired(hits[i], draws) for i, name in enumerate(_NAMES[:2])
+        name: paired(hits[i], draws) for i, name in enumerate(_NAMES[:2])
     }
     return result
 

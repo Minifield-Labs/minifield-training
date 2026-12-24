@@ -4,7 +4,9 @@ import argparse
 import json
 from pathlib import Path
 import re
+import tempfile
 
+from examples.turn_detection import challenge
 from examples.turn_detection import precision
 from examples.turn_detection import replay
 from examples.turn_detection import series
@@ -22,14 +24,16 @@ def first_results(root: Path) -> None:
         print(run, report["actions"], flush=True)
 
 
-def _teachers(root: Path, runtime: str) -> None:
-    extra = root / "datasets/independent"
+def _teachers(root: Path, runtime: str, *, supplemental: bool = False) -> None:
+    extra = root / "datasets" / ("challenge" if supplemental else "independent")
     manifest = json.loads((extra / "raw/manifest.json").read_bytes())
+    sources = ("turn",) if supplemental else ("processed", "turn", "v2")
     if not manifest["evaluation_only"] or not all(
-        manifest["source_counts"].get(name, 0)
-        for name in ("processed", "turn", "v2")
+        manifest["source_counts"].get(name, 0) for name in sources
     ):
         raise ValueError("Need independent sessions from each source")
+    if supplemental and not manifest.get("challenge"):
+        raise ValueError("Missing challenge sampling record")
     pin = (root / "teacher-manifest.sha256").read_text(encoding="utf-8").strip()
     if not all(re.fullmatch("[0-9a-f]{64}", s) for s in (pin, runtime)):
         raise ValueError("Invalid manifest or runtime digest")
@@ -159,16 +163,40 @@ def research(root: Path, runtime: str) -> None:
     series.invoke("report", "--root", root)
 
 
+def supplemental_test(root: Path, runtime: str) -> None:
+    """Replay the same frozen models on a separate interruption cohort."""
+    if not (root / "evaluations/comparison/summary.json").is_file():
+        raise ValueError("Publish the main comparison first")
+    _teachers(root, runtime, supplemental=True)
+    for name in (*"ABCDE", *precision.VARIANTS):
+        series.invoke("challenge", "--root", root, "--variant", name)
+    blocks = challenge.summary(root)
+    dest = root / "evaluations/challenge"
+    with tempfile.TemporaryDirectory(dir=dest) as temporary:
+        report = Path(temporary) / "report.md"
+        report.write_text(
+            "# Interruption challenge\n\n"
+            + "\n\n".join(f"```text\n{block}\n```" for block in blocks)
+            + "\n",
+            encoding="utf-8",
+        )
+        report.replace(dest / report.name)
+    files.write_json(dest / "summary.json", blocks)
+
+
 def main() -> None:
     """The replay-only stage uses only existing numerical traces."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     tasks = parser.add_mutually_exclusive_group(required=True)
     tasks.add_argument("--runtime-sha256")
+    tasks.add_argument("--challenge-sha256")
     tasks.add_argument("--replay-only", action="store_true")
     args = parser.parse_args()
     if args.replay_only:
         first_results(args.root)
+    elif args.challenge_sha256:
+        supplemental_test(args.root, args.challenge_sha256)
     else:
         research(args.root, args.runtime_sha256)
 
