@@ -104,3 +104,32 @@ perspective ID, with one int32 class vector per full session. Apply
 these vectors to the test timeline before scoring. The loader verifies
 the label checksum and binding to the probe and sample manifest on each
 call. Pass `verify_raw=True` to rehash every original NPZ too.
+
+## Count interruption cues before sampling more audio
+
+Run this on the Colab data runtime after sampling, with the same token
+on standard input. The scanner reads both speakers' `annotation_a.srt`
+tracks for every turn task in the pinned probe. It skips audio and
+metadata downloads. Only label names and counts survive the temporary
+SRT cache.
+
+```sh
+python -m examples.turn_detection.extra_corpora inventory --output "$EXTRA"
+```
+
+Each completed pair writes one file under `$EXTRA/inventory/tasks/`.
+Rerun the command to resume. The scanner checks the item and revision,
+paces requests serially and backs off on HTTP 429.
+
+`inventory/summary.json` records the revision and hashes of the probe
+and raw manifest. `all`, `current` and `remaining` each contain the task
+count, exact label counts and totals for the 4 supported cue types.
+`current` uses the sampled turn IDs (12 in the initial evaluation).
+`related_labels` flags unmatched names containing similar terms for
+manual review. Only exact matches contribute to the totals.
+
+`ranking` lists unsampled tasks with floor-taking cues, ordered by
+combined competitive and cooperative count, then task ID. These are
+raw counts across complete recordings. Playback and onset filters can
+reduce eligible support. Check speaker pairs before sampling and score
+any enriched set separately from the seeded sample.

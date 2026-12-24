@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 
 from examples.turn_detection import corpus
+from examples.turn_detection import cue_inventory
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
@@ -161,12 +162,7 @@ def probe(api: Any, soundfile: Any, output: Path) -> None:
     files.write_json(output / "probe.json", reports)
 
 
-_TARGETS = {
-    "Floor-taking Competitive Interruption": 3,
-    "Floor-taking Cooperative Interruption": 3,
-    "Acknowledgement Backchannel": 4,
-    "Continuer Backchannel": 4,
-}
+_TARGETS = cue_inventory.TARGETS
 
 
 def sparse_labels(
@@ -655,10 +651,27 @@ def realign(api: Any, output: Path) -> None:
         print(json_io.canonical({"sessions": len(rows), **counts}), flush=True)
 
 
+def scan_inventory(api: Any, output: Path) -> None:
+    """Compare all pinned turn annotations to the existing sample."""
+    binding, index = _binding(output)
+    current = {row["item"] for row in index.values() if row["source"] == "turn"}
+    probe_path = files.contained_file(output, "probe.json")
+    items = json.loads(probe_path.read_bytes())["turn"]["items"]
+    with tempfile.TemporaryDirectory() as scratch:
+        hub = Hub(api, "turn", binding["revision"], Path(scratch))
+
+        def read(name: str) -> list[str]:
+            return [e.kind for e in events(hub.get(name).read_bytes())]
+
+        cue_inventory.scan(output / "inventory", binding, items, current, read)
+
+
 def main() -> None:
     """Read the explicit data-stage credential only from standard input."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("probe", "sample", "realign"))
+    parser.add_argument(
+        "action", choices=("probe", "sample", "realign", "inventory")
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--raw", type=Path)
     parser.add_argument("--count", type=int, default=12)
@@ -672,6 +685,9 @@ def main() -> None:
         parser.error("Missing read token on stdin")
     # Optional dependencies live only in the Colab data environment.
     api = importlib.import_module("huggingface_hub").HfApi(token=token)
+    if args.action == "inventory":
+        scan_inventory(api, args.output)
+        return
     if args.action == "realign":
         realign(api, args.output)
         return
