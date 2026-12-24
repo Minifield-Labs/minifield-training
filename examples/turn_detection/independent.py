@@ -1,0 +1,240 @@
+"""Conversation-clustered estimates for paired external evaluation traces."""
+
+import dataclasses
+from pathlib import Path
+import re
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from examples.turn_detection import evaluate
+
+_DRAWS = 2000
+_SEED = 43
+_NAMES = ("take_turn", "acknowledge", "other")
+_SESSION = re.compile(r"(turn|processed|v2)-([0-9a-f]{24})(--1)?")
+type Counts = NDArray[np.int64]
+type Bool = NDArray[np.bool_]
+type Codes = NDArray[np.int32]
+type Report = dict[str, Any]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Trace:
+    """Validated predictions from one external test inventory."""
+
+    teacher: Codes
+    student: Codes
+    labels: Codes
+    playing: Bool
+    groups: dict[str, dict[str, list[slice]]]
+
+
+def _load(path: Path) -> _Trace:
+    with np.load(path, allow_pickle=False) as data:
+        sessions, offsets = np.asarray(data["sessions"]), np.asarray(
+            data["offsets"]
+        )
+        teacher, student = np.asarray(data["teacher_logits"]), np.asarray(
+            data["student_logits"]
+        )
+        playing, labels = np.asarray(data["playing"]), np.asarray(
+            data["labels"]
+        )
+    if (
+        sessions.ndim != 1
+        or sessions.dtype.kind != "U"
+        or not sessions.size
+        or len(set(sessions.tolist())) != sessions.size
+        or offsets.shape != (sessions.size + 1,)
+        or offsets.dtype.kind != "i"
+        or offsets[0] != 0
+        or offsets[-1] != playing.size
+        or np.any(offsets[1:] <= offsets[:-1])
+        or playing.ndim != 1
+        or playing.dtype != np.bool_
+        or labels.dtype.kind != "i"
+        or labels.shape != playing.shape
+        or not np.isin(labels, (-1, 3, 4)).all()
+        or np.any((labels != -1) & ~playing)
+        or teacher.shape != (playing.size, 8)
+        or student.shape != teacher.shape
+        or not np.isfinite(teacher).all()
+        or not np.isfinite(student).all()
+    ):
+        raise ValueError("Invalid external trace")
+    groups: dict[str, dict[str, list[slice]]] = {}
+    for i, session in enumerate(sessions.tolist()):
+        match = _SESSION.fullmatch(session)
+        if not match:
+            raise ValueError("Expected external recording IDs")
+        source, key, _ = match.groups()
+        span = slice(int(offsets[i]), int(offsets[i + 1]))
+        if source != "turn" and np.any(labels[span] != -1):
+            raise ValueError("Unexpected annotations outside the turn corpus")
+        groups.setdefault(source, {}).setdefault(key, []).append(span)
+    ids = [key for recordings in groups.values() for key in recordings]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Recording ID repeated across sources")
+    for recordings in groups.values():
+        for pair in recordings.values():
+            if len(pair) != 2 or len(playing[pair[0]]) != len(playing[pair[1]]):
+                raise ValueError("Expected two aligned perspectives")
+    return _Trace(
+        teacher.argmax(-1).astype(np.int32),
+        student.argmax(-1).astype(np.int32),
+        labels.astype(np.int32),
+        playing,
+        groups,
+    )
+
+
+def _bounds(values: NDArray[np.float64]) -> list[float] | None:
+    finite = values[np.isfinite(values)]
+    if finite.size < 2:
+        return None
+    return [float(v) for v in np.quantile(finite, [0.025, 0.975])]
+
+
+def _agreement_intervals(counts: Counts, draws: Counts) -> Report:
+    if len(counts) < 2:
+        return {"accuracy": None, "macro_f1": None}
+    batch = (draws @ counts.reshape(len(counts), 64)).reshape(-1, 8, 8)
+    hits = np.diagonal(batch, axis1=1, axis2=2)
+    support = batch.sum(2)
+    f1 = 2 * hits / np.maximum(1, support + batch.sum(1))
+    macro = (f1 * (support > 0)).sum(1) / (support > 0).sum(1)
+    return {
+        "accuracy": _bounds(hits.sum(1) / support.sum(1)),
+        "macro_f1": _bounds(macro),
+    }
+
+
+def _event_counts(reference: Codes, teacher: Codes, student: Codes) -> Counts:
+    # [reference class, teacher choice, student choice]. Keep off-task
+    # choices in the denominator even when both models choose another state.
+    valid = reference >= 0
+    t = np.where(np.isin(teacher[valid], (3, 4)), teacher[valid] - 3, 2)
+    s = np.where(np.isin(student[valid], (3, 4)), student[valid] - 3, 2)
+    return np.bincount(
+        9 * (reference[valid] - 3) + 3 * t + s, minlength=18
+    ).reshape((2, 3, 3))
+
+
+def _paired(counts: Counts, draws: Counts) -> Report:
+    # Each row holds annotations, teacher hits, student hits and joint hits
+    # from both perspectives of a single conversation.
+    totals = counts.sum(axis=0)
+    n, t, s, joint = map(int, totals)
+    summary: Report = {
+        "steps": n,
+        "conversations": int(np.count_nonzero(counts[:, 0])),
+        "both_correct": joint,
+        "teacher_only": t - joint,
+        "student_only": s - joint,
+        "neither": n - t - s + joint,
+    }
+    sampled = draws @ counts
+    valid = sampled[:, 0] > 0
+    summary["supported_draws"] = int(valid.sum())
+    for name, correct, replicates in (
+        ("teacher", t, sampled[:, 1]),
+        ("student", s, sampled[:, 2]),
+        ("student_minus_teacher", s - t, sampled[:, 2] - sampled[:, 1]),
+    ):
+        summary[name] = correct / n if n else None
+        summary[name + "_ci95"] = (
+            _bounds(replicates[valid] / sampled[valid, 0])
+            if summary["conversations"] >= 2
+            else None
+        )
+    return summary
+
+
+def _annotated(counts: Counts, draws: Counts) -> Report | None:
+    if not counts.any():
+        return None
+    result: Report = {"steps": int(counts.sum())}
+    hits = []
+    for i in range(2):
+        x = counts[:, i]
+        hits.append(
+            np.stack(
+                (
+                    x.sum((1, 2)),
+                    x[:, i, :].sum(1),
+                    x[:, :, i].sum(1),
+                    x[:, i, i],
+                ),
+                axis=1,
+            )
+        )
+    for model, axis in (("teacher", 2), ("student", 1)):
+        confusion = counts.sum(0).sum(axis)
+        result[model] = {
+            key: {col: int(row[j]) for j, col in enumerate(_NAMES)}
+            for key, row in zip(_NAMES[:2], confusion, strict=True)
+        }
+    result["paired"] = _paired(hits[0] + hits[1], draws)
+    result["recall"] = {
+        name: _paired(hits[i], draws) for i, name in enumerate(_NAMES[:2])
+    }
+    return result
+
+
+def _corpus(trace: _Trace, recordings: dict[str, list[slice]]) -> Report:
+    order = []
+    boundaries = []
+    for cluster, key in enumerate(sorted(recordings)):
+        for span in recordings[key]:
+            order.append(np.arange(span.start, span.stop))
+            boundaries.append(cluster)
+    indices = np.concatenate(order)
+    sizes = np.asarray([len(x) for x in order])
+    starts = np.zeros(indices.size, np.bool_)
+    starts[np.cumsum(sizes) - sizes] = True
+    labels = trace.labels[indices]
+    playing = trace.playing[indices]
+    teacher, student = trace.teacher[indices], trace.student[indices]
+    n = len(recordings)
+    draws = np.random.default_rng(_SEED).multinomial(
+        n, np.full(n, 1 / n), size=_DRAWS
+    )
+    groups = np.repeat(np.asarray(boundaries), sizes)
+    counts = np.bincount(
+        64 * groups + 8 * teacher + student, minlength=64 * n
+    ).reshape((n, 8, 8))
+    offsets = np.cumsum([0, *sizes.reshape(n, 2).sum(1)])
+    events = np.stack(
+        [
+            _event_counts(labels[a:b], teacher[a:b], student[a:b])
+            for a, b in zip(offsets[:-1], offsets[1:], strict=True)
+        ]
+    )
+    return {
+        "conversations": n,
+        "perspectives": 2 * n,
+        "steps": len(indices),
+        "playback_steps": int(playing.sum()),
+        "agreement": evaluate.compare(teacher, student, playing, starts),
+        "agreement_ci95": _agreement_intervals(counts, draws),
+        "annotated": _annotated(events, draws),
+    }
+
+
+def measure(path: Path) -> Report:
+    """Compare both models on matched test steps and resample whole pairs."""
+    trace = _load(path)
+    return {
+        "bootstrap": {
+            "unit": "conversation",
+            "draws": _DRAWS,
+            "seed": _SEED,
+            "level": 0.95,
+        },
+        "corpora": {
+            name: _corpus(trace, rows)
+            for name, rows in sorted(trace.groups.items())
+        },
+    }
