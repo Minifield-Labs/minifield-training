@@ -1,5 +1,6 @@
 """Handwritten conversation actions and six-way routing regression."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ from tokenizers import pre_tokenizers
 from examples.turn_detection import decisions
 from examples.turn_detection import replay
 from examples.turn_detection import train_model
+from minifield_training.core import json_io
 
 
 def test_actions() -> None:
@@ -48,6 +50,33 @@ def test_trace(tmp_path: Path) -> None:
     assert result["agreement"]["premature_end_steps"] == 2
 
 
+def test_decoded_replay(tmp_path: Path) -> None:
+    """A decoder can suppress a false end without changing raw logits."""
+    logits = np.eye(8, dtype=np.float32)[[1, 7, 7]]
+    path = tmp_path / "test.npz"
+    np.savez(
+        path,
+        offsets=[0, 3],
+        sessions=["mic"],
+        playing=[False] * 3,
+        teacher_logits=logits,
+        student_logits=logits,
+    )
+    targets = tmp_path / "teacher-labels"
+    hashes = {}
+    for key in ("train/a.npz", "validation/b.npz", "test/mic.npz"):
+        file = targets / key
+        file.parent.mkdir(parents=True)
+        np.savez(file, logits=logits, decoded=np.array([1, 5, 7], np.int32))
+        hashes[key] = json_io.digest_file(file)
+    (targets / "manifest.json").write_text(json.dumps(hashes), encoding="utf-8")
+    assert replay.trace(path)["actions"]["early_responses"] == 0
+    result = replay.trace(path, decoded=targets)
+    assert result["actions"]["early_responses"] == 1
+    assert result["actions"]["respond/missed"] == 1
+    assert result["agreement"]["accuracy"] == 2 / 3
+
+
 def test_decisions(tmp_path: Path) -> None:
     """Use a tiny real forward with one answer code per vocabulary entry."""
     rows = decisions.prompts()
@@ -64,4 +93,5 @@ def test_decisions(tmp_path: Path) -> None:
     cfg, _, weights = train_model.tiny()
     result = decisions.measure(tmp_path, cfg, weights)
     assert result["count"] == 48
+    assert result["suite_sha256"] == decisions.suite_digest()
     assert result["expected"] == [r for r, _ in rows]

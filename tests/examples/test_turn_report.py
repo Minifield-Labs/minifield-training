@@ -11,6 +11,7 @@ import pytest
 
 from examples.turn_detection import compare_runs
 from examples.turn_detection import decisions
+from examples.turn_detection import extra_corpora
 from examples.turn_detection import independent
 from examples.turn_detection import precision
 from examples.turn_detection import replay
@@ -60,19 +61,23 @@ def _training(run: Path, name: str) -> dict[str, Any]:
     }
 
 
+def _ids() -> dict[str, str]:
+    return {
+        source: source + "-" + hashlib.sha256(source.encode()).hexdigest()[:24]
+        for source in extra_corpora.SOURCES
+    }
+
+
 def _trace(path: Path, external: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    ids = [
-        f"{source}-{i:024d}"
-        for i, source in enumerate(("turn", "processed", "v2"))
-    ]
+    ids = _ids().values()
     names = (
         [key + part for key in ids for part in ("", "--1")]
         if external
         else ["held-out"]
     )
     count = len(names)
-    teacher = np.tile(np.eye(8), (count, 1))
+    teacher = np.tile(np.eye(8, dtype=np.float32), (count, 1))
     labels = np.full(count * 8, -1, np.int32)
     if external:
         labels[3:5] = [3, 4]
@@ -100,8 +105,14 @@ def _observation(root: Path, name: str) -> None:
         predicted[0] = "weather"
     else:
         predicted[1] = "history"
+    decoded = root / "datasets/independent/teacher-labels"
     data = {
         "variant": name,
+        "independent_decoded": independent.measure(external, decoded=decoded),
+        "decoded_manifest_sha256": json_io.digest_file(
+            decoded / "manifest.json"
+        ),
+        "decoded_trace_sha256": json_io.digest_file(external),
         "source": {
             "variant": name,
             "model": "models/d1-omni",
@@ -115,6 +126,7 @@ def _observation(root: Path, name: str) -> None:
         "replay": replay.trace(test),
         "decisions": {
             "task": "six-route-transcript-v1",
+            "suite_sha256": decisions.suite_digest(),
             "expected": expected,
             "predicted": predicted,
             "count": 48,
@@ -124,30 +136,100 @@ def _observation(root: Path, name: str) -> None:
     _save(folder / "metrics.json", data)
 
 
-@pytest.fixture(name="experiment")
-def fixture_experiment(tmp_path: Path) -> Path:
-    """Build a matched example without fetching weights or recordings."""
-    original = tmp_path / "datasets/raw/manifest.json"
+def _teacher(folder: Path, stems: list[str], *, external: bool) -> None:
+    files_ = ["test/" + stem + ".npz" for stem in stems]
+    if not external:
+        files_.extend(["train/a.npz", "validation/b.npz"])
+    digests = {}
+    for key in files_:
+        path = folder / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            path,
+            logits=np.eye(8, dtype=np.float32),
+            decoded=np.zeros(8, dtype=np.int32),
+        )
+        digests[key] = json_io.digest_file(path)
+    _save(folder / "manifest.json", digests)
+
+
+def _sample(root: Path) -> None:
+    extra = root / "datasets/independent"
+    original = root / "datasets/raw/manifest.json"
     _save(original, {"sessions": {"prior": {"speakers": ["old", "other"]}}})
+    probe = extra / "probe.json"
+    revision = "f" * 40
+    _save(
+        probe,
+        {
+            "turn": {
+                "repo": extra_corpora.SOURCES["turn"],
+                "revision": revision,
+                "items": ["turn"],
+            }
+        },
+    )
     sessions = {
-        f"{source}-{i:024d}": {
+        key: {
             "source": source,
+            "item": source,
+            "steps": 8,
+            "split": "test",
+            "playing_steps": {key: 8, key + "--1": 8},
+            "session_hash": hashlib.sha256(source.encode()).hexdigest(),
             "speakers": [
                 hashlib.sha256(x.encode()).hexdigest() for x in ("old", source)
             ],
             "prior_speaker_count": 1,
         }
-        for i, source in enumerate(("turn", "processed", "v2"))
+        for source, key in _ids().items()
     }
+    raw = extra / "raw/manifest.json"
     _save(
-        tmp_path / "datasets/independent/raw/manifest.json",
+        raw,
         {
             "sessions": sessions,
             "evaluation_only": True,
+            "split_counts": {"test": 3},
+            "reverse": True,
+            "probe_sha256": json_io.digest_file(probe),
+            "revisions": {"turn": revision},
             "source_counts": {"turn": 1, "processed": 1, "v2": 1},
             "excluded_sha256": json_io.digest_file(original),
         },
     )
+    labels = extra / "onsets/labels.json"
+    stems = [key + part for key in sessions for part in ("", "--1")]
+    events = [
+        {
+            "start": 960,
+            "step": 3,
+            "kind": "Floor-taking Competitive Interruption",
+        },
+        {"start": 1280, "step": 4, "kind": "Acknowledgement Backchannel"},
+    ]
+    _save(
+        labels, {k: {"events": events if k == stems[0] else []} for k in stems}
+    )
+    _save(
+        extra / "onsets/manifest.json",
+        {
+            "format": "minifield.turn-onsets/1",
+            "raw_sha256": json_io.digest_file(raw),
+            "probe_sha256": json_io.digest_file(probe),
+            "revision": revision,
+            "labels_sha256": json_io.digest_file(labels),
+            "raw_files": dict.fromkeys(stems, "a" * 64),
+        },
+    )
+    _teacher(extra / "teacher-labels", stems, external=True)
+    _teacher(root / "teacher-labels", ["held-out"], external=False)
+
+
+@pytest.fixture(name="experiment")
+def fixture_experiment(tmp_path: Path) -> Path:
+    """Build a matched example without fetching weights or recordings."""
+    _sample(tmp_path)
     folder = tmp_path / "checkpoints/precision"
     candidates = [
         _training(path, name) for name, path in series.paths(tmp_path).items()
@@ -218,14 +300,28 @@ def test_complete_report(experiment: Path) -> None:
     assert "| A | 48 | 47 | 0 | 0 |" in text
     assert "| D | 48 | 47 | 1 | 1 |" in text
     assert "qat-int4 | int4 | +0.0000" in text
-    assert "| Teacher | 1.0000 | n/a" in text
+    assert "| Teacher-argmax | 1.0000 | n/a" in text
+    assert "| Teacher-decoded | 0.0000 | n/a" in text
+    assert "Interruption recall vs Teacher-decoded" in text
+    assert "Acknowledgement recall vs Teacher-argmax" in text
+    assert "Held-out vs Teacher-decoded" in text
     assert "processed agreement" in text
     assert "80.00%" in text
     assert "| turn | 1 | 2 | 1 | 0 | 0 |" in text
 
 
 @pytest.mark.parametrize(
-    "failure", ("partial", "routes", "labels", "trace", "cache", "selection")
+    "failure",
+    (
+        "partial",
+        "routes",
+        "labels",
+        "trace",
+        "cache",
+        "selection",
+        "decoded",
+        "decoded_sha",
+    ),
 )
 def test_reject_incomplete(experiment: Path, failure: str) -> None:
     """Fail before publishing when one observation is missing or mispaired."""
@@ -242,6 +338,10 @@ def test_reject_incomplete(experiment: Path, failure: str) -> None:
     else:
         if failure == "routes":
             data["decisions"]["expected"].reverse()
+        elif failure == "decoded":
+            data["independent_decoded"] = data["independent"]
+        elif failure == "decoded_sha":
+            data["decoded_manifest_sha256"] = "c" * 64
         elif failure == "cache":
             data["external_cache_sha256"] = "b" * 64
         else:
@@ -251,3 +351,18 @@ def test_reject_incomplete(experiment: Path, failure: str) -> None:
         report.publish(experiment)
     assert not (folder / "summary.json").exists()
     assert not (folder / "report.md").exists()
+
+
+def test_old_labels_across_every_run(experiment: Path) -> None:
+    """Require sidecar alignment even if every run used the same old labels."""
+    sidecar = experiment / "datasets/independent/onsets"
+    path = sidecar / "labels.json"
+    labels = json.loads(path.read_bytes())
+    labels[_ids()["turn"]]["events"][1]["step"] = 5
+    _save(path, labels)
+    manifest = sidecar / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["labels_sha256"] = json_io.digest_file(path)
+    _save(manifest, data)
+    with pytest.raises(ValueError, match="revised onsets"):
+        report.publish(experiment)

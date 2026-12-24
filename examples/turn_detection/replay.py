@@ -6,6 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from examples.turn_detection import evaluate
+from examples.turn_detection import teacher_trace
 
 ACTIONS = (
     "wait",
@@ -86,8 +87,10 @@ def compare(
     return result
 
 
-def trace(path: Path) -> dict[str, dict[str, float]]:
-    """Score the unfiltered logits and simulated actions on every session."""
+def trace(
+    path: Path, *, decoded: Path | None = None
+) -> dict[str, dict[str, float]]:
+    """Compare a student with the raw or decoded held-out teacher stream."""
     with np.load(path, allow_pickle=False) as data:
         offsets = np.asarray(data["offsets"])
         sessions = data["sessions"]
@@ -111,7 +114,11 @@ def trace(path: Path) -> dict[str, dict[str, float]]:
             raise ValueError("Invalid replay trace")
         starts = np.zeros(len(playing), dtype=np.bool_)
         starts[offsets[:-1]] = True
-        target = teacher.argmax(-1).astype(np.int32)
+        target = (
+            teacher.argmax(-1).astype(np.int32)
+            if decoded is None
+            else teacher_trace.decoded(path, decoded, evaluation_only=False)
+        )
         output = student.argmax(-1).astype(np.int32)
         return {
             "agreement": evaluate.compare(target, output, playing, starts),

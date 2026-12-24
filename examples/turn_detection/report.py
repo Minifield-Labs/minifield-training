@@ -13,6 +13,7 @@ import numpy as np
 
 from examples.turn_detection import compare_runs
 from examples.turn_detection import decisions
+from examples.turn_detection import extra_corpora
 from examples.turn_detection import independent
 from examples.turn_detection import precision
 from examples.turn_detection import replay
@@ -65,6 +66,7 @@ def _routes(report: Data) -> list[bool]:
     predicted = report["predicted"]
     if (
         report["task"] != "six-route-transcript-v1"
+        or report["suite_sha256"] != decisions.suite_digest()
         or report["expected"] != expected
         or report["count"] != len(expected)
         or len(predicted) != len(expected)
@@ -77,8 +79,26 @@ def _routes(report: Data) -> list[bool]:
     return hits
 
 
+def _annotations(path: Path, onsets: dict[str, independent.Codes]) -> None:
+    """Match every scored interval to its immutable onset sidecar."""
+    with np.load(path, allow_pickle=False) as trace:
+        sessions = trace["sessions"].tolist()
+        offsets = np.asarray(trace["offsets"])
+        labels = np.asarray(trace["labels"])
+        if set(sessions) != set(onsets):
+            raise ValueError("External onset inventory changed")
+        for i, key in enumerate(sessions):
+            if not np.array_equal(
+                labels[offsets[i] : offsets[i + 1]], onsets[key]
+            ):
+                raise ValueError("External labels differ from revised onsets")
+
+
 def _observations(root: Path) -> dict[str, Data]:
     rows: dict[str, Data] = {}
+    extra = root / "datasets/independent"
+    onsets = extra_corpora.onsets(extra)
+    decoded = extra / "teacher-labels"
     identities = set()
     for name in _VARIANTS:
         result = _json(root / _SUMMARY / name / "metrics.json")
@@ -93,6 +113,7 @@ def _observations(root: Path) -> dict[str, Data]:
             or result["variant"] != name
             or result["paths"] != paths
             or not result["independent"]
+            or not result.get("independent_decoded")
         ):
             raise ValueError(f"Incomplete comparison for {name}")
         compare_runs.verify(
@@ -108,6 +129,15 @@ def _observations(root: Path) -> dict[str, Data]:
         _routes(result["decisions"])
         if replay.trace(test) != result["replay"]:
             raise ValueError(f"Test scores differ from trace for {name}")
+        result["replay_decoded"] = replay.trace(
+            test, decoded=root / "teacher-labels"
+        )
+        _annotations(external, onsets)
+        if (
+            independent.measure(external, decoded=decoded)
+            != result["independent_decoded"]
+        ):
+            raise ValueError(f"Decoded comparison differs for {name}")
         report = independent.measure(external)
         if report != result["independent"] or set(report["corpora"]) != set(
             _CORPORA
@@ -255,9 +285,17 @@ def _selection(root: Path, tables: _Tables) -> str:
     return winner
 
 
+def _outcomes(actions: Data, key: str) -> str:
+    return "/".join(
+        str(int(actions[f"{key}/{field}"]))
+        for field in ("matched", "missed", "extra")
+    )
+
+
 def _native(rows: dict[str, Data], tables: _Tables) -> None:
     base = _routes(rows["A"]["decisions"])
     overview: Rows = []
+    decoded: Rows = []
     states: Rows = []
     routes: Rows = []
     actions: Rows = []
@@ -284,20 +322,28 @@ def _native(rows: dict[str, Data], tables: _Tables) -> None:
         states.append(
             [name, *[_rate(raw[f"{key}/f1"]) for key in train_model.STATES]]
         )
-        actions.append(
+        actions.append([name, *[_outcomes(acts, k) for k in replay.ACTIONS]])
+        ref = item["replay_decoded"]["agreement"]
+        counts = item["replay_decoded"]["actions"]
+        decoded.append(
             [
                 name,
-                *[
-                    "/".join(
-                        str(int(acts[f"{key}/{field}"]))
-                        for field in ("matched", "missed", "extra")
-                    )
-                    for key in replay.ACTIONS
-                ],
+                _rate(ref["accuracy"]),
+                _rate(ref["macro_f1"]),
+                _rate(counts["action_accuracy"]),
+                str(int(counts["early_responses"])),
+                str(int(counts["stopped_on_ack"])),
+                _outcomes(counts, "stop"),
+                _outcomes(counts, "respond"),
             ]
         )
     tables.add(
-        "Held-out agreement with teacher",
+        "Held-out vs Teacher-decoded, matched/missed/extra",
+        "Run Accuracy Macro-F1 Action Early AckStops Stop Respond",
+        decoded,
+    )
+    tables.add(
+        "Held-out agreement with teacher argmax",
         "Run Steps Accuracy Macro-F1 Action Early AckStops",
         overview,
     )
@@ -317,8 +363,8 @@ def _native(rows: dict[str, Data], tables: _Tables) -> None:
     )
 
 
-def _pair(item: Data) -> Data:
-    human: Data = item["independent"]["corpora"]["turn"]["annotated"]
+def _pair(item: Data, key: str = "independent") -> Data:
+    human: Data = item[key]["corpora"]["turn"]["annotated"]
     return human
 
 
@@ -387,19 +433,16 @@ def _participants(root: Path, reference: Data, tables: _Tables) -> None:
     )
 
 
-def _external(rows: dict[str, Data], tables: _Tables) -> None:
-    human = _pair(rows["A"])
-    p = human["paired"]
-    steps, total = p["steps"], p["conversations"]
-    title = f"Annotated events, {steps} steps in {total} conversations"
-    accuracy: Rows = [
-        ["Teacher", _rate(p["teacher"]), _ci(p["teacher_ci95"]), "-", "-"]
+def _paired_table(
+    values: dict[str, Data], tables: _Tables, title: str, teacher: str
+) -> None:
+    ref = values["A"]
+    steps, total = ref["steps"], ref["conversations"]
+    scores = [
+        [teacher, _rate(ref["teacher"]), _ci(ref["teacher_ci95"]), "-", "-"]
     ]
-    matched: Rows = []
-    labels: Rows = []
-    for name, item in rows.items():
-        paired = _pair(item)["paired"]
-        accuracy.append(
+    for name, paired in values.items():
+        scores.append(
             [
                 name,
                 _rate(paired["student"]),
@@ -408,32 +451,43 @@ def _external(rows: dict[str, Data], tables: _Tables) -> None:
                 _ci(paired["student_minus_teacher_ci95"]),
             ]
         )
-        matched.append(
-            [
-                name,
-                *[
-                    str(paired[k])
-                    for k in (
-                        "both_correct",
-                        "teacher_only",
-                        "student_only",
-                        "neither",
-                    )
-                ],
-            ]
-        )
-    tables.add(title, "Run Accuracy CI95 Delta Delta-CI95", accuracy)
     tables.add(
-        "Matched annotation outcomes",
-        "Run Both TeacherOnly StudentOnly Neither",
-        matched,
+        f"{title} vs {teacher}, {steps} steps in {total} conversations",
+        "Run Rate CI95 Delta Delta-CI95",
+        scores,
     )
-    for name in ("Teacher", *rows):
-        data = (
-            human["teacher"]
-            if name == "Teacher"
-            else _pair(rows[name])["student"]
+
+
+def _external(rows: dict[str, Data], tables: _Tables) -> None:
+    labels: Rows = []
+    outcomes = ("both_correct", "teacher_only", "student_only", "neither")
+    predictions = {}
+    for key, teacher in (
+        ("independent", "Teacher-argmax"),
+        ("independent_decoded", "Teacher-decoded"),
+    ):
+        human = {name: _pair(item, key) for name, item in rows.items()}
+        predictions[teacher] = human["A"]["teacher"]
+        accuracy = {name: row["paired"] for name, row in human.items()}
+        _paired_table(accuracy, tables, "Annotated accuracy", teacher)
+        for event, title in (
+            ("take_turn", "Interruption recall"),
+            ("acknowledge", "Acknowledgement recall"),
+        ):
+            recall = {name: row["recall"][event] for name, row in human.items()}
+            _paired_table(recall, tables, title, teacher)
+        tables.add(
+            f"Matched annotation outcomes vs {teacher}",
+            "Run Both TeacherOnly StudentOnly Neither",
+            [
+                [name, *(str(p[k]) for k in outcomes)]
+                for name, p in accuracy.items()
+            ],
         )
+    predictions.update(
+        {name: _pair(item)["student"] for name, item in rows.items()}
+    )
+    for name, data in predictions.items():
         labels.append(
             [
                 name,
@@ -468,7 +522,10 @@ def _external(rows: dict[str, Data], tables: _Tables) -> None:
             )
         ref = rows["A"]["independent"]["corpora"][source]
         steps, total = ref["steps"], ref["conversations"]
-        title = f"{source} agreement, {total} conversations, {steps} steps"
+        title = (
+            f"{source} agreement with argmax, {total} conversations, "
+            f"{steps} steps"
+        )
         tables.add(title, "Run Accuracy CI95 Macro-F1 CI95", scores)
 
 
@@ -634,6 +691,11 @@ def publish(root: Path) -> list[str]:
         "IDs in multiple conversations within a source. RepeatSlots "
         "counts appearances beyond each ID's first. Opaque identifiers "
         "can differ between releases. Speakers may recur.",
+        "Teacher-argmax takes the largest logit at each step. "
+        "Teacher-decoded uses the streaming decoder's saved decision. "
+        "Both comparisons score the same student argmax and revised "
+        "cue onsets. Validation, state F1 and per-source agreement "
+        "use teacher argmax.",
         "The turn corpus supplies sparse annotations for clear "
         "floor-taking interruptions and backchannels during playback. "
         "Each selected cue contributes one step. Other predictions "
@@ -641,8 +703,7 @@ def publish(root: Path) -> list[str]:
         "silence detection, free-running specificity or endpoint "
         "quality. Processed and v2 scores measure "
         "teacher agreement only.",
-        "Approximate intervals use 2,000 seeded bootstrap draws of "
-        "whole "
+        "Approximate intervals use 2,000 seeded bootstrap draws of whole "
         "conversations with both perspectives together. Rates pool "
         "qualifying steps. Positive annotated deltas favor the "
         "student over the teacher. Intervals require 2 contributing "

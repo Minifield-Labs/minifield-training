@@ -35,10 +35,19 @@ active playback. Silence waits and third-party speech is ignored. The
 recorded playback timeline remains fixed. Compare both streams at identical
 320 ms offsets. This replay never speaks, starts work or writes to a device.
 
+The default reference is the teacher's highest raw logit at each step.
+Pass `decoded=root / "teacher-labels"` to `replay.trace` to measure the
+same student against the teacher's final state after temporal decoding.
+The reader checks the test session IDs and raw logits against the stored
+teacher predictions. Both streams use the same action rules after state
+selection. Agreement with either reference measures imitation.
+
 `decisions.measure` tests 48 fixed transcript requests with 8 in each of
 6 routing categories. The native d1 single-question prompt includes any
 prior dialogue, the transcript, and 6 choices. The last answer slot selects
 the route by maximum logit. Run the same requests on the original model and
 each reloaded checkpoint with the update active. Report correct answers,
 lost correct answers and recovered errors. The task measures transcript
-routing. The independent speech comparison uses recorded audio.
+routing. The suite digest binds the prompt bytes, expected labels and
+route order. The report checks this value for each checkpoint.
+The independent speech comparison uses recorded audio.

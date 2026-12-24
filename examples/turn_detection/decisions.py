@@ -1,5 +1,6 @@
 """Paired regression of the original six-way transcript routing task."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -113,6 +114,12 @@ def prompts() -> list[tuple[str, str]]:
     return rows
 
 
+def suite_digest() -> str:
+    """Bind every formatted prompt, expected route and answer slot order."""
+    encoded = json.dumps([ROUTES, prompts()], separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def measure(
     model: Path, cfg: text.Config, weights: types.Parameters
 ) -> dict[str, object]:
@@ -154,6 +161,7 @@ def measure(
         predicted.append(ROUTES[int(np.argmax(logits))])
     return {
         "task": "six-route-transcript-v1",
+        "suite_sha256": suite_digest(),
         "expected": expected,
         "predicted": predicted,
         "correct": sum(

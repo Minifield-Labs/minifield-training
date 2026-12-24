@@ -35,3 +35,21 @@ a repeated unordered pair. It emits only counts. The count of people who
 appear in multiple recordings may differ from the number of matching IDs
 when releases use different identifier namespaces. Interpret intervals as
 approximate recording-level estimates. They pool both channels per recording.
+
+Every external trace must match the revised onset labels from
+`datasets/independent/onsets` for each session, including unlabelled steps.
+This catches stale traces even when all 10 runs used the same older labels.
+The command checks the decoded manifest and trace digests and recomputes
+both comparisons against the saved teacher outputs.
+
+Teacher-argmax picks the highest logit on each step. Teacher-decoded uses
+the stored streaming decision. Each comparison scores the same student
+argmax on the same events. Tables show paired accuracy, interruption
+recall and acknowledgement recall, including conversation-level bootstrap
+intervals for rates and student minus teacher differences. Validation,
+per-source agreement and action replay still use teacher argmax.
+
+For the 20h test split the report also replays all models against
+`teacher-labels` using the same recorded playback. The decoded table
+includes action accuracy, early replies, stops during acknowledgements
+and matched/missed/extra counts for stop and respond.
