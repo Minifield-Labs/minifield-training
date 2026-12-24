@@ -14,6 +14,13 @@ most 450 characters each. Each block repeats the header when a table spans
 multiple displays. Both files are replaced only after validating the
 complete comparison.
 
+`held-out.json` preserves the full test replay for each of the 10 variants.
+Under `runs.<variant>`, both `argmax` and `decoded` include an `agreement`
+section with every state's support, precision, recall and F1, false and
+premature ends, and event starts. Their `actions` sections retain the
+complete matched, missed and extra counts. The file includes the source
+descriptor and trace digest per variant and the teacher manifest digest.
+
 The reader verifies descriptor and trace hashes, compares the timelines
 and external cache identity across all 10 runs, and recomputes replay and
 paired external measurements from each trace. It checks the 48 transcript

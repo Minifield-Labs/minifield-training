@@ -634,6 +634,26 @@ def _storage(root: Path, rows: dict[str, Data], tables: _Tables) -> None:
     )
 
 
+def _held_out(root: Path, rows: dict[str, Data]) -> Data:
+    """Preserve every state and action count under both references."""
+    return {
+        "format": "minifield.held-out-replay/1",
+        "teacher_manifest_sha256": json_io.digest_file(
+            root / "teacher-labels/manifest.json"
+        ),
+        "runs": {
+            name: {
+                "source": item["source"],
+                "trace": item["paths"]["test"],
+                "trace_sha256": item["sha256"]["test"],
+                "argmax": item["replay"],
+                "decoded": item["replay_decoded"],
+            }
+            for name, item in rows.items()
+        },
+    }
+
+
 def publish(root: Path) -> list[str]:
     """Publish after all ten observations and their sources agree."""
     rows = _observations(root)
@@ -730,6 +750,7 @@ def publish(root: Path) -> list[str]:
         ]
     )
     directory = root / _SUMMARY
+    files.write_json(directory / "held-out.json", _held_out(root, rows))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         report = Path(tmp) / "report.md"
         report.write_text(markdown, encoding="utf-8")

@@ -13,15 +13,20 @@ from examples.turn_detection import series
 from minifield_training.artifacts import files
 
 
-def first_results(root: Path) -> None:
+def first_results(root: Path, *, decoded: bool = False) -> None:
     """Replay the already published baseline and rank-32 test traces."""
     folder = series.paths(root)["B"] / "evaluations"
     target = root / "evaluations" / "replay"
     target.mkdir(exist_ok=True, parents=True)
     for run, name in (("A", "base-test"), ("B", "adapted-test")):
-        report = replay.trace(folder / f"{name}.npz")
+        trace = folder / f"{name}.npz"
+        report = replay.trace(trace)
         files.write_json(target / f"{run}.json", report)
         print(run, report["actions"], flush=True)
+        if decoded:
+            final = replay.trace(trace, decoded=root / "teacher-labels")
+            files.write_json(target / f"{run}-decoded.json", final)
+            print(run, "decoded", final["actions"], flush=True)
 
 
 def _teachers(root: Path, runtime: str, *, supplemental: bool = False) -> None:
@@ -194,7 +199,7 @@ def main() -> None:
     tasks.add_argument("--replay-only", action="store_true")
     args = parser.parse_args()
     if args.replay_only:
-        first_results(args.root)
+        first_results(args.root, decoded=True)
     elif args.challenge_sha256:
         supplemental_test(args.root, args.challenge_sha256)
     else:

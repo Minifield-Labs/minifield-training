@@ -16,6 +16,7 @@ from examples.turn_detection import independent
 from examples.turn_detection import precision
 from examples.turn_detection import replay
 from examples.turn_detection import report
+from examples.turn_detection import research
 from examples.turn_detection import series
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
@@ -287,6 +288,40 @@ def fixture_experiment(tmp_path: Path) -> Path:
     for name in ("A", "B", "C", "D", "E", *precision.VARIANTS):
         _observation(tmp_path, name)
     return tmp_path
+
+
+def test_both_references(experiment: Path) -> None:
+    """Early A/B replay and final reports preserve identical detailed scores."""
+    research.first_results(experiment, decoded=True)
+    report.publish(experiment)
+    directory = experiment / "evaluations"
+    saved = json.loads((directory / "comparison/held-out.json").read_bytes())
+    assert saved["teacher_manifest_sha256"] == json_io.digest_file(
+        experiment / "teacher-labels/manifest.json"
+    )
+    assert set(saved["runs"]) == {*"ABCDE", *precision.VARIANTS}
+    for name, item in saved["runs"].items():
+        assert item["trace_sha256"] == json_io.digest_file(
+            experiment / item["trace"]
+        )
+        for ref, suffix in (("argmax", ""), ("decoded", "-decoded")):
+            if name in ("A", "B"):
+                path = directory / "replay" / f"{name}{suffix}.json"
+                assert json.loads(path.read_bytes()) == item[ref]
+            assert "premature_end_steps" in item[ref]["agreement"]
+            assert "respond/missed" in item[ref]["actions"]
+            for state in (
+                "silent",
+                "speaking",
+                "third_party",
+                "take_turn",
+                "acknowledge",
+                "eager_end",
+                "resumed",
+                "confirmed_end",
+            ):
+                for measure in ("precision", "recall", "support", "f1"):
+                    assert f"{state}/{measure}" in item[ref]["agreement"]
 
 
 def test_complete_report(experiment: Path) -> None:
