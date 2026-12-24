@@ -77,3 +77,45 @@ def test_silent_length_mismatch_is_rejected() -> None:
             steps=3,
             context=1,
         )
+
+
+@pytest.mark.parametrize(
+    "mode,history,frames,width", [("upper", 16, 4, 8), ("full", 60, 32, 128)]
+)
+def test_audio_replay_alignment(
+    tmp_path: Path, mode: str, history: int, frames: int, width: int
+) -> None:
+    """Signed offsets align left padding, real history and fresh targets."""
+    n = 69
+    times = np.arange(1, n + 1, dtype=np.float32)
+    for split in train_data.SPLITS:
+        directory = tmp_path / split
+        directory.mkdir()
+        np.savez(
+            directory / f"{split}.npz",
+            mode=np.asarray(mode),
+            audio=np.broadcast_to(times[:, None, None], (n, frames, width)),
+            playing=times % 2 == 1,
+            logits=np.broadcast_to(times[:, None], (n, 8)),
+        )
+    _manifest(tmp_path)
+    with pytest.raises(ValueError, match="Expected lora cache"):
+        train_data.read(tmp_path, 32, 2)
+    rows, _ = train_data.read(tmp_path, 32, 2, mode=mode)
+    strategy = train_data.batches(3, 34, 8, mode=mode)
+    batch = next(
+        strategy.iter_updates(rows["train"], seed=0, shuffle=False)
+    ).microbatches
+    np.testing.assert_array_equal(
+        batch["audio_start"], [[-history, 30 - history, 62 - history]]
+    )
+    sequence = np.asarray(batch["audio"])[0, :, :, 0, 0]
+    np.testing.assert_array_equal(sequence[0, :history], 0)
+    np.testing.assert_array_equal(
+        sequence[2, :history], times[62 - history : 62]
+    )
+    score = np.asarray(batch["score"])[0]
+    np.testing.assert_array_equal(sequence[:, history:][score], times)
+    np.testing.assert_array_equal(
+        np.asarray(batch["logits"])[0, :, :, 0][score], times
+    )

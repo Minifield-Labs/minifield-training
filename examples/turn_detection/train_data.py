@@ -14,8 +14,23 @@ from minifield_training.artifacts import files
 from minifield_training.batching import contracts
 from minifield_training.batching import dense
 from minifield_training.core import json_io
+from minifield_training.models.d1_omni import audio as encoder
 
 SPLITS = ("train", "validation", "test")
+
+
+def _history(mode: str) -> int:
+    if mode == "lora":
+        return 0
+    if mode == "upper":
+        return encoder.UPPER_CONTEXT
+    if mode == "full":
+        return encoder.FULL_CONTEXT
+    raise ValueError(f"Unknown training mode: {mode}")
+
+
+def _frames(mode: str, width: int) -> tuple[int, int]:
+    return (32, 128) if mode == "full" else (4, width)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -29,6 +44,7 @@ class Window:
     logits: NDArray[np.float32]
     labels: NDArray[np.int32]
     context: int
+    audio_start: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -36,12 +52,16 @@ class Targets:
     """Supply the remaining dense arrays; context never counts as a target."""
 
     width: int
+    mode: str = "lora"
 
     def validate(self, example: Window) -> None:
         """Require one well-formed teacher row per 320 ms interval."""
         size = len(example.input_ids)
+        history = _history(self.mode)
+        actual = size + history + min(example.audio_start, 0)
         if (
-            example.audio.shape != (size, 4, self.width)
+            example.audio_start < -history
+            or example.audio.shape != (actual, *_frames(self.mode, self.width))
             or example.logits.shape != (size, 8)
             or example.labels.shape != (size,)
             or not 0 <= example.context < size
@@ -58,12 +78,19 @@ class Targets:
             shape.rows_per_microbatch,
             shape.sequence_length,
         )
-        return {
-            "audio": np.zeros((*dims, 4, self.width), np.float32),
+        history = _history(self.mode)
+        frames = _frames(self.mode, self.width)
+        targets: contracts.HostBatch = {
+            "audio": np.zeros(
+                (*dims[:2], dims[2] + history, *frames), np.float32
+            ),
             "logits": np.zeros((*dims, 8), np.float32),
             "labels": np.full(dims, -1, np.int32),
             "score": np.zeros(dims, np.bool_),
         }
+        if history:
+            targets["audio_start"] = np.zeros(dims[:2], np.int32)
+        return targets
 
     def write(
         self,
@@ -73,7 +100,11 @@ class Targets:
     ) -> None:
         """Place observation and target arrays without shifting a timestep."""
         length = len(example.input_ids)
-        for field in ("audio", "logits", "labels"):
+        if "audio_start" in targets:
+            targets["audio_start"][slot] = example.audio_start
+        pad = max(0, -example.audio_start)
+        targets["audio"][slot][pad : pad + len(example.audio)] = example.audio
+        for field in ("logits", "labels"):
             targets[field][slot][:length] = getattr(example, field)
         targets["score"][slot][example.context : length] = True
 
@@ -87,9 +118,11 @@ def windows(
     *,
     steps: int,
     context: int,
+    mode: str = "lora",
 ) -> list[Window]:
     """Include up to context earlier intervals; score each interval once."""
     size = len(playing)
+    history = _history(mode)
     if (
         steps < 1
         or context < 0
@@ -97,7 +130,7 @@ def windows(
         or playing.shape != (size,)
         or playing.dtype != np.bool_
         or audio.ndim != 3
-        or audio.shape[:2] != (size, 4)
+        or audio.shape != (size, *_frames(mode, audio.shape[-1]))
         or audio.dtype not in (np.float16, np.float32)
         or logits.shape != (size, 8)
         or logits.dtype != np.float32
@@ -115,10 +148,11 @@ def windows(
                 f"{session}:{start}",
                 session,
                 tuple(int(value) for value in playing[span]),
-                audio[span],
+                audio[max(0, left - history) : start + steps],
                 logits[span],
                 labels[span].astype(np.int32, copy=False),
                 start - left,
+                left - history,
             )
         )
     return result
@@ -151,7 +185,7 @@ def verified_manifest(directory: Path) -> dict[str, object]:
 
 
 def read(
-    directory: Path, steps: int, context: int
+    directory: Path, steps: int, context: int, *, mode: str = "lora"
 ) -> tuple[dict[str, list[Window]], str]:
     """Bind resume to split membership, stable order and exact cache bytes."""
     data: dict[str, list[Window]] = {}
@@ -167,6 +201,9 @@ def read(
                 raise ValueError(f"Session repeated across splits: {path.stem}")
             seen.add(path.stem)
             with np.load(path, allow_pickle=False) as archive:
+                actual = archive["mode"].item() if "mode" in archive else "lora"
+                if actual != mode:
+                    raise ValueError(f"Expected {mode} cache, got {actual}")
                 playing = archive["playing"]
                 labels = archive.get(
                     "labels", np.full(len(playing), -1, np.int32)
@@ -180,13 +217,14 @@ def read(
                         labels,
                         steps=steps,
                         context=context,
+                        mode=mode,
                     )
                 )
         data[split] = rows
     return data, hashlib.sha256(json_io.canonical(hashes).encode()).hexdigest()
 
 
-def tiny(rows: int) -> dict[str, list[Window]]:
+def tiny(rows: int, *, mode: str = "lora") -> dict[str, list[Window]]:
     """Create independent synthetic sessions, including a partial final row."""
     rng = np.random.default_rng(543)
     data = {}
@@ -195,22 +233,29 @@ def tiny(rows: int) -> dict[str, list[Window]]:
         labels = np.arange(size, dtype=np.int32) % 8
         data[split] = windows(
             split,
-            rng.normal(size=(size, 4, 8)).astype(np.float32),
+            rng.normal(size=(size, *_frames(mode, 8))).astype(np.float32),
             labels % 2 == 0,
             5 * np.eye(8, dtype=np.float32)[labels],
             labels,
             steps=3,
             context=1,
+            mode=mode,
         )
     return data
 
 
 def batches(
-    rows: int, steps: int, width: int, microbatches: int = 1
+    rows: int,
+    steps: int,
+    width: int,
+    microbatches: int = 1,
+    *,
+    mode: str = "lora",
 ) -> dense.DenseBatchStrategy[Window]:
     """Treat one binary playback token as one audio step for dense packing."""
     return dense.DenseBatchStrategy(
-        contracts.BatchShape(microbatches, rows, steps, 0, 2), Targets(width)
+        contracts.BatchShape(microbatches, rows, steps, 0, 2),
+        Targets(width, mode),
     )
 
 
