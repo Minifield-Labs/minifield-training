@@ -1,6 +1,9 @@
 """Check causal deadlines and paired clusters on short synthetic timelines."""
 
+import json
 from pathlib import Path
+import shutil
+import sys
 
 import numpy as np
 import pytest
@@ -9,6 +12,7 @@ from examples.turn_detection import cue_inventory
 from examples.turn_detection import cue_timing
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
+from tests.examples import test_turn_paired_external as paired_test
 
 
 def test_first_event_only() -> None:
@@ -150,3 +154,48 @@ def test_paired_deadlines(tmp_path: Path, cohort: str) -> None:
     path.write_bytes(b"changed")
     with pytest.raises(ValueError, match="digest"):
         cue_timing.measure(tmp_path, cohort, ["B"])
+
+
+@pytest.mark.parametrize("cohort", ("independent", "challenge"))
+def test_explicit_finalists(
+    tmp_path: Path, cohort: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each explicit variant reads its own receipt and preserves all.json."""
+    reference = _sample(tmp_path, cohort)
+    destination = tmp_path / "evaluations/cue-timing" / cohort
+    destination.mkdir(parents=True)
+    original = destination / "all.json"
+    original.write_bytes(b"previous results")
+    args = [
+        "cue_timing",
+        "--root",
+        str(tmp_path),
+        "--cohort",
+        cohort,
+        "--variant",
+        "B",
+    ]
+    variants = ["B"]
+    base = tmp_path / "evaluations/tuning/finalist"
+    for variant in ("native", "bf16", "int4", "qat-int4"):
+        folder = base / variant
+        folder.mkdir(parents=True)
+        shutil.copyfile(reference, folder / f"{cohort}.npz")
+        paired_test.publish_finalist(tmp_path, folder)
+        variants.append("finalist-" + variant)
+        args.extend(["--variant", variants[-1]])
+    monkeypatch.setattr(sys, "argv", args)
+    cue_timing.main()
+    assert original.read_bytes() == b"previous results"
+    report = json.loads(
+        (destination / ("-".join(sorted(variants)) + ".json")).read_bytes()
+    )
+    assert set(report["trace_sha256"]) == set(variants)
+    for name in variants[1:]:
+        assert report["scores"][name] == report["scores"]["B"]
+    receipt = base / "bf16/receipt.json"
+    recorded = json.loads(receipt.read_bytes())
+    del recorded["files"]["challenge.json"]
+    files.write_json(receipt, recorded)
+    with pytest.raises(ValueError, match="inventory"):
+        cue_timing.measure(tmp_path, cohort, ["finalist-bf16"])

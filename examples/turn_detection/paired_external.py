@@ -27,21 +27,7 @@ type Values = NDArray[np.float64]
 
 def _path(root: Path, name: str) -> Path:
     if name.startswith("finalist-"):
-        variant = name.removeprefix("finalist-")
-        if variant not in ("native", "bf16", "int4", "qat-int4"):
-            raise ValueError("Unknown finalist")
-        folder = f"evaluations/tuning/finalist/{variant}"
-        receipt = json.loads(
-            files.contained_file(root, folder + "/receipt.json").read_bytes()
-        )
-        for key in (
-            "evaluations/tuning/finalist/selection.json",
-            "datasets/independent/teacher-labels/manifest.json",
-        ):
-            files.verify(root, [files.FileEntry(key, receipt["inputs"][key])])
-        path = folder + "/independent.npz"
-        digest = receipt["files"]["independent.npz"]
-        return files.verify(root, [files.FileEntry(path, digest)])[path]
+        return independent.finalist_trace(root, name, "independent")
     _, descriptor, _ = compare_runs.inputs(root, name)
     folder = f"evaluations/comparison/{name}"
     result = json.loads(

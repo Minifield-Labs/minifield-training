@@ -1,6 +1,7 @@
 """Conversation-clustered estimates for paired external evaluation traces."""
 
 import dataclasses
+import json
 from pathlib import Path
 import re
 from typing import Any
@@ -10,7 +11,14 @@ from numpy.typing import NDArray
 
 from examples.turn_detection import evaluate
 from examples.turn_detection import teacher_trace
+from minifield_training.artifacts import files
 
+FINALISTS = (
+    "finalist-native",
+    "finalist-bf16",
+    "finalist-int4",
+    "finalist-qat-int4",
+)
 _DRAWS = 2000
 _SEED = 43
 _NAMES = ("take_turn", "acknowledge", "other")
@@ -19,6 +27,47 @@ type Counts = NDArray[np.int64]
 type Bool = NDArray[np.bool_]
 type Codes = NDArray[np.int32]
 type Report = dict[str, Any]
+
+
+def finalist_trace(root: Path, name: str, cohort: str) -> Path:
+    """Verify the frozen scoring receipt without opening any model weights."""
+    if name not in FINALISTS or cohort not in ("independent", "challenge"):
+        raise ValueError("Unknown finalist or cohort")
+    variant = name.removeprefix("finalist-")
+    base = "evaluations/tuning/finalist"
+    folder = f"{base}/{variant}"
+    receipt = json.loads(
+        files.contained_file(root, folder + "/receipt.json").read_bytes()
+    )
+    selection = base + "/selection.json"
+    inputs = files.verify(
+        root, (files.FileEntry(k, v) for k, v in receipt["inputs"].items())
+    )
+    required = {
+        f"datasets/{source}/{part}/manifest.json"
+        for source in ("independent", "challenge")
+        for part in ("raw", "onsets", "teacher-labels", "full")
+    }
+    if selection not in inputs or not required <= inputs.keys():
+        raise ValueError("Missing finalist scoring inputs")
+    winner = json.loads(inputs[selection].read_bytes())["selected"]
+    if f"checkpoints/tuning/{winner}/adapter/config.json" not in inputs:
+        raise ValueError("Missing selected adapter identity")
+    traces = {"independent", "challenge"}
+    if variant == "native":
+        traces.add("test")
+    elif (
+        f"checkpoints/tuning/finalist/precision/{variant}/model/manifest.json"
+        not in inputs
+    ):
+        raise ValueError("Missing finalist precision identity")
+    expected = {f"{key}.{ext}" for key in traces for ext in ("npz", "json")}
+    published = files.verify(
+        root / folder,
+        (files.FileEntry(k, v) for k, v in receipt["files"].items()),
+        expected_paths=frozenset(expected | {"metrics.json"}),
+    )
+    return published[f"{cohort}.npz"]
 
 
 @dataclasses.dataclass(frozen=True)

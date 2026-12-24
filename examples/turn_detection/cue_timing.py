@@ -16,6 +16,7 @@ from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
 _VARIANTS = (*"ABCDE", "bf16", "fp8", "int8", "int4", "qat-int4")
+_CHOICES = (*_VARIANTS, *independent.FINALISTS)
 _COHORTS = ("independent", "challenge")
 _LAGS = np.arange(5)
 _PRIMARY = 3
@@ -266,20 +267,35 @@ def _score(
     return scores, (calls == target[:, None], chance[:, _PRIMARY])
 
 
-def measure(root: Path, cohort: str, variants: list[str]) -> Record:
-    """Compute one common teacher and independently paired student results."""
-    if (
-        cohort not in _COHORTS
-        or not variants
-        or not set(variants) <= set(_VARIANTS)
-    ):
-        raise ValueError("Invalid cohort or variants")
-    data = root / "datasets" / cohort
+def _verified_trace(root: Path, cohort: str, name: str) -> tuple[Path, str]:
+    if name in independent.FINALISTS:
+        path = independent.finalist_trace(root, name, cohort)
+        return path, json_io.digest_file(path)
     folder, filename, key = (
         ("comparison", "external.npz", "external")
         if cohort == "independent"
         else ("challenge", "test.npz", "test.npz")
     )
+    source = root / "evaluations" / folder / name
+    path = files.contained_file(source, filename)
+    digest = json_io.digest_file(path)
+    metrics = json.loads(
+        files.contained_file(source, "metrics.json").read_bytes()
+    )
+    if digest != metrics["sha256"][key]:
+        raise ValueError("Trace digest changed")
+    return path, digest
+
+
+def measure(root: Path, cohort: str, variants: list[str]) -> Record:
+    """Compute one common teacher and independently paired student results."""
+    if (
+        cohort not in _COHORTS
+        or not variants
+        or not set(variants) <= set(_CHOICES)
+    ):
+        raise ValueError("Invalid cohort or variants")
+    data = root / "datasets" / cohort
     result: Record = {
         "exploratory": True,
         "primary_lag": _PRIMARY,
@@ -292,14 +308,7 @@ def measure(root: Path, cohort: str, variants: list[str]) -> Record:
     teachers: dict[str, Results] = {}
     reference = None
     for name in variants:
-        source = root / "evaluations" / folder / name
-        path = files.contained_file(source, filename)
-        digest = json_io.digest_file(path)
-        metrics = json.loads(
-            files.contained_file(source, "metrics.json").read_bytes()
-        )
-        if digest != metrics["sha256"][key]:
-            raise ValueError("Trace digest changed")
+        path, digest = _verified_trace(root, cohort, name)
         result["trace_sha256"][name] = digest
         trace = independent.load(path)
         if reference is None:
@@ -329,7 +338,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--cohort", choices=_COHORTS)
-    parser.add_argument("--variant", choices=_VARIANTS, action="append")
+    parser.add_argument("--variant", choices=_CHOICES, action="append")
     args = parser.parse_args()
     variants = sorted(set(args.variant)) if args.variant else list(_VARIANTS)
     for cohort in ([args.cohort] if args.cohort else _COHORTS):

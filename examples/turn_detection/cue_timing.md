@@ -13,6 +13,21 @@ The default run reads all 10 comparison `external.npz` and challenge
 Results go to `evaluations/cue-timing/<cohort>/all.json` or a separate
 file named for the requested variants. Registered metrics remain unchanged.
 
+Request the frozen tuning finalist explicitly. This example pairs its
+native and INT4 QAT exports with B on both cohorts.
+
+```sh
+python -m examples.turn_detection.cue_timing --root "$ROOT" \
+  --variant B --variant finalist-native --variant finalist-qat-int4
+```
+
+The other choices are `finalist-bf16` and `finalist-int4`. For each
+requested export, the reader verifies the frozen selection, recorded
+input digests and output inventory in `evaluations/tuning/finalist/<variant>`.
+The two traces there are `independent.npz` and `challenge.npz`. The
+primary deadline and matching rules are shared across all models.
+Explicit requests write a separate result and leave `all.json` intact.
+
 ## Scoring
 
 The primary exploratory deadline is **+3**. It ends 960 ms after the

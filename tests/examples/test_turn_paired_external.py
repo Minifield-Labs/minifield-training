@@ -8,12 +8,65 @@ import numpy as np
 import pytest
 
 from examples.turn_detection import compare_runs
+from examples.turn_detection import independent
 from examples.turn_detection import paired_external
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
 _TRUE = [0, 3, 1, 1, 7, 0, 4]
 _EARLY = [3, 1, 1, 7, 0, 0, 3]
+
+
+def publish_finalist(root: Path, folder: Path) -> None:
+    """Add tiny stand-ins for files beside a synthetic external trace."""
+    variant = folder.name
+    selection = folder.parent / "selection.json"
+    files.write_json(selection, {"selected": "conv64"})
+    inputs = [
+        selection.relative_to(root).as_posix(),
+        "checkpoints/tuning/conv64/adapter/config.json",
+        "teacher-labels/manifest.json",
+        "evaluations/comparison/B/metrics.json",
+        "evaluations/challenge/B/metrics.json",
+        *(
+            f"datasets/{source}/{part}/manifest.json"
+            for source in ("independent", "challenge")
+            for part in ("raw", "onsets", "teacher-labels", "full")
+        ),
+    ]
+    traces = ["independent", "challenge"]
+    if variant == "native":
+        traces.append("test")
+    else:
+        packed = "checkpoints/tuning/finalist/precision"
+        inputs.append(packed + "/selection.json")
+        for key in (
+            "model/manifest.json",
+            "summary.json",
+            "evaluations/test.npz",
+        ):
+            inputs.append(f"{packed}/{variant}/{key}")
+        if variant == "bf16":
+            inputs.append(f"{packed}/{variant}/evaluations/merge.json")
+    outputs = ["metrics.json"] + [
+        f"{key}.{ext}" for key in traces for ext in ("json", "npz")
+    ]
+    for path in [
+        *(root / key for key in inputs),
+        *(folder / key for key in outputs),
+    ]:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"{}")
+    files.write_json(
+        folder / "receipt.json",
+        {
+            "inputs": {key: json_io.digest_file(root / key) for key in inputs},
+            "files": {
+                key: json_io.digest_file(folder / key) for key in outputs
+            },
+        },
+    )
 
 
 def _fixtures(root: Path, *, mismatch: bool = False) -> None:
@@ -56,18 +109,7 @@ def _fixtures(root: Path, *, mismatch: bool = False) -> None:
         )
         digest = json_io.digest_file(path)
         if finalist:
-            selection = folder.parent / "selection.json"
-            files.write_json(selection, {"selected": "conv64"})
-            inputs = {
-                selection.relative_to(root).as_posix(): json_io.digest_file(
-                    selection
-                ),
-                "datasets/independent/teacher-labels/manifest.json": manifest,
-            }
-            files.write_json(
-                folder / "receipt.json",
-                {"inputs": inputs, "files": {"independent.npz": digest}},
-            )
+            publish_finalist(root, folder)
         else:
             _, descriptor, _ = compare_runs.inputs(root, "E")
             descriptor.parent.mkdir(parents=True)
@@ -143,3 +185,12 @@ def test_reject_timeline_and_bytes(tmp_path: Path) -> None:
     path.write_bytes(b"tampered")
     with pytest.raises(ValueError, match="SHA-256"):
         paired_external.compare(tmp_path, "E", "finalist-native")
+
+
+def test_reject_changed_finalist_inputs(tmp_path: Path) -> None:
+    """Bind the frozen selection and both cohort inventories to the receipt."""
+    _fixtures(tmp_path)
+    selection = tmp_path / "evaluations/tuning/finalist/selection.json"
+    files.write_json(selection, {"selected": "another"})
+    with pytest.raises(ValueError, match="SHA-256"):
+        independent.finalist_trace(tmp_path, "finalist-native", "challenge")
