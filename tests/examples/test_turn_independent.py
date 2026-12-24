@@ -8,6 +8,9 @@ import numpy as np
 import pytest
 
 from examples.turn_detection import independent
+from examples.turn_detection import teacher_trace
+from minifield_training.artifacts import files
+from minifield_training.core import json_io
 
 
 def _example(path: Path, **overrides: Any) -> Path:
@@ -106,3 +109,82 @@ def test_reject_contamination(
     """Reject ordinary runs, invalid pairs, false labels and malformed data."""
     with pytest.raises(ValueError):
         independent.measure(_example(tmp_path / "test.npz", **change))
+
+
+def _targets(path: Path, targets: Path, *, issue: str = "") -> None:
+    hashes = {}
+    with np.load(path, allow_pickle=False) as trace:
+        reference = np.asarray(trace["teacher_logits"])
+        for i, name in enumerate(np.asarray(trace["sessions"]).tolist()):
+            if issue == "inventory" and i == 0:
+                continue
+            key = f"test/{name}.npz"
+            (targets / key).parent.mkdir(parents=True, exist_ok=True)
+            decoded: np.typing.NDArray[np.int32] = np.full(4, i, np.int32)
+            logits = reference[i * 4 : i * 4 + 4]
+            if issue == "logits":
+                logits = logits + 1
+            elif issue == "shape":
+                decoded = decoded[:, None]
+            elif issue == "range":
+                decoded[2] = 8
+            np.savez(
+                targets / key,
+                logits=logits,
+                decoded=decoded.astype(float) if issue == "float" else decoded,
+            )
+            hashes[key] = json_io.digest_file(targets / key)
+    files.write_json(targets / "manifest.json", hashes)
+
+
+def test_decoded_alignment(tmp_path: Path) -> None:
+    """Read in trace order and score both references on identical cues."""
+    path = _example(tmp_path / "test.npz")
+    targets = tmp_path / "teacher-labels"
+    _targets(path, targets)
+    actual = teacher_trace.decoded(path, targets, evaluation_only=True)
+    np.testing.assert_array_equal(actual, np.repeat(np.arange(6), 4))
+    assert actual.dtype == np.int32
+    raw = independent.measure(path)["corpora"]["turn"]["annotated"]
+    adjusted = independent.measure(path, decoded=targets)
+    events = adjusted["corpora"]["turn"]["annotated"]
+    assert events["student"] == raw["student"]
+    assert events["teacher"] != raw["teacher"]
+    assert events["paired"]["teacher"] == 0.25
+    assert events["paired"]["student"] == 0.5
+    assert events["paired"]["student_minus_teacher"] == 0.25
+    assert events["steps"] == raw["steps"]
+
+
+def test_decoded_full_inventory(tmp_path: Path) -> None:
+    """Read exactly the held-out subset of a three-split target cache."""
+    path = _example(tmp_path / "test.npz")
+    targets = tmp_path / "labels"
+    _targets(path, targets)
+    manifest = targets / "manifest.json"
+    hashes = json.loads(manifest.read_bytes())
+    for split in ("train", "validation"):
+        key = f"{split}/other.npz"
+        (targets / split).mkdir()
+        np.savez(targets / key, dummy=np.arange(1))
+        hashes[key] = json_io.digest_file(targets / key)
+    files.write_json(manifest, hashes)
+    with pytest.raises(ValueError):
+        teacher_trace.decoded(path, targets, evaluation_only=True)
+    actual = teacher_trace.decoded(path, targets, evaluation_only=False)
+    np.testing.assert_array_equal(actual, np.repeat(np.arange(6), 4))
+    (targets / "test" / ("turn-" + "a" * 24 + ".npz")).write_bytes(b"tamper")
+    with pytest.raises(ValueError):
+        teacher_trace.decoded(path, targets, evaluation_only=False)
+
+
+@pytest.mark.parametrize(
+    "issue", ["inventory", "logits", "shape", "range", "float"]
+)
+def test_invalid_decoded(tmp_path: Path, issue: str) -> None:
+    """Reject a mismatched session set, shifted raw scores or invalid codes."""
+    path = _example(tmp_path / "test.npz")
+    targets = tmp_path / "labels"
+    _targets(path, targets, issue=issue)
+    with pytest.raises(ValueError, match="Decoded"):
+        independent.measure(path, decoded=targets)

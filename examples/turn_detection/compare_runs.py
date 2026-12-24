@@ -97,6 +97,13 @@ def verify(root: Path, result: Report, source: Report) -> None:
     """Check saved source identity and every referenced trace."""
     if source != result["source"]:
         raise ValueError("Comparison source changed")
+    if result.get("independent_decoded") is not None:
+        manifest = root / "datasets/independent/teacher-labels/manifest.json"
+        if (
+            result["decoded_manifest_sha256"] != json_io.digest_file(manifest)
+            or result["decoded_trace_sha256"] != result["sha256"]["external"]
+        ):
+            raise ValueError("Decoded evaluation inputs changed")
     for key, path in result["paths"].items():
         if (
             json_io.digest_file(files.contained_file(root, path))
@@ -136,6 +143,7 @@ def compare(root: Path, variant: str, *, external: bool = False) -> Report:
             "replay": replayed,
             "decisions": decisions.measure(model, weights[0], weights[2]),
             "independent": None,
+            "independent_decoded": None,
         }
         files.write_json(output, result)
     if external and result["independent"] is None:
@@ -154,6 +162,17 @@ def compare(root: Path, variant: str, *, external: bool = False) -> Report:
         result["paths"]["external"] = path.relative_to(root).as_posix()
         result["sha256"]["external"] = json_io.digest_file(path)
         result["external_cache_sha256"] = digest
+        files.write_json(output, result)
+    if external and result.get("independent_decoded") is None:
+        targets = root / "datasets/independent/teacher-labels"
+        trace = files.contained_file(root, result["paths"]["external"])
+        result["independent_decoded"] = independent.measure(
+            trace, decoded=targets
+        )
+        result["decoded_manifest_sha256"] = json_io.digest_file(
+            targets / "manifest.json"
+        )
+        result["decoded_trace_sha256"] = result["sha256"]["external"]
         files.write_json(output, result)
     return result
 

@@ -38,3 +38,18 @@ cues are omitted for that metric, and `supported_draws` reports the count.
 A missing denominator yields null. Fewer than 2 contributing conversations
 give no interval. Estimates from small samples can be unstable, and shared
 speakers across conversations may add dependence outside these clusters.
+
+## Raw and decoded references
+
+`independent.measure(path)` compares the student's top class with the
+teacher's top class at each step. To compare the same student predictions
+against the teacher's decoded sequence, pass
+`decoded=extra / "teacher-labels"`. The annotated comparisons keep the
+same human labels and paired conversation bootstrap. A decoded comparison
+includes the teacher's stateful decision rules on its side only.
+
+`teacher_trace.decoded(path, targets, evaluation_only=True)` checks the
+test-only manifest and requires every perspective exactly once. It checks
+each recording's raw logits against its span in the trace and returns
+the signed int32 decoded vector in trace order. Use `evaluation_only=False`
+for the original 3-split cache. Both modes require the full test inventory.

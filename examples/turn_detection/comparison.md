@@ -41,3 +41,12 @@ External scores use the same mel path for all models. The native test
 replay for B, C and D retains separate adapters. Inspect the BF16
 [merge control](precision.md#bf16-merge-control) to quantify differences
 for the selected precision candidate.
+
+With `--external`, `independent` uses raw teacher predictions and
+`independent_decoded` uses the stateful teacher predictions from
+`datasets/independent/teacher-labels/test`. The student predictions and
+human labels stay fixed. Both reports use [the same schema](independent.md).
+The decoded result records the teacher manifest and external trace digests
+in `decoded_manifest_sha256` and `decoded_trace_sha256`. Repeating an older
+raw-only comparison with `--external` adds those measurements from the
+saved trace without running the student again.

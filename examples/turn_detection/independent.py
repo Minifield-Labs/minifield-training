@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from examples.turn_detection import evaluate
+from examples.turn_detection import teacher_trace
 
 _DRAWS = 2000
 _SEED = 43
@@ -223,9 +224,14 @@ def _corpus(trace: _Trace, recordings: dict[str, list[slice]]) -> Report:
     }
 
 
-def measure(path: Path) -> Report:
+def measure(path: Path, *, decoded: Path | None = None) -> Report:
     """Compare both models on matched test steps and resample whole pairs."""
     trace = _load(path)
+    if decoded is not None:
+        trace = dataclasses.replace(
+            trace,
+            teacher=teacher_trace.decoded(path, decoded, evaluation_only=True),
+        )
     return {
         "bootstrap": {
             "unit": "conversation",

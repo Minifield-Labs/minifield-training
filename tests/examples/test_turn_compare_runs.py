@@ -14,6 +14,7 @@ from examples.turn_detection import series
 from examples.turn_detection import train_data
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
+from minifield_training.core import json_io
 
 
 def _trace(path: Path) -> None:
@@ -59,6 +60,18 @@ def test_incremental_comparison(
     assert result["replay"]["actions"]["respond/matched"] == 1
     assert result["paths"]["test"] == path.relative_to(tmp_path).as_posix()
     assert result["decisions"]["correct"] == 43
+    targets = tmp_path / "datasets/independent/teacher-labels"
+    (targets / "test").mkdir(parents=True)
+    hashes = {}
+    for suffix, codes in (("", [1, 7]), ("--1", [3, 4])):
+        key = "test/turn-" + "a" * 24 + suffix + ".npz"
+        np.savez(
+            targets / key,
+            logits=np.eye(8, dtype=np.float32)[codes],
+            decoded=np.asarray([0, 0], np.int32),
+        )
+        hashes[key] = json_io.digest_file(targets / key)
+    files.write_json(targets / "manifest.json", hashes)
     folder = tmp_path / "evaluations/comparison" / variant
     monkeypatch.setattr(
         decisions, "measure", lambda *a: pytest.fail("Rerouted")
@@ -69,8 +82,15 @@ def test_incremental_comparison(
     )
     result = compare_runs.compare(tmp_path, variant, external=True)
     assert result["independent"]["corpora"]["turn"]["annotated"]["steps"] == 2
+    decoded = result["independent_decoded"]["corpora"]["turn"]
+    assert decoded["annotated"]["paired"]["teacher"] == 0
+    assert decoded["annotated"]["paired"]["student"] == 1
+    assert result["decoded_trace_sha256"] == result["sha256"]["external"]
     assert json.loads((folder / "metrics.json").read_bytes()) == result
     monkeypatch.setattr(precision, "score", lambda *a: pytest.fail("Rescored"))
+    assert compare_runs.compare(tmp_path, variant, external=True) == result
+    legacy = {k: v for k, v in result.items() if "decoded" not in k}
+    files.write_json(folder / "metrics.json", legacy)
     assert compare_runs.compare(tmp_path, variant, external=True) == result
     path.write_bytes(b"changed")
     with pytest.raises(ValueError, match="trace changed"):
