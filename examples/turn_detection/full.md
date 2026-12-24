@@ -18,6 +18,13 @@ statistics for each leading layer. The peak learning rate defaults to
 `1e-5` with 3% warmup and cosine decay. Each optimizer shape compiles
 separately from backpropagation to keep temporary buffers small.
 
+Each loss event in `events.jsonl` includes `updates_per_second` averaged
+from the start of this epoch or its resume point. It includes compilation
+and excludes batch loading, logging, validation and checkpoint writes.
+`--trace-phases` synchronizes both phases and adds `gradient_seconds` and
+`optimizer_seconds` per update. The optimizer timing includes scheduling
+and finiteness checks. Use the second and later updates for warm timings.
+
 ## Checkpoints
 
 Each epoch and each interrupted schedule capped by `--max-steps` writes

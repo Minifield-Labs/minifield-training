@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 from pathlib import Path
+import time
 
 import jax
 import jax.numpy as jnp
@@ -72,6 +73,13 @@ class _Plan:
         return metrics[self.metric]
 
 
+def _wait(*groups: types.Parameters) -> None:
+    """Synchronize traced phases without copying tensors to the host."""
+    for group in groups:
+        for array in group.values():
+            array.block_until_ready()
+
+
 def _advance(
     plan: _Plan, state: adafactor.State, step: int, end: int
 ) -> adafactor.State:
@@ -81,24 +89,43 @@ def _advance(
     )
     total = plan.epochs * plan.size
     rates = schedule.WarmupCosine(int(0.03 * total), total)
+    start_step = step
+    elapsed = 0.0
     for update in batches:
+        timings: dict[str, float] = {}
         batch = {k: v[0] for k, v in update.microbatches.items()}
         if plan.trace:
             plan.report(step=step, phase="gradient")
+        started = time.perf_counter()
         loss, gradients = plan.gradient(state.params, batch)
         value = float(loss)
         if not np.isfinite(value):
             raise FloatingPointError("Non-finite full-model loss")
         if plan.trace:
+            _wait(gradients)
+            timings["gradient_seconds"] = time.perf_counter() - started
             plan.report(step=step, phase="optimizer")
+            started = time.perf_counter()
         rate = rates.factor(jnp.asarray(step)) * plan.learning_rate
         state = adafactor.advance(
             state, gradients, step, rate, plan.seed, consume_gradients=True
         )
         del gradients
+        if plan.trace:
+            _wait(*state)
+            timings["optimizer_seconds"] = time.perf_counter() - started
+            elapsed += sum(timings.values())
+        else:
+            elapsed += time.perf_counter() - started
         step += 1
         if plan.trace or step % 10 == 0 or step == end:
-            plan.report(step=step, loss=value, learning_rate=float(rate))
+            plan.report(
+                step=step,
+                loss=value,
+                learning_rate=float(rate),
+                updates_per_second=(step - start_step) / elapsed,
+                **timings,
+            )
         if step == end:
             break
     if step != end:

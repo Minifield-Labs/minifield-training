@@ -57,6 +57,7 @@ def test_full_cpu_probe_and_resume(tmp_path: Path) -> None:
             platform="cpu",
             smoke=True,
             max_steps=limit,
+            trace_phases=limit is not None,
         )
 
     assert run(1) is None
@@ -67,4 +68,16 @@ def test_full_cpu_probe_and_resume(tmp_path: Path) -> None:
         (tmp_path / "selected.json").read_text(encoding="utf-8")
     )
     assert report["selected_step"] == 2
+    probe, resumed = [
+        event
+        for line in (tmp_path / "events.jsonl").read_text().splitlines()
+        if "loss" in (event := json.loads(line))
+    ]
+    assert probe["gradient_seconds"] > 0 and probe["optimizer_seconds"] > 0
+    assert probe["updates_per_second"] == pytest.approx(
+        1 / (probe["gradient_seconds"] + probe["optimizer_seconds"])
+    )
+    assert resumed["updates_per_second"] > 0
+    assert "gradient_seconds" not in resumed
+    assert "optimizer_seconds" not in resumed
     assert (tmp_path / "evaluations/adapted-test.json").is_file()
