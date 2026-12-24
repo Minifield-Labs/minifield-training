@@ -116,6 +116,8 @@ It reads `teacher-labels` and records both teacher references under
 `evaluations/replay`. The final cell displays the raw and decoded agreement
 scores and their action counts. The complete experiment saves both
 references for all 10 models under `evaluations/comparison/held-out.json`.
+The saved reports include [one-step timing differences](evaluation.md)
+and premature responses grouped by the teacher's state.
 
 After the rank-32 test and independent sample are present, select
 `tpu-research` on a single TPU. This stage resumes C, D and E, fixes the
