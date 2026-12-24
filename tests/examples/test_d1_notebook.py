@@ -273,7 +273,7 @@ def test_optional_launchers_leave_tpu_free() -> None:
             sys.executable,
             "-c",
             "from examples.turn_detection import "
-            "all_cache, expand_cache, finalist, tuning",
+            "all_cache, all_eval, expand_cache, finalist, tuning",
         ],
         env={**os.environ, "JAX_PLATFORMS": "unavailable_for_launcher"},
         check=True,
@@ -414,6 +414,7 @@ def test_diagnostics(
         "tpu-all-cache",
         "tpu-all-pilot",
         "tpu-all-train",
+        "tpu-all-eval",
     ),
 )
 def test_stage_boundaries(
@@ -441,6 +442,12 @@ def test_stage_boundaries(
         adapter = variables["OUTPUT"] / "adapter"
         adapter.mkdir(parents=True)
         (adapter / "model.safetensors").touch()
+    if stage == "tpu-all-eval":
+        output = root / "checkpoints/full-all/one-epoch"
+        (output / "evaluations").mkdir(parents=True)
+        (output / "selected.json").touch()
+        for suffix in ("json", "npz"):
+            (output / f"evaluations/adapted-test.{suffix}").touch()
     sentinel = "synthetic-credential"
     colab = SimpleNamespace(drive=None, userdata={"HF_TOKEN": sentinel})
     monkeypatch.setitem(sys.modules, "google", SimpleNamespace(colab=colab))
@@ -512,11 +519,13 @@ def test_stage_boundaries(
             "tpu-all-pilot",
             "tpu-all-train",
             "tpu-all-cache",
+            "tpu-all-eval",
         )
         assert kw["env"].get("TURN_MAX_RSS_GIB") == ("35" if nested else None)
         module = {
             "data-all": "all_corpora",
             "tpu-all-cache": "all_cache",
+            "tpu-all-eval": "all_eval",
             "data-expansion": "expansion",
             "tpu-expand": "expand_cache",
             "tpu-tuning": "tuning",
@@ -528,6 +537,13 @@ def test_stage_boundaries(
                 f"examples.turn_detection.{module}",
                 "--root",
                 str(root),
+            ]
+        if stage == "tpu-all-eval":
+            assert args[6:] == [
+                "--run",
+                "one-epoch",
+                "--revision",
+                variables["REVISION"],
             ]
         if stage == "tpu-all-cache":
             assert args[-4:] == [
@@ -695,6 +711,9 @@ def test_full_train_controls(tmp_path: Path) -> None:
     directory.mkdir(parents=True)
     (directory / "selected.json").touch()
     assert launch() == (*train, "--test")
+    variables["STAGE"] = "tpu-all-eval"
+    with pytest.raises(RuntimeError, match="ALL_ACTION=test"):
+        launch()
     variables["STAGE"] = "tpu-all-pilot"
     first, second = launch(), launch()
     assert first != second

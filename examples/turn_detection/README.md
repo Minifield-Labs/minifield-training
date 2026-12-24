@@ -129,6 +129,7 @@ probe and both external sample manifests.
 | `tpu-all-cache` | TPU | Generate teacher targets and mels, then publish `datasets/all/full` with original validation and test entries |
 | `tpu-all-pilot` | TPU | Trace 3 updates on the original `datasets/full` in a fresh `runs/full-pilot-r<rows>-<timestamp>` |
 | `tpu-all-train` | TPU | Train all layers on `datasets/all/full` in `checkpoints/full-all/<ALL_RUN>` |
+| `tpu-all-eval` | TPU | [Compare held-out predictions](all_eval.md) in `evaluations/full-all/<ALL_RUN>` |
 
 `ALL_MAX_BATCHES=1` stages the first batch. This limit counts from the
 start of the plan. Set it to 0 to finish all batches, reusing completed
@@ -147,6 +148,15 @@ Choose a run name in `ALL_RUN` and keep the same schedule across resumes.
 In `tpu-all-train`, `ALL_ACTION=probe` traces up to 2 additional updates
 and saves progress. Set it to `train` to resume and select by validation
 macro F1. After `selected.json` exists, use `test` for held-out evaluation.
+
+For the optional external comparison, keep the same `ALL_RUN` and select
+`tpu-all-eval` after testing. Keep the original B traces and both frozen
+external cohorts available. This stage uses the selected checkpoint and
+writes test, independent and challenge traces, metrics and a receipt
+under the evaluation directory for that run. For optional CPU checks,
+use `full-all-<ALL_RUN>` as the variant in [cue timing](cue_timing.md)
+and as the second model in a [paired comparison](paired_external.md)
+with E.
 
 ## Resume the complete comparison
 
