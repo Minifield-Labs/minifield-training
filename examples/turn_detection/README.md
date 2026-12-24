@@ -73,7 +73,8 @@ The [training guide](training.md) describes the rank-32 recipe and
 checkpoint identities. Keep the same device count for probe and resume.
 The rank selector changes the adapter size and run directory together.
 
-Only `tpu-probe` passes `--trace-phases`. Check its Drive log to see
+For the single-rank workflow, `tpu-probe` passes `--trace-phases`.
+Check its Drive log to see
 which phase was compiling or running if an update stalls. The probe
 waits for the device between phases. Measure throughput in `tpu-train`,
 which resumes the checkpoint with tracing off.
@@ -135,11 +136,17 @@ same revision and stage to continue interrupted work. Keep the original
 Drive root intact across sessions. Only the data stages can read the
 Hugging Face secret. The TPU stages operate on local or mounted files.
 
-### Optional host memory cutoff
+### Host memory cutoff
 
-On Linux, set `os.environ["TURN_MAX_RSS_GIB"] = "35"` in the notebook
-before launching the research or series command. Once per second the
-launcher reads each direct child's `VmRSS` from `/proc`. Above 35 GiB it
+Colab defaults to a 35 GiB host memory limit for children launched by
+`tpu-extend`, `tpu-research`, `tpu-challenge`, `tpu-expand` and
+`tpu-tuning`. Set `os.environ["TURN_MAX_RSS_GIB"]` before launching a
+stage to override it. The notebook sets the default only in the launcher
+environment. Command-line runs outside the notebook opt in by setting
+the same variable on Linux.
+
+Once per second the launcher reads each direct child's `VmRSS` from
+`/proc`. Above the configured limit it
 stops that child, waits up to 5 seconds, then kills it if still running.
 The stage reports the PID and measured RSS and exits with an error.
 Rerun from the last saved checkpoint after addressing memory pressure.
@@ -149,8 +156,7 @@ Linux can drop `VmRSS` while a child exits. The launcher waits up to
 missing reading stops the child and reports the monitoring error.
 
 This sampled cutoff tracks one process's resident host memory. Other
-processes and device memory are outside its scope. Leave the variable
-unset for the default unmonitored launch.
+processes and device memory are outside its scope.
 
 ### Independent annotation checks
 
@@ -180,6 +186,34 @@ using the same teacher and 320 ms onset rules. It writes
 `evaluations/challenge/report.md` and `summary.json`. Interpret the
 class recalls within the sampled conversations. Keep the two reports
 separate because the challenge deliberately samples frequent interruptions.
+
+## Optional validation trials
+
+After `tpu-research` and `tpu-challenge`, choose `tpu-tuning` to compare
+new adapters with rank 32 on the original validation timeline. The
+notebook passes the checkout revision to the launcher. Use the same
+revision when resuming a trial.
+
+Set `TUNING_TRIALS` to distinct names separated by commas. The default
+`attention64,conv64` compares projection placement. Choose `all128` or
+`all256` for higher ranks, `lr32` for a lower learning rate or `rare32`
+for more exposure to rare states. Set `TUNING_PROBE_ONLY` to run just
+2 updates for each new trial. Clear it to resume. The 2 higher ranks
+probe automatically before training.
+
+The `expanded32` and `expanded-rare32` trials need 2 extra stages.
+
+1. Select `data-expansion` on CPU. The notebook passes the same Colab
+   secret on standard input to sample [24 more conversations](expansion.md)
+   with seed 61. Both perspectives go into the training split.
+2. Select `tpu-expand` on TPU to [label and cache](expand_cache.md)
+   the sample under `datasets/expansion` on Drive. This builds the
+   combined caches in `/content/expanded`. Rerun this stage after a
+   runtime reset to restore scratch before tuning.
+
+The notebook passes the combined cache only when a selected trial uses
+the extra data. Each trial writes to `checkpoints/tuning/<name>` and
+saves its paired comparison in `evaluations/tuning/<name>.json`.
 
 ## Standalone GPU stages
 

@@ -1,6 +1,7 @@
 """Run every Colab stage against isolated synthetic setup boundaries."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -265,6 +266,58 @@ def test_revision_field_requires_full_commit() -> None:
         exec(settings.replace(line, 'REVISION = "../main"'), {})
 
 
+def test_optional_launchers_leave_tpu_free() -> None:
+    """The cache and tuning launchers must import without acquiring devices."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from examples.turn_detection import expand_cache, tuning",
+        ],
+        env={**os.environ, "JAX_PLATFORMS": "unavailable_for_launcher"},
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("names", ["", "attention64,attention64", "--test"])
+def test_tuning_rejects_invalid_trials(names: str) -> None:
+    """Reject empty, repeated or unknown trial names before checkout."""
+    settings = _cells()[0].replace(
+        'STAGE = "cpu-smoke"', 'STAGE = "tpu-tuning"'
+    )
+    with pytest.raises(ValueError, match="distinct trial"):
+        # pylint: disable-next=exec-used
+        exec(settings.replace("attention64,conv64", names), {})
+
+
+def test_expanded_probe(tmp_path: Path) -> None:
+    """Only expanded trials need the extra cache in this runtime."""
+    cells = _cells()
+    settings, training = cells[0], cells[-2]
+    settings = settings.replace('STAGE = "cpu-smoke"', 'STAGE = "tpu-tuning"')
+    settings = settings.replace("attention64,conv64", "rare32, expanded-rare32")
+    commands: list[tuple[str, ...]] = []
+    variables: dict[str, Any] = {
+        "run": lambda *args: commands.append(tuple(map(str, args)))
+    }
+    # pylint: disable-next=exec-used
+    exec(settings, variables)
+    variables.update(HOST=tmp_path, TUNING_PROBE_ONLY=True)
+    # pylint: disable-next=exec-used
+    exec(training, variables)
+    assert len(commands) == 1
+    command = commands[0]
+    assert command[-7:] == (
+        "--trial",
+        "rare32",
+        "--trial",
+        "expanded-rare32",
+        "--combined",
+        str(tmp_path / "expanded"),
+        "--probe-only",
+    )
+
+
 @pytest.mark.parametrize(
     "stage",
     (
@@ -288,6 +341,9 @@ def test_revision_field_requires_full_commit() -> None:
         "tpu-challenge",
         "replay",
         "tpu-research",
+        "data-expansion",
+        "tpu-expand",
+        "tpu-tuning",
     ),
 )
 def test_stage_boundaries(
@@ -320,6 +376,7 @@ def test_stage_boundaries(
     monkeypatch.setitem(sys.modules, "google", SimpleNamespace(colab=colab))
     monkeypatch.setitem(sys.modules, "google.colab", colab)
     monkeypatch.setenv("HF_TOKEN", "ambient")
+    monkeypatch.delenv("TURN_MAX_RSS_GIB", raising=False)
     calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def capture(command: list[object], **kwargs: Any) -> None:
@@ -361,6 +418,8 @@ def test_stage_boundaries(
     assert any("--reinstall-package" in call for call, _ in calls)
     preflight, options = invoked.pop(0)
     assert options.get("input") is None and "HF_TOKEN" not in options["env"]
+    assert "TURN_MAX_RSS_GIB" not in options["env"]
+    assert "TURN_MAX_RSS_GIB" not in os.environ
     compile(preflight[preflight.index("-c") + 1], "preflight", "exec")
     assert len(invoked) == (2 if stage in ("cpu-smoke", "tpu-smoke") else 1)
     for args, kw in invoked:
@@ -369,6 +428,42 @@ def test_stage_boundaries(
         assert (kw.get("input") == sentinel) == stage.startswith("data")
         tpu = stage.startswith(("tpu", "teacher", "features"))
         assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == tpu
+        nested = stage in (
+            "tpu-extend",
+            "tpu-research",
+            "tpu-challenge",
+            "tpu-expand",
+            "tpu-tuning",
+        )
+        assert kw["env"].get("TURN_MAX_RSS_GIB") == ("35" if nested else None)
+        module = {
+            "data-expansion": "expansion",
+            "tpu-expand": "expand_cache",
+            "tpu-tuning": "tuning",
+        }.get(stage)
+        if module:
+            assert preflight[-1] == module
+            assert args[3:6] == [
+                f"examples.turn_detection.{module}",
+                "--root",
+                str(root),
+            ]
+        if stage == "tpu-expand":
+            assert args[-4:] == [
+                "--runtime-sha256",
+                "b" * 64,
+                "--output",
+                str(tmp_path / "expanded"),
+            ]
+        if stage == "tpu-tuning":
+            assert args[-6:] == [
+                "--revision",
+                variables["REVISION"],
+                "--trial",
+                "attention64",
+                "--trial",
+                "conv64",
+            ]
         assert ("--runtime" in args) == stage.startswith("teacher")
         if stage.startswith("teacher"):
             runtime = root / "models/tpu_teacher-bbbbbbbbbbbb.zip"
@@ -377,7 +472,10 @@ def test_stage_boundaries(
             assert args[args.index("--runtime-sha256") + 1] == "b" * 64
         if stage == "tpu-challenge":
             assert args[args.index("--challenge-sha256") + 1] == "b" * 64
-        if stage.startswith("data-"):
+        if stage == "data-expansion":
+            assert args[-4:] == ["--count", "24", "--seed", "61"]
+            assert "HF_HUB_OFFLINE" not in kw["env"]
+        elif stage.startswith("data-"):
             assert (
                 args[args.index("examples.turn_detection.extra_corpora") + 1]
                 == stage.split("-")[1]
