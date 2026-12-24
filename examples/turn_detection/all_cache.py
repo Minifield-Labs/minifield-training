@@ -3,7 +3,9 @@
 import argparse
 from concurrent import futures
 import dataclasses
+import errno
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -81,6 +83,27 @@ def _holdouts(data: Path, recipe: str) -> dict[str, str]:
     return held
 
 
+def _stage_file(source: Path, target: Path) -> Path:
+    """Sync an unpublished sibling. Retry only a pre-intent partial copy."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_suffix(".part")
+    if target.exists() or target.is_symlink() or staged.is_symlink():
+        raise ValueError(f"Unexpected cache destination: {target}")
+    staged.unlink(missing_ok=True)
+    with source.open("rb") as local, staged.open("xb") as output:
+        shutil.copyfileobj(local, output, length=1024**2)
+        output.flush()
+        try:
+            os.fsync(output.fileno())
+        except OSError as error:
+            # Some mounted filesystems don't implement fsync.
+            if error.errno not in (errno.ENOSYS, errno.ENOTSUP, errno.EINVAL):
+                raise
+    if staged.stat().st_size != source.stat().st_size:
+        raise ValueError(f"Incomplete cache copy: {target}")
+    return staged
+
+
 @dataclasses.dataclass(frozen=True)
 class _Cache:
     """Bind each stream transaction to a fixed input plan and teacher."""
@@ -91,35 +114,37 @@ class _Cache:
     filters: prepare.Samples
     recipe: str
 
-    def finish(self, key: str) -> Record:
-        """Complete interrupted renames before publishing the receipt last."""
-        pending = self.folder / "pending"
+    def commit(self, key: str, path: Path, *, legacy: bool = False) -> None:
+        """Finish an interrupted transaction without replacing a final file."""
+        row = json.loads(path.read_bytes())
         receipt = self.folder / "receipts" / (Path(key).stem + ".json")
-        path = pending / "receipt.json"
-        if path.is_file():
-            row = json.loads(path.read_bytes())
-            if (
-                receipt.exists()
-                or row["key"] != key
-                or row["plan"] != self.digest
-            ):
-                raise ValueError("Unexpected pending cache transaction")
-            for kind in _OUTPUTS:
-                staged = pending / f"{kind}.npz"
-                target = self.folder / kind / key
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if staged.exists():
-                    if target.exists():
-                        raise ValueError("Untracked session already present")
-                    staged.rename(target)
-            receipt.parent.mkdir(exist_ok=True)
-            path.rename(receipt)
-            pending.rmdir()
-        saved: Record = json.loads(
-            files.contained_file(
-                self.folder, "receipts/" + receipt.name
-            ).read_bytes()
-        )
+        if (
+            receipt.exists()
+            or receipt.is_symlink()
+            or row["key"] != key
+            or row["plan"] != self.digest
+        ):
+            raise ValueError("Unexpected pending cache transaction")
+        for kind in _OUTPUTS:
+            target = self.folder / kind / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staged = (
+                path.parent / f"{kind}.npz"
+                if legacy
+                else target.with_suffix(".part")
+            )
+            if staged.is_symlink() or target.is_symlink():
+                raise ValueError("Unsafe staged cache file")
+            if staged.exists():
+                if target.exists():
+                    raise ValueError("Untracked session already present")
+                staged.rename(target)
+        self.check(key, row)
+        receipt.parent.mkdir(exist_ok=True)
+        path.rename(receipt)
+
+    def check(self, key: str, saved: Record) -> None:
+        """Verify a transaction against current storage before publication."""
         if (
             saved["key"] != key
             or saved["plan"] != self.digest
@@ -141,6 +166,14 @@ class _Cache:
                 != saved.get("stream_sha256")
             ):
                 raise ValueError("Changed stream metadata")
+
+    def finish(self, key: str) -> Record:
+        """Verify an existing receipt and its files."""
+        receipt = "receipts/" + Path(key).stem + ".json"
+        saved: Record = json.loads(
+            files.contained_file(self.folder, receipt).read_bytes()
+        )
+        self.check(key, saved)
         return saved
 
     def extract(
@@ -149,7 +182,7 @@ class _Cache:
         row: Record,
         engine: Any,
         store: prelabel.Store | None = None,
-    ) -> None:
+    ) -> Record:
         """Supervise and stage a single verified microphone perspective."""
         key = session.key
         size = len(session.playing)
@@ -167,11 +200,8 @@ class _Cache:
             or not np.isfinite(mel).all()
         ):
             raise ValueError("Invalid full mel cache")
-        with (
-            tempfile.TemporaryDirectory(dir=self.folder) as tmp,
-            tempfile.TemporaryDirectory() as local,
-        ):
-            staging = Path(tmp) / "stream"
+        with tempfile.TemporaryDirectory() as local:
+            staging = Path(local)
             targets = staging / f"{_LABELS}.npz"
             full = Path(local) / f"{_FULL}.npz"
             prepare.save_session(targets, session.identity, teacher)
@@ -201,23 +231,25 @@ class _Cache:
                 if not np.array_equal(logits, teacher["logits"]):
                     raise ValueError("Stored supervision changed")
                 info = full_blocks.stream_info(full, digest, logits)
-            destination = staging / full.name
-            shutil.copyfile(full, destination)
-            if destination.stat().st_size != full.stat().st_size:
-                raise ValueError("Incomplete mel copy")
-            files.write_json(
-                staging / "receipt.json",
-                {
-                    "plan": self.digest,
-                    "key": key,
-                    _LABELS: teacher_hash,
-                    _FULL: digest,
-                    "bytes": full.stat().st_size,
-                    "stream": info,
-                    "stream_sha256": full_blocks.metadata_digest(info),
-                },
-            )
-            staging.rename(self.folder / "pending")
+            receipt = {
+                "plan": self.digest,
+                "key": key,
+                _LABELS: teacher_hash,
+                _FULL: digest,
+                "bytes": full.stat().st_size,
+                "stream": info,
+                "stream_sha256": full_blocks.metadata_digest(info),
+            }
+            path = staging / "receipt.json"
+            files.write_json(path, receipt)
+            intent = self.folder / "receipts" / (Path(key).stem + ".intent")
+            if intent.exists() or intent.is_symlink():
+                raise ValueError("Unexpected unfinished transaction")
+            for kind in _OUTPUTS:
+                _stage_file(staging / f"{kind}.npz", self.folder / kind / key)
+            _stage_file(path, intent).rename(intent)
+            self.commit(key, intent)
+            return receipt
 
 
 def _setup(root: Path, runtime: str) -> tuple[_Cache, Record, dict[str, str]]:
@@ -302,9 +334,8 @@ def _produce(
             session = pending.result()
             if i + 1 < len(jobs):
                 pending = worker.submit(load, jobs[i + 1])
-            cache.extract(session, record, engine, store)
+            receipts[key] = cache.extract(session, record, engine, store)
             del session
-            receipts[key] = cache.finish(key)
             steps += record["steps"]
             if i + 1 < len(jobs) and jobs[i + 1][0] == index:
                 continue
@@ -333,17 +364,7 @@ def stage(
     expected = set(sample["raw_files"])
     if {Path(k).stem for k in held} & {Path(k).stem for k in expected}:
         raise ValueError("Training and held-out recording IDs overlap")
-    pending = folder / "pending"
-    if pending.exists():
-        if (pending / "receipt.json").exists():
-            row = json.loads(
-                files.contained_file(pending, "receipt.json").read_bytes()
-            )
-            if row["key"] not in expected:
-                raise ValueError("Unexpected pending stream")
-            cache.finish(row["key"])
-        else:
-            pending.rmdir()
+    _recover(cache, expected)
     manifests: dict[str, dict[str, str]] = {_LABELS: {}, _FULL: held.copy()}
     # Use directory listings instead of probing 3 missing paths per new key.
     done = {f"train/{p.stem}.npz" for p in (folder / "receipts").glob("*.json")}
@@ -366,6 +387,14 @@ def stage(
         _publish(folder / _LABELS / "parity.json", engine.report)
         print("Teacher parity passed", flush=True)
         _produce(cache, sample, jobs, receipts, engine, store)
+        for key, receipt in receipts.items():
+            if cache.finish(key) != receipt:
+                raise ValueError(f"Receipt changed during extraction: {key}")
+        for key in held:
+            copied = files.contained_file(folder / _FULL, key)
+            original = files.contained_file(folder.parent / _FULL, key)
+            if copied.stat().st_size != original.stat().st_size:
+                raise ValueError(f"Truncated holdout: {key}")
     if receipts.keys() != expected:
         if max_recordings is None:
             raise ValueError("Incomplete paired cache")
@@ -408,6 +437,25 @@ def stage(
     print(
         "Complete", len(records), "pairs", sample["steps"], "steps", flush=True
     )
+
+
+def _recover(cache: _Cache, expected: set[str]) -> None:
+    folder = cache.folder
+    pending = folder / "pending"
+    if pending.exists():
+        if (pending / "receipt.json").exists():
+            row = json.loads(
+                files.contained_file(pending, "receipt.json").read_bytes()
+            )
+            if row["key"] not in expected:
+                raise ValueError("Unexpected pending stream")
+            cache.commit(row["key"], pending / "receipt.json", legacy=True)
+        pending.rmdir()
+    for intent in (folder / "receipts").glob("*.intent"):
+        key = f"train/{intent.stem}.npz"
+        if key not in expected or intent.is_symlink():
+            raise ValueError("Unexpected cache intent")
+        cache.commit(key, intent)
 
 
 def main() -> None:

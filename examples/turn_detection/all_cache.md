@@ -48,17 +48,28 @@ with an impulse pair at the block boundary.
 
 Under `datasets/all`, `cache.json` binds the source manifests, teacher pins
 and filter recipe. Each `receipts/<stream>.json` binds both output hashes
-to that plan. A restart completes a staged `pending` transaction before
-reading the next stream. It verifies completed teacher bytes and mel file
-sizes. Keep every receipt and both output trees.
+to that plan. Keep every receipt and both output trees.
 
-For each new training perspective, the worker writes the full NPZ to Colab
-temporary storage and hashes it there. It reads the saved teacher logits,
-counts every interval once and sums uncompressed ZIP member sizes. It copies
-the file once into the pending Drive transaction, checks the length, then
-publishes the receipt. The temporary file is removed on normal exit or a
-handled error. The [full trainer](full.md) verifies the byte digest whenever
-it reads a stream, including after a restart.
+For each perspective, the worker builds both NPZ files in local temporary
+storage and hashes them there. It reads the saved teacher logits, counts
+each interval once and sums uncompressed ZIP member sizes. Each output
+and the receipt gets its own sibling `.part` file on the mounted volume.
+After flushing each file the worker requests `fsync`, closes it and checks
+its length. It tolerates unsupported sync calls (`ENOSYS`, `ENOTSUP` or
+`EINVAL`). Other sync failures stop the run.
+
+The worker renames the staged receipt to `receipts/<stream>.intent`,
+publishes the 2 NPZ files within their own directories, checks the teacher
+hash and mel size, then renames the intent to the final receipt. Restart
+with the same command. It finishes existing intents and legacy `pending`
+transactions before new work. Unfinished copies before an intent are
+replaced when that stream runs again. Existing final files stay intact.
+
+Before pausing or publishing after extraction, the worker reads every
+receipt again, verifies teacher hashes and checks training and held-out
+mel sizes. A mount may still serve cached data before remote writes settle.
+The [full trainer](full.md) checks each mel SHA-256 on read, including
+after a restart.
 
 Once all new-format receipts are present, `full/streams.json` binds training
 stream hashes, sizes, interval counts and class counts to the completed

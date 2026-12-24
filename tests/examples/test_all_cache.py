@@ -1,5 +1,6 @@
 """Offline tests for direct mel extraction and paired cache recovery."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -347,15 +348,15 @@ def test_local_archive_metadata(
     setup_cache(tmp_path, monkeypatch)
     pool = tmp_path / "datasets/all"
     copied: list[Path] = []
-    copy = shutil.copyfile
+    copy = shutil.copyfileobj
     digest = json_io.digest_file
 
-    def publish(source: Path, target: Path) -> Path:
-        if target.name == "full.npz":
-            assert not source.is_relative_to(tmp_path)
-            assert target.is_relative_to(pool)
-            copied.append(source)
-        return copy(source, target)
+    def publish(source: Any, target: Any, length: int) -> None:
+        if Path(source.name).name == "full.npz":
+            assert not Path(source.name).is_relative_to(tmp_path)
+            assert Path(target.name).parent == pool / "full/train"
+            copied.append(Path(source.name))
+        copy(source, target, length)
 
     def checked(path: Path) -> str:
         assert path.name != "full.npz" or not path.is_relative_to(pool)
@@ -363,7 +364,7 @@ def test_local_archive_metadata(
         return digest(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(shutil, "copyfile", publish)
+        patch.setattr(shutil, "copyfileobj", publish)
         patch.setattr(json_io, "digest_file", checked)
         all_cache.stage(tmp_path, _RUNTIME)
     assert len(copied) == 4
@@ -390,17 +391,17 @@ def test_partial_local_copy(
     """Discard a truncated copy before the pending transaction is visible."""
     engine = setup_cache(tmp_path, monkeypatch)
     pool = tmp_path / "datasets/all"
-    copy = shutil.copyfile
+    copy = shutil.copyfileobj
 
-    def truncate(source: Path, destination: Path) -> None:
-        if destination.name == "full.npz":
-            destination.write_bytes(b"short")
+    def truncate(source: Any, destination: Any, length: int) -> None:
+        if Path(source.name).name == "full.npz":
+            destination.write(b"short")
         else:
-            copy(source, destination)
+            copy(source, destination, length)
 
     with monkeypatch.context() as patch:
-        patch.setattr(shutil, "copyfile", truncate)
-        with pytest.raises(ValueError, match="Incomplete mel copy"):
+        patch.setattr(shutil, "copyfileobj", truncate)
+        with pytest.raises(ValueError, match="Incomplete cache copy"):
             all_cache.stage(tmp_path, _RUNTIME)
     assert not (pool / "pending").exists()
     assert not (pool / "receipts").exists()
@@ -462,3 +463,79 @@ def test_reject_invalid_writer_input(
     assert engine.calls == (0 if fault == "labels" else 1)
     assert not (folder / "pending").exists()
     assert not (folder / "receipts").exists()
+
+
+@pytest.mark.parametrize(
+    "stop",
+    ["a.intent", "teacher-labels/train/a.npz", "full/train/a.npz", "a.json"],
+)
+def test_resume_each_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """Resume a stopped transaction without repeating inference."""
+    engine = setup_cache(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    rename = Path.rename
+
+    def interrupt(path: Path, target: Path) -> Path:
+        result = rename(path, target)
+        if target == pool / stop or target == pool / "receipts" / stop:
+            assert path.parent == target.parent
+            raise InterruptedError
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt)
+        with pytest.raises(InterruptedError):
+            all_cache.stage(tmp_path, _RUNTIME)
+    assert engine.calls == 1
+    all_cache.stage(tmp_path, _RUNTIME)
+    assert engine.calls == 4
+    assert not list(pool.rglob("*.intent"))
+    assert not list(pool.rglob("*.part"))
+    assert len(train_data.verified_manifest(pool / "full")) == 16
+
+
+@pytest.mark.parametrize("limit", [1, None])
+@pytest.mark.parametrize(
+    "lost", ["full/train/a.npz", "receipts/a.json", "full/test/test0.npz"]
+)
+def test_delayed_truncation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int | None,
+    lost: str,
+) -> None:
+    """A zero-byte file after commit prevents a pause or publication."""
+    setup_cache(tmp_path, monkeypatch)
+    pool = tmp_path / "datasets/all"
+    rename = Path.rename
+
+    def damage(path: Path, target: Path) -> Path:
+        result = rename(path, target)
+        if target == pool / "receipts/a--1.json":
+            (pool / lost).write_bytes(b"")
+        return result
+
+    monkeypatch.setattr(Path, "rename", damage)
+    with pytest.raises(ValueError, match="Truncated|Expecting value"):
+        all_cache.stage(tmp_path, _RUNTIME, limit)
+    assert not (pool / "full/manifest.json").exists()
+    assert not (pool / "teacher-labels/manifest.json").exists()
+
+
+def test_sync_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only unsupported sync calls permit publication."""
+    setup_cache(tmp_path, monkeypatch)
+    error = errno.EIO
+
+    def fail(_: int) -> None:
+        raise OSError(error, "sync failed")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError, match="sync failed"):
+        all_cache.stage(tmp_path, _RUNTIME, 1)
+    assert not (tmp_path / "datasets/all/receipts").exists()
+    error = errno.ENOTSUP
+    all_cache.stage(tmp_path, _RUNTIME, 1)
+    assert (tmp_path / "datasets/all/receipts/a.json").exists()
