@@ -136,3 +136,52 @@ the selected run. Keep the original d1 weights for unrelated tasks.
 
 See [precision comparison](precision.md) for validation selection, packed
 exports and INT4 quantization-aware training.
+
+## Controlled LoRA trials
+
+Use a fresh output path per configuration. The following options apply to
+`--mode lora` only. Keeping all defaults preserves existing run identities.
+
+```sh
+python -m examples.turn_detection.train --platform tpu --model "$MODEL" \
+  --data "$FEATURES" --output "$TRIAL" --rank 128 --placement all \
+  --checkpoint-every 1000 --rare-extra 0.1 --max-steps 2 --trace-phases
+```
+
+- `--placement all` updates attention Q/K/V/O and both convolution
+  projections in the text model. Choose `attention` or `conv` to isolate
+  those placements. All 3 options train both audio projector adapters.
+  Alpha stays at twice the rank. Compare actual trainable counts because
+  changing placement changes parameter count at fixed rank.
+- `--checkpoint-every` sets a positive update interval (default 250).
+  Epoch boundaries and capped probes still save their final step.
+  With 40,075,264 trainable parameters at rank 128 and full placement,
+  each FP32 adapter plus 2 optimizer moments takes about 459 MiB.
+- `--rare-extra` defaults to 0. A positive fraction up to 1 requests that
+  many additional windows relative to the original training count,
+  rounded to the nearest integer with halves up. An empty request after
+  rounding or no eligible windows raises an error.
+
+The sampler uses raw teacher argmax on scored intervals only. It builds
+seeded queues for third-party speech, interruptions, acknowledgements
+and resumed speech. Each round draws one window per available queue,
+starting with the least represented class by eligible window count.
+A window can enter multiple queues and receive at most one extra pass.
+The sampler stops when it reaches the quota or exhausts the queues.
+Copies retain all context, playback and target masks. Only their batch
+IDs change. The draws remain fixed across epochs and resume. The usual
+epoch shuffle still applies.
+
+`exposure.json` records the original window IDs in draw order, the class
+behind each draw, actual and requested counts, and all 8 scored teacher
+state counts before and after sampling. Its SHA-256 enters the run identity.
+The event log contains the counts. The original training set determines
+class weights. Validation and test windows stay unchanged. Extra training
+windows increase the update count and stretch the learning-rate schedule.
+
+For a fresh 2-update probe, inspect `events.jsonl` at `gradient.end`,
+`normalization.end` and `optimizer.end`. Each synchronized event records
+the 1-based update, device ID and kind, current allocator bytes, peak bytes
+and device limit. Unsupported counters are null. The peak can include
+earlier work in the process. Start a fresh process for each rank.
+Resume with the same settings, omitting `--max-steps` and `--trace-phases`.

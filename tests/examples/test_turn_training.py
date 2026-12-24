@@ -145,3 +145,69 @@ def test_gpu_rejects_cpu(
     with pytest.raises(RuntimeError, match="Expected one gpu"):
         train.main()
     assert not (tmp_path / "run.json").exists()
+
+
+def test_trial_controls_and_trace(tmp_path: Path) -> None:
+    """Keep original class weights and unchanged evaluation enrollment."""
+    settings = train.Settings(
+        rows=jax.device_count(),
+        rank=2,
+        steps=3,
+        context=1,
+        epochs=1,
+        smoke=True,
+    )
+    control = train.prepare(settings, tmp_path / "control", "cpu")
+    control_recipe = json.loads((control.output / "run.json").read_text())
+    assert {"placement", "rare_extra", "checkpoint_every"}.isdisjoint(
+        control_recipe["settings"]
+    )
+    trial = dataclasses.replace(
+        settings, placement="attention", checkpoint_every=2, rare_extra=0.5
+    )
+    run = train.prepare(trial, tmp_path, "cpu")
+    assert run.metadata["class_weights"] == control.metadata["class_weights"]
+    assert run.epoch_size == 3
+    assert run.identity["data_sha256"] == control.identity["data_sha256"]
+    for split in ("validation", "test"):
+        assert [w.id for w in run.records[split]] == [
+            w.id for w in control.records[split]
+        ]
+    assert any("audio_projector" in k for k in run.initial)
+    assert any("self_attn" in k for k in run.initial)
+    assert all(".conv." not in k for k in run.initial)
+    assert (
+        train.train(dataclasses.replace(run, trace=True))
+        == tmp_path / "adapter"
+    )
+    assert sorted(
+        p.name for p in (tmp_path / "checkpoints").glob("step-*")
+    ) == [
+        "step-00000002",
+        "step-00000003",
+    ]
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "events.jsonl").read_text().splitlines()
+    ]
+    ends = [row for row in events if row.get("phase") == "optimizer.end"]
+    assert len(ends) == 3 * jax.local_device_count()
+    assert {row["update"] for row in ends} == {1, 2, 3}
+    assert all("peak_bytes_in_use" in row for row in ends)
+    with pytest.raises(ValueError, match="Run settings"):
+        train.prepare(settings, tmp_path, "cpu")
+    (tmp_path / "exposure.json").write_text("{}")
+    with pytest.raises(ValueError, match="draws changed"):
+        train.prepare(trial, tmp_path, "cpu")
+
+
+def test_invalid_trial_controls() -> None:
+    """Reject out-of-range repeats and incompatible training modes."""
+    with pytest.raises(ValueError, match="lora mode"):
+        train.Settings(rows=1, mode="upper", placement="conv")
+    with pytest.raises(ValueError, match="lora mode"):
+        train.Settings(rows=1, mode="full", rare_extra=0.1)
+    with pytest.raises(ValueError, match="rare fraction"):
+        train.Settings(rows=1, rare_extra=float("nan"))
+    with pytest.raises(ValueError, match="checkpoint interval"):
+        train.Settings(rows=1, checkpoint_every=0)

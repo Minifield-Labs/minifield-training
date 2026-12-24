@@ -1,6 +1,7 @@
 """Train on cached audio and export the best validation epoch."""
 
 import argparse
+from collections.abc import Callable, Mapping
 import dataclasses
 import functools
 import hashlib
@@ -13,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from examples.turn_detection import evaluate
+from examples.turn_detection import exposure
 from examples.turn_detection import train_data
 from examples.turn_detection import train_full
 from examples.turn_detection import train_model
@@ -35,6 +37,7 @@ from minifield_training.optimizers import schedule
 from minifield_training.optimizers import state
 
 _FORMAT = "minifield.turn-lora/1"
+_PLACEMENTS = ("all", "attention", "conv")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -52,6 +55,22 @@ class Settings:
     smoke: bool = False
     select_human: bool = False
     mode: str = "lora"
+    placement: str = "all"
+    checkpoint_every: int = 250
+    rare_extra: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Reject invalid trial controls before admitting any checkpoint."""
+        if self.placement not in _PLACEMENTS or self.rank < 1:
+            raise ValueError("Choose a valid placement and positive rank")
+        if not 0 <= self.rare_extra <= 1 or self.checkpoint_every < 1:
+            raise ValueError("Invalid rare fraction or checkpoint interval")
+        if self.mode != "lora" and (
+            self.placement != "all"
+            or self.rare_extra
+            or self.checkpoint_every != 250
+        ):
+            raise ValueError("Experiment controls require lora mode")
 
     @property
     def metric(self) -> str:
@@ -78,6 +97,7 @@ class Run:
     optimizer_id: str
     identity: dict[str, str]
     metadata: dict[str, object]
+    trace: bool = False
 
     @property
     def epoch_size(self) -> int:
@@ -93,7 +113,7 @@ class Run:
             **self.identity,
         )
 
-    def report(self, values: dict[str, str | float]) -> None:
+    def report(self, values: Mapping[str, object]) -> None:
         """Stream a compact log to the notebook and persistent storage."""
         line = json_io.canonical(values)
         print(line, flush=True)
@@ -137,6 +157,12 @@ def _metadata(
     optimizer_id: str,
 ) -> dict[str, object]:
     recipe = dataclasses.asdict(settings)
+    if settings.placement == "all":
+        del recipe["placement"]
+    if settings.checkpoint_every == 250:
+        del recipe["checkpoint_every"]
+    if not settings.rare_extra:
+        del recipe["rare_extra"]
     if settings.mode == "lora":
         # Preserve the original rank-32 checkpoint identity.
         del recipe["mode"]
@@ -218,11 +244,21 @@ def bind(
         mode=settings.mode,
     )
     balance = train_data.balancing(records["train"])
+    sampling = None
+    if settings.rare_extra:
+        rows_with_extras, sampling = exposure.select(
+            records["train"], settings.rare_extra, settings.seed
+        )
+        records = {**records, "train": rows_with_extras}
     total = batches.update_count(records["train"]) * settings.epochs
     rates = schedule.WarmupCosine(int(total * 0.03), total)
     optimizer = adamw.AdamWConfig(settings.learning_rate)
     optimizer_id = optax_adamw.implementation_identity(optimizer, rates)
     metadata = _metadata(settings, layout, balance, digest, optimizer_id)
+    if sampling is not None:
+        metadata["exposure_sha256"] = hashlib.sha256(
+            json_io.canonical(sampling).encode()
+        ).hexdigest()
     if source is not None:
         metadata["source"] = source
     encoded = json_io.canonical(metadata)
@@ -233,10 +269,17 @@ def bind(
             raise ValueError("Run settings, source or data changed")
     else:
         files.write_json(description, metadata)
+    if sampling is not None:
+        path = output / "exposure.json"
+        if path.exists():
+            if path.read_text(encoding="utf-8") != json_io.canonical(sampling):
+                raise ValueError("Training window draws changed")
+        else:
+            files.write_json(path, sampling)
     text_key, audio_key = jax.random.split(jax.random.key(settings.seed))
-    initial = text.init_lora(cfg, text_key, settings.rank) | audio.init_lora(
-        base, audio_key, rank=settings.rank
-    )
+    initial = text.init_lora(
+        cfg, text_key, settings.rank, placement=settings.placement
+    ) | audio.init_lora(base, audio_key, rank=settings.rank)
     if settings.mode == "upper":
         for name in tuple(base):
             if name.startswith(audio.UPPER_PREFIXES):
@@ -280,7 +323,7 @@ def bind(
         output / "evaluations",
         synthetic=settings.smoke,
     )
-    return Run(
+    run = Run(
         settings,
         output,
         batches,
@@ -297,6 +340,36 @@ def bind(
         },
         metadata,
     )
+    if sampling is not None:
+        run.report({k: v for k, v in sampling.items() if k != "draws"})
+    return run
+
+
+def _memory_reporter(run: Run, completed: int) -> Callable[[str], None]:
+    """Record per-device allocator counters after synchronized phases."""
+
+    def report(phase: str) -> None:
+        nonlocal completed
+        for device in jax.local_devices():
+            try:
+                stats = device.memory_stats() or {}
+            except (AttributeError, NotImplementedError, RuntimeError):
+                stats = {}
+            run.report(
+                {
+                    "phase": phase,
+                    "update": completed + 1,
+                    "device": device.id,
+                    "device_kind": device.device_kind,
+                    "bytes_in_use": stats.get("bytes_in_use"),
+                    "peak_bytes_in_use": stats.get("peak_bytes_in_use"),
+                    "bytes_limit": stats.get("bytes_limit"),
+                }
+            )
+        if phase == "optimizer.end":
+            completed += 1
+
+    return report
 
 
 def _advance(
@@ -305,14 +378,19 @@ def _advance(
     cursor: training_state.Cursor,
     updates: int,
 ) -> tuple[state.State, training_state.Cursor]:
+    update = run.update
+    if run.trace:
+        update = dataclasses.replace(
+            update, report_phase=_memory_reporter(run, cursor.next_batch)
+        )
     return training_run.run(
         run.records["train"],
         current,
-        run.update,
+        update,
         run.inventory,
         training_run.RunConfig(
             run.settings.seed,
-            checkpoint_every=250,
+            checkpoint_every=run.settings.checkpoint_every,
             report_every=1 if run.settings.smoke else 10,
             max_steps=updates,
             keep_checkpoints=None,
@@ -433,6 +511,9 @@ def main() -> None:
     )
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--rank", type=int, default=32)
+    parser.add_argument("--placement", choices=_PLACEMENTS)
+    parser.add_argument("--checkpoint-every", type=int)
+    parser.add_argument("--rare-extra", type=float)
     parser.add_argument(
         "--mode", choices=("lora", "upper", "full"), default="lora"
     )
@@ -441,6 +522,15 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--microbatches", type=int, default=1)
     args = parser.parse_args()
+    if args.mode != "lora" and any(
+        v is not None
+        for v in (args.placement, args.checkpoint_every, args.rare_extra)
+    ):
+        parser.error("Experiment controls require lora mode")
+    if args.checkpoint_every is not None and args.checkpoint_every < 1:
+        parser.error("Choose a positive checkpoint interval")
+    if args.rare_extra is not None and not 0 <= args.rare_extra <= 1:
+        parser.error("Choose a rare fraction in [0, 1]")
     rows = args.rows or jax.device_count()
     rates = {"lora": 1e-4, "upper": 3e-5, "full": 1e-5}
     rate = (
@@ -492,18 +582,20 @@ def main() -> None:
             mode=args.mode,
             learning_rate=rate,
         )
+    settings = dataclasses.replace(
+        settings,
+        placement=args.placement or "all",
+        rare_extra=args.rare_extra or 0.0,
+        checkpoint_every=args.checkpoint_every or 250,
+    )
     run = prepare(
         settings, args.output, args.platform, model=args.model, data=args.data
     )
-    if args.trace_phases:
-        run = dataclasses.replace(
-            run,
-            update=dataclasses.replace(
-                run.update,
-                report_phase=lambda phase: print(phase, flush=True),
-            ),
-        )
-    train(run, args.max_steps, test=args.test)
+    train(
+        dataclasses.replace(run, trace=args.trace_phases),
+        args.max_steps,
+        test=args.test,
+    )
 
 
 if __name__ == "__main__":
