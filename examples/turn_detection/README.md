@@ -128,6 +128,10 @@ same revision and stage to continue interrupted work. Keep the original
 Drive root intact across sessions. Only the data stages can read the
 Hugging Face secret. The TPU stages operate on local or mounted files.
 
+Use `data-inventory` after sampling to compare annotation frequencies
+in the sample with the remaining turn corpus. This Colab data stage
+reads annotation tracks only. Counts precede the playback and onset tests.
+
 Run `data-realign` after `data-sample` and before the first external
 feature pass. This reads the pinned annotation tracks again and records
 the earliest unambiguous playback match within the first 2 intervals.

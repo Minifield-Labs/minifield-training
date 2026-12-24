@@ -106,7 +106,7 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         assert "Stopped on ack 2" in results[0]
         assert results[2:] == (["Measured"] if stage == "tpu-research" else [])
         return
-    if stage in ("data-probe", "data-sample", "data-realign"):
+    if stage in ("data-probe", "data-sample", "data-inventory", "data-realign"):
         root = variables["EXTRA"]
         (root / "raw").mkdir(parents=True)
         (root / "probe.json").write_text(
@@ -116,6 +116,18 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         (root / "raw/manifest.json").write_text(
             '{"source_counts":{"turn":1},"skipped":{}}', encoding="utf-8"
         )
+        if stage == "data-inventory":
+            (root / "inventory").mkdir()
+            cohort = {
+                "tasks": 3,
+                "interruptions": 2,
+                "backchannels": 1,
+                "counts": {},
+            }
+            stats = dict.fromkeys(("all", "current", "remaining"), cohort)
+            (root / "inventory/summary.json").write_text(
+                json.dumps({**stats, "ranking": []}), encoding="utf-8"
+            )
         if stage == "data-realign":
             (root / "onsets").mkdir()
             fields = (
@@ -230,6 +242,7 @@ def test_revision_field_requires_full_commit() -> None:
         "tpu-extend",
         "data-probe",
         "data-sample",
+        "data-inventory",
         "data-realign",
         "replay",
         "tpu-research",
