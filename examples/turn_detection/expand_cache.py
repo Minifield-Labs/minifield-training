@@ -13,7 +13,7 @@ from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
 
-def _pin(root: Path, runtime: str) -> str:
+def teacher_pin(root: Path, runtime: str) -> str:
     """Match the requested runtime to the original training cache."""
     pin = (
         files.contained_file(root, "teacher-manifest.sha256")
@@ -81,7 +81,7 @@ def stage(root: Path, runtime: str, output: Path) -> None:
             for leaf in ("train", "manifest.json", "parity.json")
         ):
             raise ValueError("Unsafe expansion cache path")
-    pin = _pin(root, runtime)
+    pin = teacher_pin(root, runtime)
     sample = expansion.verify(root)
     raw = extra / "raw"
     labels = extra / "teacher-labels"

@@ -4,6 +4,7 @@ import argparse
 from collections.abc import Callable
 import dataclasses
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -99,9 +100,26 @@ def session_keys(
     return selected
 
 
-def _read(raw: Path, key: str, steps: int | None, pin: str) -> Session:
+def read_session(
+    raw: Path,
+    key: str,
+    steps: int | None,
+    pin: str,
+    *,
+    expected_sha256: str | None = None,
+) -> Session:
+    """Read one raw perspective and optionally check the exact bytes in RAM."""
     path = files.contained_file(raw, key)
-    with np.load(path, allow_pickle=False) as archive:
+    source: Path | io.BytesIO = path
+    if expected_sha256 is not None:
+        payload = path.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest != expected_sha256:
+            raise ValueError(f"Raw SHA-256 mismatch for {key}")
+        source = io.BytesIO(payload)
+    else:
+        digest = json_io.digest_file(path)
+    with np.load(source, allow_pickle=False) as archive:
         wave = np.asarray(archive["pcm"])
         playing = np.asarray(archive["playing"])
         labels = archive.get("labels", np.full(playing.size, -1, np.int32))
@@ -118,9 +136,7 @@ def _read(raw: Path, key: str, steps: int | None, pin: str) -> Session:
     ):
         raise ValueError(f"Invalid recording: {key}")
     count = min(steps or playing.size, playing.size)
-    identity = json_io.canonical(
-        ["turn-v1", key, json_io.digest_file(path), pin, count]
-    )
+    identity = json_io.canonical(["turn-v1", key, digest, pin, count])
     return Session(
         key,
         wave[: count * 5120 + 240],
@@ -194,8 +210,8 @@ def load_teacher(
             sys.path.pop(0)
 
 
-def encoder_inputs(model: Path) -> tuple[types.Parameters, Samples, str]:
-    """Load verified audio weights and the exact Slaney filter recipe."""
+def mel_inputs() -> tuple[Samples, str]:
+    """Construct the pinned filter bank without loading any model weights."""
     # Resolve the installed filter implementation only in the feature runtime.
     # pylint: disable-next=import-outside-toplevel
     from transformers import audio_utils
@@ -203,19 +219,25 @@ def encoder_inputs(model: Path) -> tuple[types.Parameters, Samples, str]:
     filters = audio_utils.mel_filter_bank(
         201, 128, 0.0, 8000.0, 16000, norm="slaney", mel_scale="slaney"
     ).astype(np.float32)
-    base = loading.load_frozen(
-        model,
-        pretrained.BASE,
-        audio.encoder_shapes(),
-        prefixes=("model.audio_encoder.",),
-        dtype=jnp.float32,
-    )
     recipe = json_io.canonical(
         [
             "d1-fp32-v1",
             pretrained.BASE.weights_sha256,
             hashlib.sha256(filters.tobytes()).hexdigest(),
         ]
+    )
+    return filters, recipe
+
+
+def encoder_inputs(model: Path) -> tuple[types.Parameters, Samples, str]:
+    """Load verified audio weights and the exact Slaney filter recipe."""
+    filters, recipe = mel_inputs()
+    base = loading.load_frozen(
+        model,
+        pretrained.BASE,
+        audio.encoder_shapes(),
+        prefixes=("model.audio_encoder.",),
+        dtype=jnp.float32,
     )
     return base, filters, recipe
 
@@ -300,7 +322,7 @@ def run(
     completed = {}
     for number, key in enumerate(keys, 1):
         start = time.monotonic()
-        session = _read(raw, key, steps, pin)
+        session = read_session(raw, key, steps, pin)
         path = destination / key
         identity = session.identity
         if features:

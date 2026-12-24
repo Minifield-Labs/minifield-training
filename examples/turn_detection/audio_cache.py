@@ -18,13 +18,15 @@ _BLOCK = 128
 
 @functools.partial(jax.jit, static_argnums=(4,))
 def _block(
-    weights: types.Parameters,
+    weights: types.Parameters | None,
     waveform: jax.Array,
     filters: jax.Array,
     offset: jax.Array,
     retain: bool,
 ) -> tuple[jax.Array, ...]:
     mel = audio.log_mel(waveform, filters)
+    if weights is None:
+        return (mel.T.reshape(_BLOCK, 32, 128),)
     lower, final = audio.encode_stages(weights, mel[None], offset)
     result = (final.reshape(_BLOCK, 4, -1),)
     if retain:
@@ -50,14 +52,21 @@ def extract(
     return stages(weights, pcm, filters, retain=False)[0]
 
 
+def mels(
+    pcm: npt.NDArray[np.float32], filters: npt.ArrayLike
+) -> npt.NDArray[np.float32]:
+    """Retain only the full training input using the same block boundaries."""
+    return stages(None, pcm, filters, retain=False)[0]
+
+
 def stages(
-    weights: types.Parameters,
+    weights: types.Parameters | None,
     pcm: npt.NDArray[np.float32],
     filters: npt.ArrayLike,
     *,
     retain: bool = True,
 ) -> tuple[npt.NDArray[np.float32], ...]:
-    """Extract final vectors, optionally retaining upper inputs and log mels."""
+    """Extract encoder stages or just the mel input when weights are absent."""
     steps, tail = divmod(pcm.size - _TAIL, _STEP)
     if pcm.ndim != 1 or steps < 1 or tail or not np.isfinite(pcm).all():
         raise ValueError(
@@ -65,7 +74,7 @@ def stages(
         )
     bank = jnp.asarray(filters, dtype=jnp.float32)
     parts: list[list[npt.NDArray[np.float32]]] = [
-        [] for _ in range(3 if retain else 1)
+        [] for _ in range(3 if retain and weights is not None else 1)
     ]
     start = 0
     while start < steps:
