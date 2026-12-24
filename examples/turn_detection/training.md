@@ -133,3 +133,6 @@ optimizer. Its `selected.json` identifies the winning full checkpoint.
 See [full training](full.md) for optimizer and checkpoint details.
 For each mode compare validation metrics before passing `--test` to
 the selected run. Keep the original d1 weights for unrelated tasks.
+
+See [precision comparison](precision.md) for validation selection, packed
+exports and INT4 quantization-aware training.
