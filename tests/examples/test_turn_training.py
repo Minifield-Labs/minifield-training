@@ -3,6 +3,8 @@
 import dataclasses
 import json
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -116,3 +118,30 @@ def test_human_selection_requires_opt_in_and_annotations(
     assert explicit.metric == "human_student/macro_f1"
     with pytest.raises(ValueError, match="no human annotations"):
         train.prepare(explicit, tmp_path, "cpu")
+
+
+def test_gpu_rejects_cpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit GPU request must stop before allocating a CPU model."""
+    monkeypatch.setattr(
+        jax, "devices", lambda: [SimpleNamespace(platform="cpu", id=0)]
+    )
+    monkeypatch.setattr(jax, "process_count", lambda: 1)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train",
+            "--platform",
+            "gpu",
+            "--smoke",
+            "--rows",
+            "1",
+            "--output",
+            str(tmp_path),
+        ],
+    )
+    with pytest.raises(RuntimeError, match="Expected one gpu"):
+        train.main()
+    assert not (tmp_path / "run.json").exists()

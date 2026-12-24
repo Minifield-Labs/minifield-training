@@ -1,4 +1,4 @@
-"""Prove that staged TPU comparisons resume without advancing the test set."""
+"""Prove that staged comparisons resume without advancing the test set."""
 
 from pathlib import Path
 
@@ -34,6 +34,7 @@ def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     series.extend(tmp_path)
     assert len(calls) == 5 and calls[0][0] == "upper_cache"
     assert all("--test" not in c for c in calls)
+    assert all(c[c.index("--platform") + 1] == "tpu" for c in calls[1:])
     for i, mode in ((1, "upper"), (3, "full")):
         assert mode in calls[i]
         assert calls[i][-3:] == ("--trace-phases", "--max-steps", "2")
@@ -45,5 +46,6 @@ def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (series.paths(tmp_path)["E"] / "checkpoints/step-00000002").mkdir(
         parents=True
     )
-    series.extend(tmp_path)
+    series.extend(tmp_path, platform="gpu")
+    assert calls[0][calls[0].index("--platform") + 1] == "gpu"
     assert len(calls) == 1 and "--max-steps" not in calls[0]

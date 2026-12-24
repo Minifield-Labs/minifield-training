@@ -159,3 +159,24 @@ using the same teacher and 320 ms onset rules. It writes
 `evaluations/challenge/report.md` and `summary.json`. Interpret the
 class recalls within the sampled conversations. Keep the two reports
 separate because the challenge deliberately samples frequent interruptions.
+
+## Standalone GPU stages
+
+The standalone commands `train`, `series`, `research`, `precision`,
+`compare_runs` and `challenge` accept `--platform gpu`. Use one visible
+NVIDIA GPU with the pinned JAX release and its matching CUDA backend.
+Set `JAX_PLATFORMS=cuda,cpu` in the launching environment. Checkpoint
+restore uses the CPU backend. Model processes require one JAX
+GPU and reject a CPU fallback.
+
+```sh
+export JAX_PLATFORMS=cuda,cpu
+python -m examples.turn_detection.train --platform gpu --smoke --output "$ROOT/smoke-gpu"
+python -m examples.turn_detection.series --platform gpu --root "$ROOT"
+```
+
+`series` passes the selected platform to both D and E, including their
+two-update probes. `research` propagates it to C through E, precision
+exports, QAT, and evaluation. Start with the existing caches, including
+the teacher targets for each evaluation cohort. Teacher generation still
+requires the pinned TPU runtime. The Colab stages and defaults are unchanged.

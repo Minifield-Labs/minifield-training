@@ -1,4 +1,4 @@
-"""Run the encoder and full-model comparisons as separate TPU processes."""
+"""Run the encoder and full-model comparisons as separate processes."""
 
 import argparse
 from pathlib import Path
@@ -26,7 +26,7 @@ def paths(root: Path) -> dict[str, Path]:
     }
 
 
-def extend(root: Path) -> None:
+def extend(root: Path, *, platform: str = "tpu") -> None:
     """Probe two updates and resume each schedule from the saved cursor."""
     data = root / "datasets"
     model = root / "models/d1-omni"
@@ -66,7 +66,7 @@ def extend(root: Path) -> None:
             "--rows",
             "1",
             "--platform",
-            "tpu",
+            platform,
         )
         if not any((dest / "checkpoints").glob("step-*")):
             invoke("train", *args, "--trace-phases", "--max-steps", "2")
@@ -79,8 +79,9 @@ def main() -> None:
     """Run after the standard pinned notebook preflight."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--platform", choices=("tpu", "gpu"), default="tpu")
     args = parser.parse_args()
-    extend(args.root)
+    extend(args.root, platform=args.platform)
 
 
 if __name__ == "__main__":

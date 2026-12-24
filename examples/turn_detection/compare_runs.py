@@ -181,12 +181,13 @@ def main() -> None:
     """Run one selected model per process to bound accelerator memory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--platform", choices=("tpu", "gpu"), default="tpu")
     parser.add_argument(
         "--variant", choices=(*_MODES, *precision.VARIANTS), required=True
     )
     parser.add_argument("--external", action="store_true")
     args = parser.parse_args()
-    training_run.require_devices(1, "tpu")
+    training_run.require_devices(1, args.platform)
     result = compare(args.root, args.variant, external=args.external)
     print(
         args.variant,

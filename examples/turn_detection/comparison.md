@@ -1,7 +1,8 @@
 # Compare selected checkpoints
 
 Freeze the selection on validation before reviewing test scores. Run
-one command per variant in the pinned single-device TPU environment.
+one command per variant in the pinned single-device TPU environment
+or use [the standalone GPU option](README.md#standalone-gpu-stages).
 
 ```sh
 python -m examples.turn_detection.compare_runs --root "$ROOT" --variant C

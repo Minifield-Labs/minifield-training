@@ -45,8 +45,15 @@ def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append(tuple(map(str, args)))
 
     monkeypatch.setattr(series, "invoke", record)
-    monkeypatch.setattr(series, "extend", lambda root: record("D+E", root))
-    research.research(tmp_path, "b" * 64)
+    monkeypatch.setattr(
+        series,
+        "extend",
+        lambda root, platform: record("D+E", root, "--platform", platform),
+    )
+    research.research(tmp_path, "b" * 64, platform="gpu")
+    for call in calls:
+        if call[0] in ("train", "D+E", "precision", "compare_runs"):
+            assert call[call.index("--platform") + 1] == "gpu"
     assert calls[0][0] == "train" and "64" in calls[0]
     assert calls[1][0] == "D+E"
     variants = ("bf16", "fp8", "int8", "int4", "qat-int4")
@@ -96,7 +103,8 @@ def test_supplement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(series, "invoke", record)
     monkeypatch.setattr(challenge, "summary", lambda root: ["summary"])
-    research.supplemental_test(tmp_path, "b" * 64)
+    research.supplemental_test(tmp_path, "b" * 64, platform="gpu")
+    assert all(c[c.index("--platform") + 1] == "gpu" for c in calls[3:])
     assert [c[0] for c in calls[:3]] == ["prepare", "prepare", "upper_cache"]
     assert all("--evaluation-only" in c for c in calls[:3])
     assert all(str(data) in c for c in calls[:3])

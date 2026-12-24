@@ -120,7 +120,8 @@ class Run:
 
 def data_mesh(platform: str, rows: int) -> sharding.Mesh | None:
     """Check the requested devices before loading dataset and model arrays."""
-    devices = training_run.require_devices(jax.device_count(), platform)
+    count = 1 if platform == "gpu" else jax.device_count()
+    devices = training_run.require_devices(count, platform)
     if rows % len(devices):
         raise ValueError("Rows must divide evenly across local devices")
     if len(devices) == 1:
@@ -418,7 +419,7 @@ def train(
 
 
 def main() -> None:
-    """Run the CPU/TPU correctness fixture or a full adapter experiment."""
+    """Run the correctness fixture or a full adapter experiment."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model", type=Path)
@@ -427,7 +428,9 @@ def main() -> None:
     parser.add_argument("--trace-phases", action="store_true")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--select-human", action="store_true")
-    parser.add_argument("--platform", choices=("cpu", "tpu"), default="cpu")
+    parser.add_argument(
+        "--platform", choices=("cpu", "tpu", "gpu"), default="cpu"
+    )
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--rank", type=int, default=32)
     parser.add_argument(

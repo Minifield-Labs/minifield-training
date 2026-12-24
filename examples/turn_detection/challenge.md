@@ -8,7 +8,8 @@ types. The results describe this enriched sample separately from the
 original holdout. Keep the derived traces private under the
 [dataset terms](extra_corpora.md#sources).
 
-Use a separate single-device TPU process for each frozen variant.
+Use a separate single-device TPU process for each frozen variant
+or use [the standalone GPU option](README.md#standalone-gpu-stages).
 
 ```sh
 python -m examples.turn_detection.challenge --root "$ROOT" --variant A

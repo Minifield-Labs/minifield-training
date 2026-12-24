@@ -1,4 +1,4 @@
-"""Run the fixed experiment matrix in isolated Colab TPU processes."""
+"""Run the fixed experiment matrix in isolated processes."""
 
 import argparse
 import json
@@ -92,7 +92,7 @@ def _teachers(root: Path, runtime: str, *, supplemental: bool = False) -> None:
         )
 
 
-def _compress(root: Path) -> None:
+def _compress(root: Path, platform: str) -> None:
     runs = series.paths(root)
     output = root / "checkpoints/precision"
     args: list[str | Path] = [
@@ -103,7 +103,7 @@ def _compress(root: Path) -> None:
         "--output",
         output,
         "--platform",
-        "tpu",
+        platform,
     ]
     for key, mode in (
         ("B", "lora"),
@@ -140,14 +140,14 @@ def _compress(root: Path) -> None:
         series.invoke("precision", *args, "--variant", variant, "--test")
 
 
-def research(root: Path, runtime: str) -> None:
+def research(root: Path, runtime: str, *, platform: str = "tpu") -> None:
     """Resume training, precision tests and independent evaluations."""
     first_results(root)
     if not (series.paths(root)["C"] / "adapter/model.safetensors").exists():
         series.invoke(
             "train",
             "--platform",
-            "tpu",
+            platform,
             "--model",
             root / "models/d1-omni",
             "--data",
@@ -157,24 +157,41 @@ def research(root: Path, runtime: str) -> None:
             "--output",
             series.paths(root)["C"],
         )
-    series.extend(root)
-    _compress(root)
+    series.extend(root, platform=platform)
+    _compress(root, platform)
     _teachers(root, runtime)
     for name in (*"ABCDE", *precision.VARIANTS):
         series.invoke(
-            "compare_runs", "--root", root, "--variant", name, "--external"
+            "compare_runs",
+            "--root",
+            root,
+            "--platform",
+            platform,
+            "--variant",
+            name,
+            "--external",
         )
 
     series.invoke("report", "--root", root)
 
 
-def supplemental_test(root: Path, runtime: str) -> None:
+def supplemental_test(
+    root: Path, runtime: str, *, platform: str = "tpu"
+) -> None:
     """Replay the same frozen models on a separate interruption cohort."""
     if not (root / "evaluations/comparison/summary.json").is_file():
         raise ValueError("Publish the main comparison first")
     _teachers(root, runtime, supplemental=True)
     for name in (*"ABCDE", *precision.VARIANTS):
-        series.invoke("challenge", "--root", root, "--variant", name)
+        series.invoke(
+            "challenge",
+            "--root",
+            root,
+            "--platform",
+            platform,
+            "--variant",
+            name,
+        )
     blocks = challenge.summary(root)
     dest = root / "evaluations/challenge"
     with tempfile.TemporaryDirectory(dir=dest) as temporary:
@@ -193,6 +210,7 @@ def main() -> None:
     """The replay-only stage uses only existing numerical traces."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--platform", choices=("tpu", "gpu"), default="tpu")
     tasks = parser.add_mutually_exclusive_group(required=True)
     tasks.add_argument("--runtime-sha256")
     tasks.add_argument("--challenge-sha256")
@@ -201,9 +219,11 @@ def main() -> None:
     if args.replay_only:
         first_results(args.root, decoded=True)
     elif args.challenge_sha256:
-        supplemental_test(args.root, args.challenge_sha256)
+        supplemental_test(
+            args.root, args.challenge_sha256, platform=args.platform
+        )
     else:
-        research(args.root, args.runtime_sha256)
+        research(args.root, args.runtime_sha256, platform=args.platform)
 
 
 if __name__ == "__main__":

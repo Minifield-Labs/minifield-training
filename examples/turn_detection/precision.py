@@ -248,7 +248,9 @@ def main() -> None:
         metavar=("MODE", "RUN"),
     )
     parser.add_argument("--variant", choices=(*VARIANTS, "all"), default="all")
-    parser.add_argument("--platform", choices=("cpu", "tpu"), default="tpu")
+    parser.add_argument(
+        "--platform", choices=("cpu", "tpu", "gpu"), default="tpu"
+    )
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--trace-phases", action="store_true")
     parser.add_argument("--test", action="store_true")

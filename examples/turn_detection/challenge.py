@@ -274,12 +274,13 @@ def summary(root: Path) -> list[str]:
 
 
 def main() -> None:
-    """Score one model per TPU process."""
+    """Score one model per accelerator process."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--platform", choices=("tpu", "gpu"), default="tpu")
     parser.add_argument("--variant", choices=VARIANTS, required=True)
     args = parser.parse_args()
-    training_run.require_devices(1, "tpu")
+    training_run.require_devices(1, args.platform)
     result = run(args.root, args.variant)
     print(args.variant, result["groups"]["Pooled"]["student_hits"], flush=True)
 
