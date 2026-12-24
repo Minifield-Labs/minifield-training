@@ -89,7 +89,8 @@ class _Engine:
         ]
 
 
-def _setup(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Engine:
+def setup_cache(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Engine:
+    """Install a synthetic teacher with canonical training and held-out data."""
     data = root / "datasets"
     raw = data / "all/raw"
     sessions = {}
@@ -175,7 +176,7 @@ def test_interrupted_holdout_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An incomplete staged holdout stays outside both output inventories."""
-    engine = _setup(tmp_path, monkeypatch)
+    engine = setup_cache(tmp_path, monkeypatch)
     folder = tmp_path / "datasets/all"
 
     def interrupt(_: Path, staged: Path) -> None:
@@ -199,7 +200,7 @@ def test_limit_recovery_and_holdouts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Recover an interrupted receipt before publishing the complete cache."""
-    engine = _setup(tmp_path, monkeypatch)
+    engine = setup_cache(tmp_path, monkeypatch)
     folder = tmp_path / "datasets/all"
     all_cache.stage(tmp_path, _RUNTIME, 1)
     assert engine.calls == 2
@@ -234,7 +235,7 @@ def test_guard_raw_and_pin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mismatched runtime and raw bytes must not enter inference."""
-    engine = _setup(tmp_path, monkeypatch)
+    engine = setup_cache(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="pins differ"):
         all_cache.stage(tmp_path, "d" * 64)
     raw = tmp_path / "datasets/all/raw"

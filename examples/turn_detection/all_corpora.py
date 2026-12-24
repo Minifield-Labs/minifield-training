@@ -243,10 +243,11 @@ def _publish(
     return manifest
 
 
-def _check_holdouts(sessions: Record, held: Record) -> None:
+def blocked(sessions: Record, held: Record) -> set[str]:
     """Check retained aliases and either speaker order across all sources."""
     ids = {key.rsplit("-", 1)[-1] for key in held}
     pairs = {tuple(sorted(pair)) for pair in held.values()}
+    rejected = set()
     for name, row in sessions.items():
         if (
             name in held
@@ -254,7 +255,23 @@ def _check_holdouts(sessions: Record, held: Record) -> None:
             or any(alias[:24] in ids for alias in row["ids"])
             or tuple(sorted(row["speakers"])) in pairs
         ):
-            raise ValueError("Training pool contains a held-out ID or pair")
+            rejected.add(name)
+    return rejected
+
+
+def _check_holdouts(sessions: Record, held: Record) -> None:
+    if blocked(sessions, held):
+        raise ValueError("Training pool contains a held-out ID or pair")
+
+
+def checked_plan(data: Path) -> Record:
+    """Verify frozen source pins and exclusions without a network request."""
+    lock: Record = json.loads(
+        files.contained_file(data, "all/plan.json").read_bytes()
+    )
+    if lock != _identity(data, "all", lock["items"]["original"]):
+        raise ValueError("Changed full training plan")
+    return lock
 
 
 def verify(
@@ -267,13 +284,9 @@ def verify(
     """Check the pool, optionally deferring byte checks to the batch reader."""
     if root is not None:
         data = root / "datasets"
-        lock = json.loads(
-            files.contained_file(data, "all/plan.json").read_bytes()
-        )
-        if (
-            raw != data / "all/raw"
-            or lock != _identity(data, "all", lock["items"]["original"])
-            or any(manifest[k] != v for k, v in lock.items())
+        lock = checked_plan(data)
+        if raw != data / "all/raw" or any(
+            manifest[k] != v for k, v in lock.items()
         ):
             raise ValueError("Changed full training plan")
         _check_holdouts(manifest["sessions"], recording_pool.holdouts(data))
@@ -316,6 +329,23 @@ def verify(
         (files.FileEntry(k, v) for k, v in manifest["raw_files"].items()),
         expected_paths=expected,
     )
+
+
+def batches(identity: Record, digest: str) -> Iterator[tuple[str, Record]]:
+    """Reproduce the fixed intake order even from a sorted JSON lock."""
+    for source in _ORDER:
+        if source not in identity["items"]:
+            continue
+        items = identity["items"][source]
+        width = 4 if source == "turn" else 1
+        for start in range(0, len(items), width):
+            yield f"{source}-{start:04d}", {
+                "source": source,
+                "items": items[start : start + width],
+                "revision": identity["revisions"][source],
+                "repo": identity["repositories"][source],
+                "plan": digest,
+            }
 
 
 def build(
@@ -364,27 +394,22 @@ def build(
     else:
         files.write_json(lock, identity)
     rows: Record = {}
-    plan_hash = json_io.digest_file(lock)
-    number = 0
-    for source, items in identity["items"].items():
-        width = 4 if source == "turn" else 1
-        for start in range(0, len(items), width):
-            if max_batches is not None and number >= max_batches:
-                return None
-            number += 1
-            request = {
-                "source": source,
-                "items": items[start : start + width],
-                "revision": identity["revisions"][source],
-                "repo": identity["repositories"][source],
-                "plan": plan_hash,
-            }
-            batch = staging / f"{source}-{start:04d}"
-            part = _batch(api, library, batch, request, held)
-            if rows.keys() & part.keys():
-                raise ValueError("Repeated source key across batches")
-            rows.update(dict(sorted(part.items())))
-            print("batch", number, source, len(part), "recordings", flush=True)
+    requests = batches(identity, json_io.digest_file(lock))
+    for number, (name, request) in enumerate(requests, 1):
+        if max_batches is not None and number > max_batches:
+            return None
+        part = _batch(api, library, staging / name, request, held)
+        if rows.keys() & part.keys():
+            raise ValueError("Repeated source key across batches")
+        rows.update(dict(sorted(part.items())))
+        print(
+            "batch",
+            number,
+            request["source"],
+            len(part),
+            "recordings",
+            flush=True,
+        )
     if sources == "cc-by":
         rows.update(_turn_exclusions(data))
     return _publish(dest, rows, held, identity)

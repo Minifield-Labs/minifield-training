@@ -100,6 +100,11 @@ def session_keys(
     return selected
 
 
+def session_identity(key: str, digest: str, pin: str, steps: int) -> str:
+    """Bind the final cache key, PCM archive, teacher and complete horizon."""
+    return json_io.canonical(["turn-v1", key, digest, pin, steps])
+
+
 def read_session(
     raw: Path,
     key: str,
@@ -107,9 +112,12 @@ def read_session(
     pin: str,
     *,
     expected_sha256: str | None = None,
+    flat: bool = False,
 ) -> Session:
-    """Read one raw perspective and optionally check the exact bytes in RAM."""
-    path = files.contained_file(raw, key)
+    """Read one perspective, keeping its final key during flat staging."""
+    if flat and (not expected_sha256 or key != "train/" + Path(key).name):
+        raise ValueError("Expected a hashed staged training stream")
+    path = files.contained_file(raw, Path(key).name if flat else key)
     source: Path | io.BytesIO = path
     if expected_sha256 is not None:
         payload = path.read_bytes()
@@ -136,7 +144,7 @@ def read_session(
     ):
         raise ValueError(f"Invalid recording: {key}")
     count = min(steps or playing.size, playing.size)
-    identity = json_io.canonical(["turn-v1", key, digest, pin, count])
+    identity = session_identity(key, digest, pin, count)
     return Session(
         key,
         wave[: count * 5120 + 240],

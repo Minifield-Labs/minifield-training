@@ -14,6 +14,10 @@ python -m examples.turn_detection.all_cache --root "$ROOT" \
   --runtime-sha256 "$RUNTIME_SHA256"
 ```
 
+Add `--prelabels` to reuse [provisional labels](prelabel.md) produced
+during data intake. Both paths recheck the completed raw pool and teacher
+parity. The switch leaves final cache identity and admission rules intact.
+
 The launcher monitors one child process. Run one writer per pool. It checks
 the training plan and exclusions, matches the original teacher pins and
 requires the private runtime to pass its parity fixtures before inference.

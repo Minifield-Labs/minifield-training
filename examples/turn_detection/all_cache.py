@@ -3,7 +3,6 @@
 import argparse
 import dataclasses
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -16,8 +15,8 @@ import numpy as np
 from examples.turn_detection import all_corpora
 from examples.turn_detection import audio_cache
 from examples.turn_detection import expand_cache
+from examples.turn_detection import prelabel
 from examples.turn_detection import prepare
-from examples.turn_detection import series
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
@@ -133,21 +132,23 @@ class _Cache:
         return saved
 
     def extract(
-        self, key: str, row: Record, raw_hash: str, engine: Any
+        self,
+        key: str,
+        row: Record,
+        raw_hash: str,
+        engine: Any,
+        store: prelabel.Store | None = None,
     ) -> None:
         """Read, supervise and stage one complete microphone perspective."""
-        session = prepare.read_session(
-            self.folder / "raw", key, None, self.pin, expected_sha256=raw_hash
+        session = prelabel.stream(
+            self.folder / "raw", key, row, raw_hash, self.pin
         )
         size = len(session.playing)
-        if (
-            size != row["steps"]
-            or int(session.playing.sum())
-            != row["playing_steps"][Path(key).stem]
-            or np.any(session.labels != -1)
-        ):
-            raise ValueError("Unexpected playback timeline or training labels")
-        teacher = prepare.infer(engine, session)
+        teacher = (
+            None if store is None else store.read(key, session.identity, row)
+        )
+        if teacher is None:
+            teacher = prepare.infer(engine, session)
         mel = audio_cache.mels(session.pcm, self.filters)
         if mel.shape != (size, 32, 128) or not np.isfinite(mel).all():
             raise ValueError("Invalid full mel cache")
@@ -230,7 +231,13 @@ def _setup(root: Path, runtime: str) -> tuple[_Cache, Record, dict[str, str]]:
     return cache, sample, held
 
 
-def stage(root: Path, runtime: str, max_recordings: int | None = None) -> None:
+def stage(
+    root: Path,
+    runtime: str,
+    max_recordings: int | None = None,
+    *,
+    prelabels: bool = False,
+) -> None:
     """Publish complete manifests only when every training pair is present."""
     if max_recordings is not None and max_recordings < 1:
         raise ValueError("Expected a positive recording limit")
@@ -264,6 +271,7 @@ def stage(root: Path, runtime: str, max_recordings: int | None = None) -> None:
             raise ValueError("Missing published stream")
     processed = steps = 0
     engine = None
+    store = None
     started = time.monotonic()
     for i, (name, record) in enumerate(sorted(records.items()), 1):
         new = False
@@ -283,23 +291,16 @@ def stage(root: Path, runtime: str, max_recordings: int | None = None) -> None:
                     )
                     return
                 if engine is None:
-                    engine = prepare.load_teacher(
-                        root / "models/teacher",
-                        json.loads(cache.pin)[0],
-                        files.contained_file(
-                            root, f"models/tpu_teacher-{runtime[:12]}.zip"
-                        ),
-                        runtime,
+                    engine = prelabel.teacher(
+                        root, json.loads(cache.pin)[0], runtime
                     )
-                    if (
-                        engine.report["passed"] is not True
-                        or engine.report["manifest_sha256"]
-                        != json.loads(cache.pin)[0]
-                    ):
-                        raise ValueError("Teacher parity failed")
+                    if prelabels:
+                        store = prelabel.Store.open(root, engine.report)
                     _publish(folder / _LABELS / "parity.json", engine.report)
                     print("Teacher parity passed", flush=True)
-                cache.extract(key, record, sample["raw_files"][key], engine)
+                cache.extract(
+                    key, record, sample["raw_files"][key], engine, store
+                )
                 new = True
                 steps += record["steps"]
             receipt = cache.finish(key)
@@ -337,28 +338,21 @@ def main() -> None:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--runtime-sha256", required=True)
     parser.add_argument("--max-recordings", type=int)
+    parser.add_argument("--prelabels", action="store_true")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        stage(args.root, args.runtime_sha256, args.max_recordings)
+        stage(
+            args.root,
+            args.runtime_sha256,
+            args.max_recordings,
+            prelabels=args.prelabels,
+        )
         return
-    limit = float(os.environ.setdefault("TURN_MAX_RSS_GIB", "35"))
-    if not 0 < limit <= 35:
-        parser.error("Expected a host RSS guard up to 35 GiB")
-    extra = (
-        ()
-        if args.max_recordings is None
-        else ("--max-recordings", str(args.max_recordings))
-    )
-    series.invoke(
-        "all_cache",
-        "--child",
-        "--root",
-        args.root,
-        "--runtime-sha256",
-        args.runtime_sha256,
-        *extra,
-    )
+    extra = ["--prelabels"] if args.prelabels else []
+    if args.max_recordings is not None:
+        extra.extend(["--max-recordings", str(args.max_recordings)])
+    prelabel.launch(parser, "all_cache", args.root, args.runtime_sha256, *extra)
 
 
 if __name__ == "__main__":
