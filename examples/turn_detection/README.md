@@ -115,6 +115,39 @@ prepare [independent recordings](extra_corpora.md) under
 manifest. The sampler requests 12 additional conversations per source
 with seed 43. Keep these sessions outside training and model selection.
 
+## Private full fine-tuning on 4 sources
+
+Use this branch of the experiment for personal research. Keep the source
+recordings, derived labels and checkpoints in the private Drive folder.
+The [source plan](all_corpora.md) records the 4 revisions, attribution,
+usage terms and exclusions. It uses the frozen original split, independent
+probe and both external sample manifests.
+
+| Stage | Runtime | Inputs and outputs |
+| --- | --- | --- |
+| `data-all` | CPU | Scan all 4 sources into `datasets/all` using the existing Colab secret |
+| `tpu-all-cache` | TPU | Generate teacher targets and mels, then publish `datasets/all/full` with original validation and test entries |
+| `tpu-all-pilot` | TPU | Trace 3 updates on the original `datasets/full` in a fresh `runs/full-pilot-r<rows>-<timestamp>` |
+| `tpu-all-train` | TPU | Train all layers on `datasets/all/full` in `checkpoints/full-all/<ALL_RUN>` |
+
+`ALL_MAX_BATCHES=1` stages the first batch. This limit counts from the
+start of the plan. Set it to 0 to finish all batches, reusing completed
+ones. Only a completed scan publishes the training split. Cache generation
+uses the same pinned teacher archive and Transformers 5.19.0.
+`ALL_CACHE_RECORDINGS=1` processes the next recording in both directions.
+Use 0 to process all remaining recordings.
+
+Run `tpu-all-pilot` once with `ALL_ROWS=4` and again with 8 to compare
+device memory and warmed update times. This stage needs only the original
+20h caches and d1 snapshot. Both training stages use one TPU and default
+to 1 epoch, 1024 MiB blocks and a checkpoint every 1000 updates. The
+controls are `ALL_EPOCHS`, `ALL_BLOCK_MIB` and `ALL_CHECKPOINT_EVERY`.
+
+Choose a run name in `ALL_RUN` and keep the same schedule across resumes.
+In `tpu-all-train`, `ALL_ACTION=probe` traces up to 2 additional updates
+and saves progress. Set it to `train` to resume and select by validation
+macro F1. After `selected.json` exists, use `test` for held-out evaluation.
+
 ## Resume the complete comparison
 
 Select `replay` to score the 2 existing A and B traces with no model load.
@@ -142,9 +175,10 @@ Hugging Face secret. The TPU stages operate on local or mounted files.
 ### Host memory cutoff
 
 Colab defaults to a 35 GiB host memory limit for children launched by
-`tpu-extend`, `tpu-research`, `tpu-challenge`, `tpu-expand`, `tpu-tuning`
-and `tpu-finalist`. Set `os.environ["TURN_MAX_RSS_GIB"]` before launching
-a stage to override it. The finalist accepts limits up to 35 GiB.
+`tpu-extend`, `tpu-research`, `tpu-challenge`, `tpu-expand`, `tpu-tuning`,
+`tpu-finalist` and all `tpu-all-*` stages. Set `os.environ["TURN_MAX_RSS_GIB"]` before launching
+a stage to override it. The finalist and `tpu-all-*` stages
+accept limits up to 35 GiB.
 The notebook sets the default only in the launcher
 environment. Command-line runs outside the notebook opt in by setting
 the same variable on Linux.

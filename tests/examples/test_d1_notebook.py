@@ -273,7 +273,7 @@ def test_optional_launchers_leave_tpu_free() -> None:
             sys.executable,
             "-c",
             "from examples.turn_detection import "
-            "expand_cache, finalist, tuning",
+            "all_cache, expand_cache, finalist, tuning",
         ],
         env={**os.environ, "JAX_PLATFORMS": "unavailable_for_launcher"},
         check=True,
@@ -410,6 +410,10 @@ def test_diagnostics(
         "tpu-tuning",
         "tpu-finalist",
         "diagnostics",
+        "data-all",
+        "tpu-all-cache",
+        "tpu-all-pilot",
+        "tpu-all-train",
     ),
 )
 def test_stage_boundaries(
@@ -505,9 +509,14 @@ def test_stage_boundaries(
             "tpu-expand",
             "tpu-tuning",
             "tpu-finalist",
+            "tpu-all-pilot",
+            "tpu-all-train",
+            "tpu-all-cache",
         )
         assert kw["env"].get("TURN_MAX_RSS_GIB") == ("35" if nested else None)
         module = {
+            "data-all": "all_corpora",
+            "tpu-all-cache": "all_cache",
             "data-expansion": "expansion",
             "tpu-expand": "expand_cache",
             "tpu-tuning": "tuning",
@@ -519,6 +528,50 @@ def test_stage_boundaries(
                 f"examples.turn_detection.{module}",
                 "--root",
                 str(root),
+            ]
+        if stage == "tpu-all-cache":
+            assert args[-4:] == [
+                "--runtime-sha256",
+                "b" * 64,
+                "--max-recordings",
+                "1",
+            ]
+            assert any("transformers==5.19.0" in call for call, _ in calls)
+        if stage in ("tpu-all-pilot", "tpu-all-train"):
+            assert preflight[-1] == "train"
+            assert args[2] == "-c" and "series.invoke" in args[3]
+            compile(args[3], "launcher", "exec")
+            pilot = stage == "tpu-all-pilot"
+            data = root / ("datasets/full" if pilot else "datasets/all/full")
+            assert args[4:13] == [
+                "train",
+                "--mode",
+                "full",
+                "--platform",
+                "tpu",
+                "--model",
+                str(variables["MODEL"]),
+                "--data",
+                str(data),
+            ]
+            assert args[13] == "--output"
+            if pilot:
+                assert Path(args[14]).parent == root / "runs"
+                assert Path(args[14]).name.startswith("full-pilot-r4-")
+            else:
+                assert Path(args[14]) == root / "checkpoints/full-all/one-epoch"
+            assert args[15:] == [
+                "--block-mib",
+                "1024",
+                "--rows",
+                "4",
+                "--checkpoint-every",
+                "1000",
+                "--epochs",
+                "1",
+                "--trace-phases",
+                "--max-steps",
+                "3" if pilot else "2",
             ]
         if stage == "tpu-expand":
             assert args[-4:] == [
@@ -544,7 +597,11 @@ def test_stage_boundaries(
             assert args[args.index("--runtime-sha256") + 1] == "b" * 64
         if stage == "tpu-challenge":
             assert args[args.index("--challenge-sha256") + 1] == "b" * 64
-        if stage == "data-expansion":
+        if stage == "data-all":
+            assert args[-4:] == ["--sources", "all", "--max-batches", "1"]
+            assert kw["env"]["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
+            assert "HF_HUB_OFFLINE" not in kw["env"]
+        elif stage == "data-expansion":
             assert args[-4:] == ["--count", "24", "--seed", "61"]
             assert "HF_HUB_OFFLINE" not in kw["env"]
         elif stage.startswith("data-"):
@@ -562,7 +619,9 @@ def test_stage_boundaries(
         assert ("--limit" in args) == (
             stage in ("features-smoke", "teacher-smoke")
         )
-        assert ("--trace-phases" in args) == (stage == "tpu-probe")
+        assert ("--trace-phases" in args) == (
+            stage in ("tpu-probe", "tpu-all-pilot", "tpu-all-train")
+        )
         if stage == "tpu-probe":
             assert args[-3:] == ["--trace-phases", "--max-steps", "2"]
         if stage == "cpu-smoke":
@@ -602,3 +661,44 @@ def test_stage_boundaries(
         path.write_text(json.dumps(manifest), encoding="utf-8")
         with pytest.raises(ValueError, match="microphone-disjoint"):
             variables["check_split"](raw)
+
+
+def test_full_train_controls(tmp_path: Path) -> None:
+    """Isolate pilot runs, resume the named schedule and gate test access."""
+    cells = _cells()
+    settings = cells[0].replace(
+        'STAGE = "cpu-smoke"', 'STAGE = "tpu-all-train"'
+    )
+    with pytest.raises(ValueError, match="run name"):
+        # pylint: disable-next=exec-used
+        exec(settings.replace("one-epoch", "../bad"), {})
+    commands: list[tuple[str, ...]] = []
+    variables: dict[str, Any] = {
+        "run": lambda *args: commands.append(tuple(map(str, args)))
+    }
+    # pylint: disable-next=exec-used
+    exec(settings, variables)
+    variables.update(ROOT=tmp_path, ALL_ACTION="train", ALL_ROWS=8)
+
+    def launch() -> tuple[str, ...]:
+        # pylint: disable-next=exec-used
+        exec(cells[-2], variables)
+        return commands.pop()
+
+    train = launch()
+    assert train[train.index("--rows") + 1] == "8"
+    assert "--max-steps" not in train and "--test" not in train
+    variables["ALL_ACTION"] = "test"
+    with pytest.raises(RuntimeError, match="before testing"):
+        launch()
+    directory = tmp_path / "checkpoints/full-all/one-epoch"
+    directory.mkdir(parents=True)
+    (directory / "selected.json").touch()
+    assert launch() == (*train, "--test")
+    variables["STAGE"] = "tpu-all-pilot"
+    first, second = launch(), launch()
+    assert first != second
+    assert first[-2:] == ("--max-steps", "3")
+    assert "full-pilot-r8-" in first[first.index("--output") + 1]
+    variables.update(STAGE="tpu-all-cache", ALL_CACHE_RECORDINGS=0)
+    assert "--max-recordings" not in launch()
