@@ -12,6 +12,7 @@ import pytest
 from examples.turn_detection import train
 from examples.turn_detection import train_model
 from minifield_training.kernels import types
+from minifield_training.models.d1_omni import audio
 from minifield_training.models.d1_omni import text
 
 
@@ -29,7 +30,8 @@ def _decision(base: types.Parameters) -> jax.Array:
     )
 
 
-def test_resume_and_export(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ("lora", "upper"))
+def test_resume_and_export(tmp_path: Path, mode: str) -> None:
     """Two committed updates across calls, full reload and scored test rows."""
     settings = train.Settings(
         rows=jax.device_count(),
@@ -38,6 +40,7 @@ def test_resume_and_export(tmp_path: Path) -> None:
         context=1,
         epochs=1,
         smoke=True,
+        mode=mode,
     )
     run = train.prepare(settings, tmp_path, "cpu")
     before = _decision(run.evaluator.base)
@@ -50,6 +53,22 @@ def test_resume_and_export(tmp_path: Path) -> None:
         for key, value in first["params"].items()
         if key.endswith(".lora_B")
     )
+    if mode == "upper":
+        encoder_keys = set(audio.tiny_shapes(full=False))
+        assert encoder_keys.isdisjoint(run.evaluator.base)
+        assert encoder_keys <= first["params"].keys()
+        for prefix in audio.UPPER_PREFIXES:
+            assert any(
+                np.any(np.asarray(first["m"][key]))
+                and not np.array_equal(first["params"][key], run.initial[key])
+                for key in encoder_keys
+                if key.startswith(prefix)
+            )
+    else:
+        assert (
+            "mode"
+            not in json.loads((tmp_path / "run.json").read_text())["settings"]
+        )
     assert train.train(run) == tmp_path / "adapter"
     np.testing.assert_array_equal(_decision(run.evaluator.base), before)
     metrics = json.loads(

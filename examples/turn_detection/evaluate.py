@@ -1,10 +1,9 @@
 """Sequence-level comparisons and replayable logits for the same sessions."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 import dataclasses
 from pathlib import Path
 
-import jax
 import numpy as np
 from numpy.typing import NDArray
 
@@ -14,9 +13,7 @@ from minifield_training.artifacts import files
 from minifield_training.batching import dense
 from minifield_training.kernels import types
 
-type Forward = Callable[
-    [types.Parameters, types.Parameters, types.DeviceBatch], jax.Array
-]
+type Forward = train_model.Forward
 
 
 def compare(
@@ -109,7 +106,7 @@ class Evaluator:
             batch = {
                 key: value[0] for key, value in update.microbatches.items()
             }
-            observed = {key: batch[key] for key in ("input_ids", "audio")}
+            observed = train_model.observations(batch)
             logits = self.predict(self.base, adapters, observed)
             traces.append(np.asarray(logits)[np.asarray(batch["score"])])
         scores = np.concatenate(traces)

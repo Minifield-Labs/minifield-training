@@ -1,5 +1,6 @@
 """Causal playback, audio and answer slots for the turn detection example."""
 
+from collections.abc import Callable
 import dataclasses
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from minifield_training.kernels import types
 from minifield_training.models.d1_omni import audio
 from minifield_training.models.d1_omni import pretrained
 from minifield_training.models.d1_omni import text
+from minifield_training.objectives import distillation
 from minifield_training.strategies import pretrained as loading
 
 STATES = (
@@ -64,6 +66,54 @@ def template(model_directory: Path) -> Template:
     )
 
 
+type Forward = Callable[
+    [types.Parameters, types.Parameters, types.DeviceBatch], jax.Array
+]
+
+
+def observations(batch: types.DeviceBatch) -> types.DeviceBatch:
+    """Expose only microphone data, playback bits and audio positions."""
+    return {
+        key: batch[key]
+        for key in ("input_ids", "audio", "audio_start")
+        if key in batch
+    }
+
+
+def objective(
+    predict: Forward,
+    balance: tuple[float, ...],
+    base: types.Parameters,
+    adapters: types.Parameters,
+    batch: types.DeviceBatch,
+) -> tuple[jax.Array, jax.Array]:
+    """Keep labels, teacher logits and target weights out of the forward."""
+    target = batch["logits"]
+    labels = batch["labels"]
+    classes = jnp.where(labels >= 0, labels, jnp.argmax(target, axis=-1))
+    weights = jnp.asarray(balance, jnp.float32)[classes] * batch["score"]
+    observed = observations(batch)
+    return distillation.terms(
+        target, predict(base, adapters, observed), labels, weights
+    )
+
+
+def full_forward(
+    cfg: text.Config,
+    layout: Template,
+    base: types.Parameters,
+    weights: types.Parameters,
+    batch: types.DeviceBatch,
+) -> jax.Array:
+    """Train the entire speech tower, projector and causal language stack."""
+    if base:
+        raise ValueError("Full training has no frozen tensors")
+    encoded = audio.audio_features(
+        weights, batch["audio"], batch["audio_start"], full=True
+    )
+    return forward(cfg, layout, weights, {}, {**batch, "audio": encoded})
+
+
 def forward(
     cfg: text.Config,
     layout: Template,
@@ -72,8 +122,9 @@ def forward(
     batch: types.DeviceBatch,
     *,
     alpha: float = 64.0,
+    upper: bool = False,
 ) -> jax.Array:
-    """Score one answer per step from playback and four frozen audio frames."""
+    """Score one answer per step from playback and four audio frames."""
     playing = batch["input_ids"]
     rows, steps = playing.shape
     prefix = jnp.broadcast_to(
@@ -87,7 +138,12 @@ def forward(
     header = fixed[:, : len(layout.prefix)]
     playback = fixed[:, len(layout.prefix) : -1, None]
     slots = jnp.broadcast_to(fixed[:, -1:, None], playback.shape)
-    features = audio.project(base, batch["audio"], adapters, alpha=alpha)
+    inputs = batch["audio"]
+    if upper:
+        inputs = audio.audio_features(
+            adapters, inputs, batch["audio_start"], full=False
+        )
+    features = audio.project(base, inputs, adapters, alpha=alpha)
     stream = jnp.concatenate((playback, features, slots), axis=2)
     stride = stream.shape[2]
     embeddings = jnp.concatenate(
@@ -105,19 +161,33 @@ def forward(
     )
 
 
-def load(directory: Path) -> tuple[text.Config, Template, types.Parameters]:
-    """Load only the frozen text and audio projection tensors for training."""
+def load(
+    directory: Path, *, mode: str = "lora"
+) -> tuple[text.Config, Template, types.Parameters]:
+    """Load the checkpoint components required by this training mode."""
     cfg = text.Config()
+    shapes = text.shapes(cfg) | audio.projector_shapes()
+    prefixes: tuple[str, ...] = (
+        "model.language_model.",
+        "model.audio_projector.",
+    )
+    if mode == "upper":
+        shapes.update(audio.upper_shapes())
+        prefixes += audio.UPPER_PREFIXES
+    elif mode == "full":
+        shapes.update(audio.encoder_shapes())
+        prefixes += ("model.audio_encoder.",)
+    elif mode != "lora":
+        raise ValueError(f"Unknown training mode: {mode}")
     weights = loading.load_frozen(
-        directory,
-        pretrained.BASE,
-        text.shapes(cfg) | audio.projector_shapes(),
-        prefixes=("model.language_model.", "model.audio_projector."),
+        directory, pretrained.BASE, shapes, prefixes=prefixes
     )
     return cfg, template(directory), text.pack(cfg, weights)
 
 
-def tiny() -> tuple[text.Config, Template, types.Parameters]:
+def tiny(
+    *, mode: str = "lora"
+) -> tuple[text.Config, Template, types.Parameters]:
     """Create a deterministic small model with both conv and attention."""
     cfg = text.Config(
         hidden=16,
@@ -131,13 +201,15 @@ def tiny() -> tuple[text.Config, Template, types.Parameters]:
     )
     layout = Template((1, 6, 10), (24, 25), 34, tuple(range(41, 49)))
     shapes = text.shapes(cfg) | audio.projector_shapes(8, cfg.hidden)
+    if mode != "lora":
+        shapes.update(audio.tiny_shapes(full=mode == "full"))
     rng = np.random.default_rng(52)
     weights = {
         name: jnp.asarray(
             np.ones(shape)
             if "norm.weight" in name
             else rng.normal(scale=0.15, size=shape),
-            jnp.float32,
+            jnp.bfloat16 if mode == "full" else jnp.float32,
         )
         for name, shape in sorted(shapes.items())
     }

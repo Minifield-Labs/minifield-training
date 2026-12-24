@@ -14,6 +14,7 @@ import numpy as np
 
 from examples.turn_detection import evaluate
 from examples.turn_detection import train_data
+from examples.turn_detection import train_full
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.batching import dense
@@ -28,7 +29,6 @@ from minifield_training.kernels import types
 from minifield_training.models.d1_omni import audio
 from minifield_training.models.d1_omni import pretrained
 from minifield_training.models.d1_omni import text
-from minifield_training.objectives import distillation
 from minifield_training.optimizers import adamw
 from minifield_training.optimizers import optax_adamw
 from minifield_training.optimizers import schedule
@@ -51,6 +51,7 @@ class Settings:
     microbatches: int = 1
     smoke: bool = False
     select_human: bool = False
+    mode: str = "lora"
 
     @property
     def metric(self) -> str:
@@ -117,24 +118,6 @@ class Run:
         return metrics
 
 
-def _objective(
-    predict: evaluate.Forward,
-    balance: tuple[float, ...],
-    base: types.Parameters,
-    adapters: types.Parameters,
-    batch: types.DeviceBatch,
-) -> tuple[jax.Array, jax.Array]:
-    """Keep labels, teacher logits and target weights out of the forward."""
-    target = batch["logits"]
-    labels = batch["labels"]
-    classes = jnp.where(labels >= 0, labels, jnp.argmax(target, axis=-1))
-    weights = jnp.asarray(balance, jnp.float32)[classes] * batch["score"]
-    observed = {key: batch[key] for key in ("input_ids", "audio")}
-    return distillation.terms(
-        target, predict(base, adapters, observed), labels, weights
-    )
-
-
 def _mesh(platform: str, rows: int) -> sharding.Mesh | None:
     devices = training_run.require_devices(jax.device_count(), platform)
     if rows % len(devices):
@@ -151,9 +134,13 @@ def _metadata(
     digest: str,
     optimizer_id: str,
 ) -> dict[str, object]:
+    recipe = dataclasses.asdict(settings)
+    if settings.mode == "lora":
+        # Preserve the original rank-32 checkpoint identity.
+        del recipe["mode"]
     return {
         "format": _FORMAT,
-        "settings": dataclasses.asdict(settings),
+        "settings": recipe,
         "template": dataclasses.asdict(layout),
         "alpha": 2 * settings.rank,
         "states": train_model.STATES,
@@ -175,29 +162,32 @@ def prepare(
     data: Path | None = None,
 ) -> Run:
     """Bind the same training code to a tiny fixture or verified real model."""
+    if settings.mode not in ("lora", "upper"):
+        raise ValueError("Expected an adapter training mode")
     mesh = _mesh(platform, settings.rows)
     if settings.smoke:
         if settings.select_human:
             raise ValueError("Synthetic fixtures have no human annotations")
-        cfg, layout, base = train_model.tiny()
-        records = train_data.tiny(settings.rows)
+        cfg, layout, base = train_model.tiny(mode=settings.mode)
+        records = train_data.tiny(settings.rows, mode=settings.mode)
         digest = hashlib.sha256(b"synthetic-turn-v1").hexdigest()
     else:
         if model is None or data is None:
             raise ValueError("Training requires model and data paths")
         records, digest = train_data.read(
-            data, settings.steps, settings.context
+            data, settings.steps, settings.context, mode=settings.mode
         )
         if settings.select_human and not any(
             np.any(row.labels >= 0) for row in records["validation"]
         ):
             raise ValueError("Human selection requires validation annotations")
-        cfg, layout, base = train_model.load(model)
+        cfg, layout, base = train_model.load(model, mode=settings.mode)
     batches = train_data.batches(
         settings.rows,
         settings.steps + settings.context,
         8 if settings.smoke else 768,
         settings.microbatches,
+        mode=settings.mode,
     )
     balance = train_data.balancing(records["train"])
     total = batches.update_count(records["train"]) * settings.epochs
@@ -217,6 +207,10 @@ def prepare(
     initial = text.init_lora(cfg, text_key, settings.rank) | audio.init_lora(
         base, audio_key, rank=settings.rank
     )
+    if settings.mode == "upper":
+        for name in tuple(base):
+            if name.startswith(audio.UPPER_PREFIXES):
+                initial[name] = base.pop(name).astype(jnp.float32)
     inventory = parameters.build_inventory(
         {key: value.shape for key, value in initial.items()},
         format_id=_FORMAT,
@@ -224,7 +218,11 @@ def prepare(
         source_dtype="float32",
     )
     predict = functools.partial(
-        train_model.forward, cfg, layout, alpha=2.0 * settings.rank
+        train_model.forward,
+        cfg,
+        layout,
+        alpha=2.0 * settings.rank,
+        upper=settings.mode == "upper",
     )
     if mesh is None:
         evaluate_rows = jax.jit(predict)
@@ -242,7 +240,7 @@ def prepare(
         )
     update = step.make_streaming_adapter_step(
         base,
-        functools.partial(_objective, predict, balance),
+        functools.partial(train_model.objective, predict, balance),
         inventory,
         optimizer,
         mesh=mesh,
@@ -410,11 +408,43 @@ def main() -> None:
     parser.add_argument("--platform", choices=("cpu", "tpu"), default="cpu")
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--rank", type=int, default=32)
+    parser.add_argument(
+        "--mode", choices=("lora", "upper", "full"), default="lora"
+    )
+    parser.add_argument("--learning-rate", type=float)
     parser.add_argument("--rows", type=int)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--microbatches", type=int, default=1)
     args = parser.parse_args()
     rows = args.rows or jax.device_count()
+    rates = {"lora": 1e-4, "upper": 3e-5, "full": 1e-5}
+    rate = (
+        rates[args.mode] if args.learning_rate is None else args.learning_rate
+    )
+    if not np.isfinite(rate) or rate <= 0:
+        parser.error("Choose a finite positive learning rate")
+    if args.mode == "full":
+        if args.microbatches != 1:
+            parser.error("Full training requires one microbatch")
+        if not args.smoke and (args.model is None or args.data is None):
+            parser.error("Training requires model and data paths")
+        train_full.run(
+            model=args.model,
+            data=args.data,
+            output=args.output,
+            steps=3 if args.smoke else 32,
+            context=1 if args.smoke else 8,
+            rows=rows,
+            epochs=1 if args.smoke else args.epochs,
+            learning_rate=rate,
+            max_steps=args.max_steps,
+            test=args.test,
+            select_human=args.select_human,
+            platform=args.platform,
+            smoke=args.smoke,
+            trace_phases=args.trace_phases,
+        )
+        return
     if args.smoke:
         settings = Settings(
             rows,
@@ -424,6 +454,8 @@ def main() -> None:
             epochs=1,
             smoke=True,
             select_human=args.select_human,
+            mode=args.mode,
+            learning_rate=rate,
         )
     else:
         settings = Settings(
@@ -432,6 +464,8 @@ def main() -> None:
             epochs=args.epochs,
             microbatches=args.microbatches,
             select_human=args.select_human,
+            mode=args.mode,
+            learning_rate=rate,
         )
     run = prepare(
         settings, args.output, args.platform, model=args.model, data=args.data

@@ -96,3 +96,40 @@ optimizer schedule, checkpoint inventory and row sharding stay the same.
 Use `--trace-phases` with a short probe to locate the active compilation or
 execution stage. It waits for the device at each stage, so leave it off for
 throughput measurements.
+
+## Compare trainable components
+
+Use the same session splits, teacher logits and playback timeline throughout.
+Set a separate output directory for each run. The examples below use 3 epochs.
+Pass `--max-steps 2` first to check compilation, then resume without the cap.
+
+| Mode | Cached audio per interval | Trained parameters | Peak learning rate |
+| --- | --- | --- | --- |
+| `lora` | 4 × 768 final vectors | Text and projector LoRA | 1e-4 |
+| `upper` | 4 × 768 inputs to audio layer 15 | LoRA plus layers 15 and 16 and final audio RMS norm | 3e-5 |
+| `full` | 32 × 128 mel values | All speech, projector and text weights | 1e-5 |
+
+The default mode is `lora`. Use `--learning-rate` to set a different peak.
+The upper and full cache files must include a scalar `mode` field matching
+the selected run. Original LoRA caches omit that field. Each window replays
+16 extra audio intervals for upper training or 60 for full training. A
+signed `audio_start` gives the absolute recording offset, including any
+left padding. The audio encoder discards these extra intervals before the
+text model sees the 8 history and 32 target slots.
+
+```sh
+python -m examples.turn_detection.train --platform tpu --model "$MODEL" \
+  --data "$FEATURES" --output "$RUN/rank-64" --mode lora --rank 64
+python -m examples.turn_detection.train --platform tpu --model "$MODEL" \
+  --data "$UPPER_FEATURES" --output "$RUN/upper" --mode upper --rank 32
+python -m examples.turn_detection.train --platform tpu --model "$MODEL" \
+  --data "$FULL_FEATURES" --output "$RUN/full" --mode full
+```
+
+Upper training starts with the pretrained upper audio weights in FP32.
+The `adapter/` bundle contains their complete updated tensors alongside
+the low-rank matrices. Full training uses 1 microbatch and a factored
+optimizer. Its `selected.json` identifies the winning full checkpoint.
+See [full training](full.md) for optimizer and checkpoint details.
+For each mode compare validation metrics before passing `--test` to
+the selected run. Keep the original d1 weights for unrelated tasks.
