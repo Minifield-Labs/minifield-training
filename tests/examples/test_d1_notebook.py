@@ -69,6 +69,24 @@ def _cache(root: Path) -> None:
 def _summary(cell: str, variables: dict[str, Any]) -> None:
     """Verify saved JSON reports without loading the training environment."""
     stage = variables["STAGE"]
+    if stage in ("data-probe", "data-sample"):
+        root = variables["EXTRA"]
+        (root / "raw").mkdir(parents=True)
+        (root / "probe.json").write_text(
+            '{"turn":{"revision":"pin","items":[],"schema":{"channels":2}}}',
+            encoding="utf-8",
+        )
+        (root / "raw/manifest.json").write_text(
+            '{"source_counts":{"turn":1},"skipped":{}}', encoding="utf-8"
+        )
+        shown: list[str] = []
+        variables["display"] = lambda block, raw: shown.append(
+            block["text/plain"]
+        )
+        # pylint: disable-next=exec-used
+        exec(cell, variables)
+        assert "turn" in shown[0] and "credential" not in str(shown)
+        return
     if stage not in ("tpu-test", "tpu-train"):
         # pylint: disable-next=exec-used
         exec(cell, variables)
@@ -155,6 +173,8 @@ def test_revision_field_requires_full_commit() -> None:
         "tpu-train",
         "tpu-test",
         "tpu-extend",
+        "data-probe",
+        "data-sample",
     ),
 )
 def test_stage_boundaries(
@@ -233,7 +253,7 @@ def test_stage_boundaries(
     for args, kw in invoked:
         assert sentinel not in repr(args)
         assert "HF_TOKEN" not in kw["env"]
-        assert (kw.get("input") == sentinel) == (stage == "data")
+        assert (kw.get("input") == sentinel) == stage.startswith("data")
         tpu = stage.startswith(("tpu", "teacher", "features"))
         assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == tpu
         assert ("--runtime" in args) == stage.startswith("teacher")
@@ -242,7 +262,14 @@ def test_stage_boundaries(
             assert args[args.index("--runtime") + 1] == str(runtime)
         if stage.startswith(("teacher", "features")):
             assert args[args.index("--runtime-sha256") + 1] == "b" * 64
-        if stage == "data":
+        if stage.startswith("data-"):
+            assert (
+                args[args.index("examples.turn_detection.extra_corpora") + 1]
+                == stage.split("-")[1]
+            )
+            assert "--count" in args and "--seed" in args
+            assert "HF_HUB_OFFLINE" not in kw["env"]
+        elif stage == "data":
             compile(args[args.index("-c") + 1], "data", "exec")
         else:
             assert kw["env"]["HF_HUB_OFFLINE"] == "1"
@@ -258,7 +285,7 @@ def test_stage_boundaries(
 
     captured = capsys.readouterr().out
     assert sentinel not in captured
-    assert ("progress\ndetail\n" in captured) == (stage != "data")
+    assert ("progress\ndetail\n" in captured) == (not stage.startswith("data"))
     logs = list((root / "runs").glob("*.log"))
     if (
         stage.startswith(("teacher", "features", "tpu"))

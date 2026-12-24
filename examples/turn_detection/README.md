@@ -102,3 +102,9 @@ and checkpoint identities when it resumes.
 The selected artifacts are `checkpoints/upper/rank-32/adapter/` and
 `checkpoints/full-sft/selected.json`. Keep the full snapshot referenced by
 the latter. This stage uses validation alone and skips completed exports.
+
+The `data-probe` and `data-sample` stages read the same Colab secret to
+prepare [independent recordings](extra_corpora.md) under
+`datasets/independent`. Run them in order. Both use the original 20h
+manifest. The sampler requests 12 additional conversations per source
+with seed 43. Keep these sessions outside training and model selection.
