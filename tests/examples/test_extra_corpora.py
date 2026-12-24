@@ -45,15 +45,21 @@ def test_probe_isolation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="No eligible"):
         extra.inventory("turn", names[:-1])
 
-    def info(repo_id: str) -> SimpleNamespace:
+    pin = "928cf987c9f81756850e039d6ceb599fdb1c340f"
+    requests: dict[str, str] = {}
+
+    def info(repo_id: str, revision: str) -> SimpleNamespace:
+        requests[repo_id] = revision
+        if repo_id == extra.SOURCES["processed"]:
+            return SimpleNamespace(sha="0" * 40)
         if repo_id != extra.SOURCES["turn"]:
             raise PermissionError("private")
         return SimpleNamespace(
-            sha="a" * 40, siblings=[SimpleNamespace(rfilename=n) for n in names]
+            sha=pin, siblings=[SimpleNamespace(rfilename=n) for n in names]
         )
 
     def download(filename: str, **kwargs: str) -> Path:
-        assert kwargs["revision"] == "a" * 40
+        assert kwargs["revision"] == pin
         path = Path(kwargs["local_dir"]) / filename
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(
@@ -68,6 +74,23 @@ def test_probe_isolation(tmp_path: Path) -> None:
     data = json.loads(report)
     assert data["turn"]["schema"]["events"] == {"Reaction Backchannel": 2}
     assert data["v2"] == {"error": "PermissionError"}
+    assert data["processed"] == {"error": "ValueError"}
+    assert requests == {
+        extra.SOURCES["turn"]: pin,
+        extra.SOURCES["processed"]: "4317d8e3c84347d38bfe4afda86002c6cb4bad28",
+        extra.SOURCES["v2"]: "352cd782f344d3ddc05e248cd6f71e07bca1715e",
+    }
+    with pytest.raises(ValueError, match="Retry"):
+        extra.sample_sources(
+            api, None, tmp_path, tmp_path, count=1, seed=43, seconds=None
+        )
+    requests.clear()
+    extra.probe(api, None, tmp_path)
+    assert set(requests) == {extra.SOURCES["processed"], extra.SOURCES["v2"]}
+    (tmp_path / "raw").mkdir()
+    with pytest.raises(ValueError, match="fresh root"):
+        extra.probe(api, None, tmp_path)
+    assert (tmp_path / "probe.json").read_text(encoding="utf-8") == report
 
 
 def test_sparse_events() -> None:
@@ -89,6 +112,35 @@ def test_sparse_events() -> None:
     assert [event["step"] for event in spans] == [0, 1, None, 5, None]
 
 
+def _reports() -> dict[str, dict[str, object]]:
+    return {
+        key: {
+            "repo": repo,
+            "items": ["001" if key == "turn" else "shard.tar"],
+            "revision": extra.REVISIONS[key],
+            "schema": {},
+        }
+        for key, repo in extra.SOURCES.items()
+    }
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_frozen_probe(tmp_path: Path, changed: bool) -> None:
+    """Successful reports stay byte-identical, even on a conflicting pin."""
+    reports = _reports()
+    if changed:
+        reports["turn"]["revision"] = "1" * 40
+    (tmp_path / "raw").mkdir()
+    probe = tmp_path / "probe.json"
+    probe.write_text(json.dumps(reports), encoding="utf-8")
+    if changed:
+        with pytest.raises(ValueError, match="pinned turn"):
+            extra.probe(None, None, tmp_path)
+    else:
+        extra.probe(None, None, tmp_path)
+    assert probe.read_text(encoding="utf-8") == json.dumps(reports)
+
+
 def test_paired_external_sample(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -97,15 +149,9 @@ def test_paired_external_sample(
     raw.mkdir()
     index = {"sessions": {"old": {"speakers": ["A", "B"]}}}
     (raw / "manifest.json").write_text(json.dumps(index), encoding="utf-8")
-    reports = {
-        key: {
-            "repo": repo,
-            "items": ["001" if key == "turn" else "shard.tar"],
-            "revision": "1" * 40,
-        }
-        for key, repo in extra.SOURCES.items()
-    }
-    (tmp_path / "probe.json").write_text(json.dumps(reports), encoding="utf-8")
+    (tmp_path / "probe.json").write_text(
+        json.dumps(_reports()), encoding="utf-8"
+    )
 
     def download(repo_id: str, filename: str, local_dir: str, **_: str) -> Path:
         path = Path(local_dir) / filename

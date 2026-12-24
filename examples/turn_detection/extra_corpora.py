@@ -28,6 +28,11 @@ SOURCES = {
     "processed": "otoearth/otoSpeech-full-duplex-processed-141h",
     "v2": "otoearth/otoSpeech-full-duplex-task-oriented-v2",
 }
+REVISIONS = {
+    "turn": "928cf987c9f81756850e039d6ceb599fdb1c340f",
+    "processed": "4317d8e3c84347d38bfe4afda86002c6cb4bad28",
+    "v2": "352cd782f344d3ddc05e248cd6f71e07bca1715e",
+}
 _TIME = re.compile(r"(\d{2}):([0-5]\d):([0-5]\d)[,.](\d{3})")
 
 
@@ -141,13 +146,52 @@ def _inspect(hub: Hub, key: str, soundfile: Any) -> dict[str, Any]:
     }
 
 
+def _reports(path: Path) -> dict[str, dict[str, Any]]:
+    reports: dict[str, dict[str, Any]] = json.loads(path.read_bytes())
+    if not isinstance(reports, dict) or set(reports) != set(SOURCES):
+        raise ValueError("Unexpected probe inventory")
+    for source, row in reports.items():
+        if not isinstance(row, dict):
+            raise ValueError("Invalid probe record")
+        if set(row) == {"error"} and isinstance(row["error"], str):
+            continue
+        if (
+            row.get("repo") != SOURCES[source]
+            or row.get("revision") != REVISIONS[source]
+            or not isinstance(row.get("schema"), dict)
+            or not isinstance(row.get("items"), list)
+            or not row["items"]
+            or "error" in row
+        ):
+            raise ValueError(
+                f"Expected pinned {source} probe. Use a fresh root"
+            )
+    return reports
+
+
 def probe(api: Any, soundfile: Any, output: Path) -> None:
     """Record pinned paths and nonlexical structure, isolating gate failures."""
     output.mkdir(parents=True, exist_ok=True)
-    reports: dict[str, dict[str, Any]] = {}
+    path = output / "probe.json"
+    reports = (
+        _reports(files.contained_file(output, path.name))
+        if path.exists()
+        else {}
+    )
+    if reports and all("error" not in row for row in reports.values()):
+        return
+    if output.is_symlink() or any(
+        p != path or p.is_symlink() for p in output.iterdir()
+    ):
+        raise ValueError("Probe has downstream files. Use a fresh root")
     for source, repo in SOURCES.items():
+        if source in reports and "error" not in reports[source]:
+            continue
         try:
-            info = api.dataset_info(repo_id=repo)
+            revision = REVISIONS[source]
+            info = api.dataset_info(repo_id=repo, revision=revision)
+            if info.sha != revision:
+                raise ValueError("Dataset revision mismatch")
             listing = inventory(source, [s.rfilename for s in info.siblings])
             with tempfile.TemporaryDirectory() as scratch:
                 hub = Hub(api, source, info.sha, Path(scratch))
@@ -160,7 +204,7 @@ def probe(api: Any, soundfile: Any, output: Path) -> None:
             # A gated request may embed credentials in transport diagnostics.
             reports[source] = {"error": type(exc).__name__}
             print(source, type(exc).__name__, flush=True)
-    files.write_json(output / "probe.json", reports)
+    files.write_json(path, reports)
 
 
 _TARGETS = cue_inventory.TARGETS
@@ -415,7 +459,9 @@ def sample_sources(
     if destination.exists():
         raise ValueError("Use a fresh output root")
     probe_path = files.contained_file(output, "probe.json")
-    reports = json.loads(probe_path.read_text(encoding="utf-8"))
+    reports = _reports(probe_path)
+    if any("error" in row for row in reports.values()):
+        raise ValueError("Retry the failed probe before sampling")
     original = files.contained_file(raw, "manifest.json")
     training = json.loads(original.read_text(encoding="utf-8"))["sessions"]
     pairs = {
@@ -435,15 +481,8 @@ def sample_sources(
             seconds,
         )
         totals = {}
-        for source, repo in SOURCES.items():
+        for source in SOURCES:
             report = reports[source]
-            if "error" in report:
-                print(source, "unavailable", report["error"], flush=True)
-                continue
-            if report["repo"] != repo or not re.fullmatch(
-                "[0-9a-f]{40}", report["revision"]
-            ):
-                raise ValueError("Invalid dataset pin")
             items = sorted(report["items"], key=sample.order)
             previous = len(sample.sessions)
             for index, item in enumerate(items):
@@ -460,8 +499,6 @@ def sample_sources(
             totals[source] = len(sample.sessions) - previous
             if totals[source] == 0:
                 raise ValueError(f"No disjoint recordings in {source}")
-        if not totals:
-            raise ValueError("No approved sources available")
         summary = {
             "source_counts": totals,
             "skipped": dict(sample.skipped),

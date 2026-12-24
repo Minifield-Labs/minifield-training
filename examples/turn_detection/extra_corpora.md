@@ -12,7 +12,21 @@ The probe records exact revisions and shard or task inventories in
 `$EXTRA/probe.json`. It reads one WebDataset shard per audio collection
 and one task's metadata and both annotation tracks from the turn corpus
 in temporary Colab storage. Reports omit transcripts and profile values.
-Check each source for access errors before sampling.
+The metadata request and each download use the same pinned revision. The
+probe checks the returned commit before reading any source files.
+
+| Source | Revision |
+| --- | --- |
+| processed 141h | `4317d8e3c84347d38bfe4afda86002c6cb4bad28` |
+| turn 104h | `928cf987c9f81756850e039d6ceb599fdb1c340f` |
+| task-oriented v2 | `352cd782f344d3ddc05e248cd6f71e07bca1715e` |
+
+If a fresh probe records an access or revision error, resolve the source
+issue and run the same probe again. With only `probe.json` in the output
+folder, retries fetch just the failed sources. A successful report stays
+byte-identical on reruns. Sampling requires all 3 sources. If the folder
+contains downstream artifacts and the report is missing or incomplete,
+or its revisions differ, preserve that folder and use a fresh output root.
 
 ## Sources
 
@@ -33,7 +47,7 @@ python -m examples.turn_detection.extra_corpora sample --output "$EXTRA" \
   --raw "$RAW" --count 12 --seed 43
 ```
 
-The driver chooses up to 12 recordings per accessible source, in a
+The driver chooses up to 12 recordings per source, in a
 seeded order, before any model scores are available. It spreads requests
 over the available WebDataset shards. To smoke test short prefixes,
 set `--seconds 120` and choose a separate root for the complete run.
