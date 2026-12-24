@@ -108,3 +108,22 @@ prepare [independent recordings](extra_corpora.md) under
 `datasets/independent`. Run them in order. Both use the original 20h
 manifest. The sampler requests 12 additional conversations per source
 with seed 43. Keep these sessions outside training and model selection.
+
+## Resume the complete comparison
+
+Select `replay` to score the 2 existing A and B traces with no model load.
+It records counts under `evaluations/replay` and displays them in the final cell.
+
+After the rank-32 test and independent sample are present, select
+`tpu-research` on a single TPU. This stage resumes C, D and E, fixes the
+winner by validation macro F1, and runs the [precision study](precision.md).
+The INT4 correction starts with a 2-update probe. Validation and test
+metrics are separate. The stage also prepares test-only features from the
+3 independent sources. It then runs the [test comparison](comparison.md)
+on A through E and all 5 precision variants.
+
+Each model process exits before the next one loads. The GitHub checkout
+and logs preserve the source version and invoked arguments. Rerun the
+same revision and stage to continue interrupted work. Keep the original
+Drive root intact across sessions. Only the data stages can read the
+Hugging Face secret. The TPU stages operate on local or mounted files.

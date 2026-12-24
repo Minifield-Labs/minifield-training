@@ -1,0 +1,174 @@
+"""Run the fixed experiment matrix in isolated Colab TPU processes."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+from examples.turn_detection import precision
+from examples.turn_detection import replay
+from examples.turn_detection import series
+from minifield_training.artifacts import files
+
+
+def first_results(root: Path) -> None:
+    """Replay the already published baseline and rank-32 test traces."""
+    folder = series.paths(root)["B"] / "evaluations"
+    target = root / "evaluations" / "replay"
+    target.mkdir(exist_ok=True, parents=True)
+    for run, name in (("A", "base-test"), ("B", "adapted-test")):
+        report = replay.trace(folder / f"{name}.npz")
+        files.write_json(target / f"{run}.json", report)
+        print(run, report["actions"], flush=True)
+
+
+def _teachers(root: Path, runtime: str) -> None:
+    extra = root / "datasets/independent"
+    manifest = json.loads((extra / "raw/manifest.json").read_bytes())
+    if not manifest["evaluation_only"] or not all(
+        manifest["source_counts"].get(name, 0)
+        for name in ("processed", "turn", "v2")
+    ):
+        raise ValueError("Need independent sessions from each source")
+    pin = (root / "teacher-manifest.sha256").read_text(encoding="utf-8").strip()
+    if not all(re.fullmatch("[0-9a-f]{64}", s) for s in (pin, runtime)):
+        raise ValueError("Invalid manifest or runtime digest")
+    common = (
+        "--raw",
+        extra / "raw",
+        "--targets",
+        extra / "teacher-labels",
+        "--manifest-sha256",
+        pin,
+        "--runtime-sha256",
+        runtime,
+        "--evaluation-only",
+    )
+    model = root / "models/d1-omni"
+    if not (extra / "teacher-labels/manifest.json").exists():
+        series.invoke(
+            "prepare",
+            "teacher",
+            "--runtime",
+            root / f"models/tpu_teacher-{runtime[:12]}.zip",
+            "--model",
+            root / "models/teacher",
+            *common,
+        )
+    if not (extra / "features/manifest.json").exists():
+        series.invoke(
+            "prepare",
+            "features",
+            "--model",
+            model,
+            "--features",
+            extra / "features",
+            *common,
+        )
+    if not (extra / "full/manifest.json").exists():
+        series.invoke(
+            "upper_cache",
+            "--model",
+            model,
+            "--raw",
+            extra / "raw",
+            "--features",
+            extra / "features",
+            "--upper",
+            extra / "upper",
+            "--full",
+            extra / "full",
+            "--evaluation-only",
+        )
+
+
+def _compress(root: Path) -> None:
+    runs = series.paths(root)
+    output = root / "checkpoints/precision"
+    args: list[str | Path] = [
+        "--model",
+        root / "models/d1-omni",
+        "--data",
+        root / "datasets/full",
+        "--output",
+        output,
+        "--platform",
+        "tpu",
+    ]
+    for key, mode in (
+        ("B", "lora"),
+        ("C", "lora"),
+        ("D", "upper"),
+        ("E", "full"),
+    ):
+        args.extend(("--candidate", mode, runs[key]))
+    for variant in precision.VARIANTS:
+        dest = output / variant
+        summary = dest / "summary.json"
+        if (
+            summary.exists()
+            and "test" in json.loads(summary.read_bytes())
+            and (
+                variant != "bf16" or (dest / "evaluations/merge.json").exists()
+            )
+        ):
+            continue
+        if (
+            variant == "qat-int4"
+            and not (dest / "model").exists()
+            and not any((dest / "training/checkpoints").glob("step-*"))
+        ):
+            series.invoke(
+                "precision",
+                *args,
+                "--variant",
+                variant,
+                "--max-steps",
+                "2",
+                "--trace-phases",
+            )
+        series.invoke("precision", *args, "--variant", variant, "--test")
+
+
+def research(root: Path, runtime: str) -> None:
+    """Resume training, precision tests and independent evaluations."""
+    first_results(root)
+    if not (series.paths(root)["C"] / "adapter/model.safetensors").exists():
+        series.invoke(
+            "train",
+            "--platform",
+            "tpu",
+            "--model",
+            root / "models/d1-omni",
+            "--data",
+            root / "datasets/features",
+            "--rank",
+            "64",
+            "--output",
+            series.paths(root)["C"],
+        )
+    series.extend(root)
+    _compress(root)
+    _teachers(root, runtime)
+    for name in (*"ABCDE", *precision.VARIANTS):
+        series.invoke(
+            "compare_runs", "--root", root, "--variant", name, "--external"
+        )
+
+
+def main() -> None:
+    """The replay-only stage uses only existing numerical traces."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    tasks = parser.add_mutually_exclusive_group(required=True)
+    tasks.add_argument("--runtime-sha256")
+    tasks.add_argument("--replay-only", action="store_true")
+    args = parser.parse_args()
+    if args.replay_only:
+        first_results(args.root)
+    else:
+        research(args.root, args.runtime_sha256)
+
+
+if __name__ == "__main__":
+    main()
