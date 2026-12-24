@@ -267,12 +267,13 @@ def test_revision_field_requires_full_commit() -> None:
 
 
 def test_optional_launchers_leave_tpu_free() -> None:
-    """The cache and tuning launchers must import without acquiring devices."""
+    """Optional launchers must import without acquiring devices."""
     subprocess.run(
         [
             sys.executable,
             "-c",
-            "from examples.turn_detection import expand_cache, tuning",
+            "from examples.turn_detection import "
+            "expand_cache, finalist, tuning",
         ],
         env={**os.environ, "JAX_PLATFORMS": "unavailable_for_launcher"},
         check=True,
@@ -290,12 +291,20 @@ def test_tuning_rejects_invalid_trials(names: str) -> None:
         exec(settings.replace("attention64,conv64", names), {})
 
 
-def test_expanded_probe(tmp_path: Path) -> None:
-    """Only expanded trials need the extra cache in this runtime."""
+@pytest.mark.parametrize(
+    ("stage", "flag"),
+    [("tpu-tuning", "--probe-only"), ("tpu-finalist", "--qat")],
+)
+def test_expanded_trials(tmp_path: Path, stage: str, flag: str) -> None:
+    """Preserve the ordered trial list and scope probes to training."""
     cells = _cells()
     settings, training = cells[0], cells[-2]
-    settings = settings.replace('STAGE = "cpu-smoke"', 'STAGE = "tpu-tuning"')
-    settings = settings.replace("attention64,conv64", "rare32, expanded-rare32")
+    names = (
+        "conv64, attention64, all256, all128, lr32, rare32, expanded32, "
+        "expanded-rare32"
+    )
+    settings = settings.replace('STAGE = "cpu-smoke"', f'STAGE = "{stage}"')
+    settings = settings.replace("attention64,conv64", names)
     commands: list[tuple[str, ...]] = []
     variables: dict[str, Any] = {
         "run": lambda *args: commands.append(tuple(map(str, args)))
@@ -307,15 +316,9 @@ def test_expanded_probe(tmp_path: Path) -> None:
     exec(training, variables)
     assert len(commands) == 1
     command = commands[0]
-    assert command[-7:] == (
-        "--trial",
-        "rare32",
-        "--trial",
-        "expanded-rare32",
-        "--combined",
-        str(tmp_path / "expanded"),
-        "--probe-only",
-    )
+    assert command[6:-3:2] == ("--trial",) * 8
+    assert command[7:-3:2] == tuple(names.split(", "))
+    assert command[-3:] == ("--combined", str(tmp_path / "expanded"), flag)
 
 
 @pytest.mark.parametrize(
@@ -344,6 +347,7 @@ def test_expanded_probe(tmp_path: Path) -> None:
         "data-expansion",
         "tpu-expand",
         "tpu-tuning",
+        "tpu-finalist",
     ),
 )
 def test_stage_boundaries(
@@ -434,12 +438,14 @@ def test_stage_boundaries(
             "tpu-challenge",
             "tpu-expand",
             "tpu-tuning",
+            "tpu-finalist",
         )
         assert kw["env"].get("TURN_MAX_RSS_GIB") == ("35" if nested else None)
         module = {
             "data-expansion": "expansion",
             "tpu-expand": "expand_cache",
             "tpu-tuning": "tuning",
+            "tpu-finalist": "finalist",
         }.get(stage)
         if module:
             assert preflight[-1] == module
@@ -455,15 +461,15 @@ def test_stage_boundaries(
                 "--output",
                 str(tmp_path / "expanded"),
             ]
-        if stage == "tpu-tuning":
-            assert args[-6:] == [
+        if stage in ("tpu-tuning", "tpu-finalist"):
+            assert args[6:] == [
                 "--revision",
                 variables["REVISION"],
                 "--trial",
                 "attention64",
                 "--trial",
                 "conv64",
-            ]
+            ] + (["--qat"] if stage == "tpu-finalist" else [])
         assert ("--runtime" in args) == stage.startswith("teacher")
         if stage.startswith("teacher"):
             runtime = root / "models/tpu_teacher-bbbbbbbbbbbb.zip"

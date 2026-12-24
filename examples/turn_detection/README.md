@@ -139,9 +139,10 @@ Hugging Face secret. The TPU stages operate on local or mounted files.
 ### Host memory cutoff
 
 Colab defaults to a 35 GiB host memory limit for children launched by
-`tpu-extend`, `tpu-research`, `tpu-challenge`, `tpu-expand` and
-`tpu-tuning`. Set `os.environ["TURN_MAX_RSS_GIB"]` before launching a
-stage to override it. The notebook sets the default only in the launcher
+`tpu-extend`, `tpu-research`, `tpu-challenge`, `tpu-expand`, `tpu-tuning`
+and `tpu-finalist`. Set `os.environ["TURN_MAX_RSS_GIB"]` before launching
+a stage to override it. The finalist accepts limits up to 35 GiB.
+The notebook sets the default only in the launcher
 environment. Command-line runs outside the notebook opt in by setting
 the same variable on Linux.
 
@@ -214,6 +215,26 @@ The `expanded32` and `expanded-rare32` trials need 2 extra stages.
 The notebook passes the combined cache only when a selected trial uses
 the extra data. Each trial writes to `checkpoints/tuning/<name>` and
 saves its paired comparison in `evaluations/tuning/<name>.json`.
+
+### Compare the finalist
+
+Select `tpu-finalist` after every trial in `TUNING_TRIALS` has finished.
+Enter the complete list in tie-break order before the first run. For all
+8 trials use the following value.
+
+```text
+attention64,conv64,all128,all256,lr32,rare32,expanded32,expanded-rare32
+```
+
+The [finalist launcher](finalist.md) verifies each completed trial and
+freezes the highest validation macro F1 among them before held-out scoring.
+It records the ordered list, ranking and checkout revision in
+`evaluations/tuning/finalist/selection.json`. Keep the same revision and
+order on resume. Any expanded trial requires the combined cache.
+
+The notebook requests native, BF16, INT4 and INT4 QAT results. The
+`TUNING_PROBE_ONLY` switch applies only to `tpu-tuning`. Each variant
+writes `evaluations/tuning/finalist/<variant>/metrics.json`.
 
 ## Standalone GPU stages
 
