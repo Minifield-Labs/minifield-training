@@ -135,6 +135,21 @@ same revision and stage to continue interrupted work. Keep the original
 Drive root intact across sessions. Only the data stages can read the
 Hugging Face secret. The TPU stages operate on local or mounted files.
 
+### Optional host memory cutoff
+
+On Linux, set `os.environ["TURN_MAX_RSS_GIB"] = "35"` in the notebook
+before launching the research or series command. Once per second the
+launcher reads each direct child's `VmRSS` from `/proc`. Above 35 GiB it
+stops that child, waits up to 5 seconds, then kills it if still running.
+The stage reports the PID and measured RSS and exits with an error.
+Rerun from the last saved checkpoint after addressing memory pressure.
+
+This sampled cutoff tracks one process's resident host memory. Other
+processes and device memory are outside its scope. Leave the variable
+unset for the default unmonitored launch.
+
+### Independent annotation checks
+
 Use `data-inventory` after sampling to compare annotation frequencies
 in the sample with the remaining turn corpus. This Colab data stage
 reads annotation tracks only. Counts precede the playback and onset tests.

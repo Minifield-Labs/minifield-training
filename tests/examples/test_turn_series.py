@@ -1,6 +1,8 @@
 """Prove that staged comparisons resume without advancing the test set."""
 
 from pathlib import Path
+import subprocess
+from unittest import mock
 
 import pytest
 
@@ -49,3 +51,72 @@ def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     series.extend(tmp_path, platform="gpu")
     assert calls[0][calls[0].index("--platform") + 1] == "gpu"
     assert len(calls) == 1 and "--max-steps" not in calls[0]
+
+
+def test_default_and_invalid_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ordinary launches synchronous and reject invalid cutoffs early."""
+    monkeypatch.delenv("TURN_MAX_RSS_GIB", raising=False)
+    with (
+        mock.patch.object(subprocess, "run") as run,
+        mock.patch.object(subprocess, "Popen") as launch,
+    ):
+        series.invoke("train")
+        run.assert_called_once_with(mock.ANY, check=True)
+        for value in ("bad", "inf", "nan", "0", "-1"):
+            monkeypatch.setenv("TURN_MAX_RSS_GIB", value)
+            with pytest.raises(ValueError, match="TURN_MAX_RSS_GIB"):
+                series.invoke("train")
+        launch.assert_not_called()
+
+
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_child_cutoff(monkeypatch: pytest.MonkeyPatch, stubborn: bool) -> None:
+    """Ignore virtual memory, allow equality and escalate only on timeout."""
+    monkeypatch.setenv("TURN_MAX_RSS_GIB", "1")
+    timeout = subprocess.TimeoutExpired("train", 1)
+    with (
+        mock.patch.object(subprocess, "Popen") as launch,
+        mock.patch.object(Path, "read_text", autospec=True) as read,
+    ):
+        read.side_effect = [
+            "VmSize: 9999999 kB\nVmRSS:\t1048576 kB\n",
+            "VmRSS: 1572864 kB\n",
+        ]
+        child = launch.return_value.__enter__.return_value
+        child.pid = 433
+        child.poll.return_value = None
+        child.wait.side_effect = [
+            timeout,
+            timeout,
+            timeout if stubborn else -15,
+            -9,
+        ]
+        with pytest.raises(MemoryError, match="train PID 433 host RSS 1.500"):
+            series.invoke("train")
+        assert [c.args[0] for c in read.call_args_list] == [
+            Path("/proc/433/status")
+        ] * 2
+        child.terminate.assert_called_once_with()
+        assert child.kill.call_count == int(stubborn)
+        waits = [mock.call(timeout=1)] * 2 + [mock.call(timeout=5)]
+        if stubborn:
+            waits.append(mock.call())
+        assert child.wait.call_args_list == waits
+
+
+def test_exit_during_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve a failed child's exit code if its proc entry vanishes."""
+    monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
+    with (
+        mock.patch.object(subprocess, "Popen") as launch,
+        mock.patch.object(Path, "read_text", side_effect=FileNotFoundError),
+    ):
+        child = launch.return_value.__enter__.return_value
+        child.poll.side_effect = [None, 7, 7]
+        child.wait.side_effect = subprocess.TimeoutExpired("train", 1)
+        child.returncode = 7
+        with pytest.raises(subprocess.CalledProcessError) as error:
+            series.invoke("train")
+        assert error.value.returncode == 7
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
