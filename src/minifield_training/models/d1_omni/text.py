@@ -100,15 +100,49 @@ def shapes(cfg: Config) -> dict[str, tuple[int, ...]]:
     return result
 
 
-def init_lora(cfg: Config, key: jax.Array, rank: int = 32) -> types.Parameters:
-    """Adapt Q/K/V/O and both convolution projections, leaving gates fixed."""
-    targets = {
+def lora_target(name: str, *, placement: str = "all") -> bool:
+    """Select the same projection families in flat and grouped weights."""
+    if placement not in ("all", "attention", "conv"):
+        raise ValueError(f"Unknown LoRA placement: {placement}")
+    if not name.startswith(_PREFIX):
+        return False
+    if name.endswith((".conv.in_proj.weight", ".conv.out_proj.weight")):
+        return placement != "attention"
+    return placement != "conv" and name.endswith(
+        (
+            ".self_attn.q_proj.weight",
+            ".self_attn.k_proj.weight",
+            ".self_attn.v_proj.weight",
+            ".self_attn.o_proj.weight",
+        )
+    )
+
+
+def lora_shapes(
+    cfg: Config, *, placement: str = "all"
+) -> dict[str, tuple[int, ...]]:
+    """Return the trainable projection inventory for the given placement."""
+    return {
         name: shape
         for name, shape in shapes(cfg).items()
-        if name.endswith("_proj.weight")
-        and not name.endswith("gate_proj.weight")
+        if lora_target(name, placement=placement)
     }
-    return lora.init(targets, key, rank)
+
+
+def init_lora(
+    cfg: Config, key: jax.Array, rank: int = 32, *, placement: str = "all"
+) -> types.Parameters:
+    """Keep each shared matrix's seed fixed across placement ablations."""
+    targets = lora_shapes(cfg, placement=placement)
+    if placement == "all":
+        return lora.init(targets, key, rank)
+    # lora.init folds the sorted matrix index into the seed.
+    factors = lora.init(lora_shapes(cfg), key, rank)
+    return {
+        name: value
+        for name, value in factors.items()
+        if name.rsplit(".", 1)[0] + ".weight" in targets
+    }
 
 
 def embed(base: Mapping[str, jax.Array], ids: jax.Array) -> jax.Array:

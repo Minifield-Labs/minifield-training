@@ -34,16 +34,37 @@ _PROJECTOR = "model.audio_projector.linear_"
 _POINT = "model.audio_encoder.downsample.lin_"
 
 
-def _target(name: str) -> bool:
-    return (
-        name.startswith(_PROJECTOR)
-        and name.endswith(".weight")
-        or (
-            name.startswith(_LANGUAGE)
-            and name.endswith("_proj.weight")
-            and not name.endswith("gate_proj.weight")
-        )
+def placement_for(settings: dict[str, object]) -> str:
+    """Read the canonical recipe. Original all-projection runs omit the key."""
+    if "placement" not in settings:
+        return "all"
+    value = settings["placement"]
+    if not isinstance(value, str) or value not in ("attention", "conv"):
+        raise ValueError("Invalid stored LoRA placement")
+    return value
+
+
+def _target(name: str, placement: str) -> bool:
+    return text.lora_target(name, placement=placement) or (
+        name.startswith(_PROJECTOR) and name.endswith(".weight")
     )
+
+
+def factor_pairs(
+    factors: types.Parameters,
+) -> dict[str, tuple[jax.Array, jax.Array]]:
+    """Require one A and one B for each adapter stem before use."""
+    pairs = {}
+    for name, down in factors.items():
+        if name.endswith(".lora_A"):
+            stem = name.removesuffix(".lora_A")
+            up = factors.get(stem + ".lora_B")
+            if up is None:
+                raise ValueError(f"Missing adapter pair for {stem}")
+            pairs[stem] = (down, up)
+    if 2 * len(pairs) != len(factors):
+        raise ValueError("Unused adapter tensors")
+    return pairs
 
 
 def _matrix(name: str, shape: tuple[int, ...]) -> tuple[int, ...] | None:
@@ -69,6 +90,7 @@ def apply(
     *,
     ste: bool = False,
     skip_lora: bool = False,
+    placement: str = "all",
 ) -> types.Parameters:
     """Decode the selected storage format and optionally defer LoRA targets."""
     if precision not in _MODES:
@@ -77,7 +99,11 @@ def apply(
     for name, value in params.items():
         weight = value.astype(jnp.bfloat16)
         shape = _matrix(name, value.shape)
-        if shape and precision != "bf16" and not (skip_lora and _target(name)):
+        if (
+            shape
+            and precision != "bf16"
+            and not (skip_lora and _target(name, placement))
+        ):
             weight = _effective(weight.reshape(shape), precision, ste).reshape(
                 value.shape
             )
@@ -89,6 +115,7 @@ def merge(
     base: types.Parameters,
     adapters: types.Parameters,
     alpha: float,
+    placement: str = "all",
     *,
     qat: bool = False,
 ) -> types.Parameters:
@@ -96,14 +123,14 @@ def merge(
     if any(k.startswith(_LANGUAGE + "groups.") for k in base):
         adapters = text.pack(text.Config(), adapters)
     result = dict(base)
-    used: set[str] = set()
+    pairs = factor_pairs(adapters)
     for name, weight in base.items():
-        if not _target(name):
+        if not _target(name, placement):
             continue
         stem = name.removesuffix(".weight")
-        a, b = stem + ".lora_A", stem + ".lora_B"
-        down, up = adapters[a], adapters[b]
-        used.update((a, b))
+        if stem not in pairs:
+            raise ValueError(f"Missing adapter pair for {stem}")
+        down, up = pairs.pop(stem)
         if (
             down.shape[:-2] != weight.shape[:-2]
             or up.shape[:-2] != weight.shape[:-2]
@@ -122,7 +149,7 @@ def merge(
             weight.astype(jnp.float32) + delta * (alpha / down.shape[-2])
         ).astype(jnp.bfloat16)
         result[name] = _effective(merged, "int4", True) if qat else merged
-    if used != set(adapters):
+    if pairs:
         raise ValueError("Unused adapter tensors")
     return result
 
@@ -137,10 +164,12 @@ def load_adapter(mode: str, run: Path) -> tuple[types.Parameters, float]:
     ):
         raise ValueError("Wrong mode or d1 source")
     settings = json_io.object_map(recipe["settings"])
+    placement = placement_for(settings)
     rank = settings["rank"]
     if (
         recipe["format"] != "minifield.turn-lora/1"
         or settings.get("mode", "lora") != mode
+        or (mode == "upper" and placement != "all")
         or not isinstance(rank, int)
         or rank < 1
         or recipe["alpha"] != 2 * rank
@@ -150,7 +179,7 @@ def load_adapter(mode: str, run: Path) -> tuple[types.Parameters, float]:
     for key, shape in (
         text.shapes(text.Config()) | audio.projector_shapes()
     ).items():
-        if _target(key):
+        if _target(key, placement):
             stem = key.removesuffix(".weight")
             expected[stem + ".lora_A"] = (rank, shape[1])
             expected[stem + ".lora_B"] = (shape[0], rank)
@@ -209,7 +238,8 @@ def load_winner(
         if mode == "upper":
             for name in audio.upper_shapes():
                 base[name] = factors.pop(name).astype(jnp.bfloat16)
-        weights = merge(base, factors, alpha)
+        placement = placement_for(json_io.object_map(recipe["settings"]))
+        weights = merge(base, factors, alpha, placement)
     return cfg, layout, weights
 
 

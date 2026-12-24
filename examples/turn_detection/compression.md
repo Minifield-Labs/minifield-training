@@ -13,6 +13,17 @@ prepares the fixed weights once. `merge(..., qat=True)` encodes and
 decodes the freshly merged targets on every update and passes their
 gradients through the quantization step.
 
+Adapter recipes omit `settings.placement` for the original projection
+set. `attention` selects 44 text projections and `conv` selects 26.
+Both include 2 audio projector matrices. The loader checks each A/B
+pair against that inventory. At rank 64 these runs train 9,814,016 and
+10,665,984 parameters respectively. The rank 32 default trains 10,018,816.
+
+When training sparse adapters with INT4, pass the same `placement` to
+`apply` and `merge` so excluded text projections are quantized once.
+The standard QAT run starts fresh adapters on every target after merging
+the selected run. The BF16 rounding report covers only trained pairs.
+
 ## Coverage
 
 Quantization covers the tied vocabulary, dense speech and language

@@ -51,21 +51,18 @@ def rounding_counts(
     )
 
 
-def _rounding(
+def rounding_report(
     base: types.Parameters, factors: types.Parameters, alpha: float
 ) -> dict[str, object]:
+    """Measure BF16 losses across exactly the selected projection pairs."""
     groups = text.pack(text.Config(), factors)
     counts = {}
     changed = lost = 0
-    for key, down in groups.items():
-        if key.endswith(".lora_A"):
-            stem = key.removesuffix(".lora_A")
-            total, hidden = rounding_counts(
-                base[stem + ".weight"], down, groups[stem + ".lora_B"], alpha
-            )
-            counts[stem] = {"nonzero": int(total), "rounded_away": int(hidden)}
-            changed += int(total)
-            lost += int(hidden)
+    for stem, (down, up) in compressed.factor_pairs(groups).items():
+        total, hidden = rounding_counts(base[stem + ".weight"], down, up, alpha)
+        counts[stem] = {"nonzero": int(total), "rounded_away": int(hidden)}
+        changed += int(total)
+        lost += int(hidden)
     return {"nonzero": changed, "rounded_away": lost, "tensors": counts}
 
 
@@ -89,7 +86,7 @@ def _replay(
         directory,
     )
     evaluator.score(records, factors, "unmerged")
-    return _rounding(base, factors, alpha)
+    return rounding_report(base, factors, alpha)
 
 
 def _log_probs(logits: NDArray[np.float32]) -> NDArray[np.float64]:

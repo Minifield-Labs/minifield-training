@@ -108,11 +108,18 @@ their original `model.*` names. Pass the release and required component
 shapes to `strategies.pretrained.load_frozen` to skip unrelated towers.
 
 `d1_omni.text.Config()` describes the 24-layer language model. Its 286
-tensors contain 1,728,801,536 parameters. The adapter updates the 13
+tensors contain 1,728,801,536 parameters. The default adapter updates the 13
 convolution input/output pairs and 11 sets of Q/K/V/O projections,
 adding 9,797,632 parameters at rank 32. The tied embedding and per-head
 gates stay fixed. Supply a separate adapter mapping only for the turn
 task. Other tasks can still use the original weights.
+
+`text.init_lora(cfg, key, rank, placement="all")` accepts `"attention"`
+for Q/K/V/O across full and sliding attention or `"conv"` for convolution
+input and output projections. For a fixed seed and rank, each shared
+matrix starts with the same factors across placements. Use
+`text.lora_shapes(cfg, placement=...)` for the selected matrix shapes.
+The turn trainer adapts both audio projector matrices for all 3 placements.
 
 `text.logits(cfg, base, adapters, embeddings, slots, choices)` reads
 preassembled sequences with one conversation per right-padded row. Each

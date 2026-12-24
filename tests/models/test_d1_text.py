@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
+import pytest
 
 from minifield_training.kernels import types
 from minifield_training.models.d1_omni import text
@@ -161,11 +162,20 @@ def test_bf16_options_keep_sub_ulp_difference() -> None:
     np.testing.assert_array_equal(scores, [[[1.0, 1.0 + 1 / 1024]]])
 
 
-def test_every_projection_receives_gradients() -> None:
+@pytest.mark.parametrize(
+    ("placement", "count"), [("all", 20), ("attention", 16), ("conv", 4)]
+)
+def test_every_projection_receives_gradients(
+    placement: str, count: int
+) -> None:
     """The first backward pass updates B and the next reaches both factors."""
     base = _fixture()
     hidden = text.embed(base, jnp.arange(5)[None])
-    adapters = text.init_lora(_TINY, jax.random.key(1), rank=2)
+    key = jax.random.key(1)
+    adapters = text.init_lora(_TINY, key, rank=2, placement=placement)
+    original = text.init_lora(_TINY, key, rank=2)
+    for name, value in adapters.items():
+        np.testing.assert_array_equal(value, original[name])
 
     def score(params: types.Parameters) -> jax.Array:
         return text.logits(
@@ -181,7 +191,7 @@ def test_every_projection_receives_gradients() -> None:
     assert score(adapters) == score({})
     gradient = jax.jit(jax.grad(score))
     first = gradient(adapters)
-    assert len(first) == 20
+    assert len(first) == count
     for name, grad in first.items():
         assert grad.dtype == jnp.float32
         assert bool(jnp.any(grad)) == name.endswith(".lora_B")

@@ -84,7 +84,8 @@ def _native(
     for key in tuple(params):
         if key.startswith(audio.UPPER_PREFIXES):
             base[key] = params.pop(key).astype(base[key].dtype)
-    return cfg, layout, compressed.merge(base, params, alpha)
+    placement = compressed.placement_for(settings)
+    return cfg, layout, compressed.merge(base, params, alpha, placement)
 
 
 def _load(variant: str, run: Path, model: Path) -> Loaded:
