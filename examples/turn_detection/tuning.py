@@ -91,7 +91,9 @@ def _selected(
     }
 
 
-def _enroll(path: Path, request: Record, revision: str) -> Record:
+def _enroll(
+    path: Path, request: Record, revision: str, *, verify_only: bool
+) -> Record:
     if path.exists():
         enrolled = json.loads(path.read_bytes())
         if enrolled != {**request, "revision": enrolled["revision"]}:
@@ -104,6 +106,8 @@ def _enroll(path: Path, request: Record, revision: str) -> Record:
                 "Resume a partial trial from its original revision"
             )
         return dict(enrolled)
+    if verify_only:
+        raise ValueError("Missing trial enrollment")
     if path.parent.exists() and any(path.parent.iterdir()):
         raise ValueError("Refusing to adopt an existing untracked trial")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,8 +177,11 @@ def tune(
     combined: Path | None = None,
     platform: str = "tpu",
     probe_only: bool = False,
+    verify_only: bool = False,
 ) -> None:
     """Resume each requested trial and freeze a comparison against B."""
+    if probe_only and verify_only:
+        raise ValueError("Choose probing or verification")
     if (
         not names
         or len(set(names)) != len(names)
@@ -199,7 +206,8 @@ def tune(
         combine.build(root, combined)
         caches[True] = combined / "features", _digest(combined / "features")
     reports = root / "evaluations/tuning"
-    reports.mkdir(parents=True, exist_ok=True)
+    if not verify_only:
+        reports.mkdir(parents=True, exist_ok=True)
     for name in names:
         data, data_hash = caches[name.startswith("expanded")]
         settings = TRIALS[name]
@@ -216,19 +224,24 @@ def tune(
                 "platform": platform,
             },
             revision,
+            verify_only=verify_only,
         )
         if not _verified_export_event(run):
-            if path.exists():
+            if verify_only or path.exists():
                 raise ValueError("Published trial lost its adapter")
             _launch(root, data, run, settings, platform, probe_only)
             if probe_only:
                 continue
         trace, evidence = _selected(run, settings, data_hash)
         paired = validation.compare(reference, [trace])
+        paired["reference"]["path"] = reference.relative_to(root).as_posix()
+        paired["candidates"][0]["path"] = trace.relative_to(root).as_posix()
         result = {"trial": request, "export": evidence, **paired}
         if path.exists():
             if json.loads(path.read_bytes()) != result:
                 raise ValueError("Published validation results changed")
+        elif verify_only:
+            raise ValueError("Missing completed validation result")
         else:
             files.write_json(path, result)
         metrics = paired["candidates"][0]
@@ -247,7 +260,9 @@ def main() -> None:
     parser.add_argument("--combined", type=Path)
     parser.add_argument("--revision")
     parser.add_argument("--platform", choices=("tpu", "gpu"), default="tpu")
-    parser.add_argument("--probe-only", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--probe-only", action="store_true")
+    action.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
     head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True
@@ -261,6 +276,7 @@ def main() -> None:
         combined=args.combined,
         platform=args.platform,
         probe_only=args.probe_only,
+        verify_only=args.verify_only,
     )
 
 

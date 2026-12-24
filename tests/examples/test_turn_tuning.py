@@ -100,13 +100,19 @@ def test_probe_and_immutable_reentry(
             _finish(run, tuning.TRIALS["all128"], digest)
 
     monkeypatch.setattr(series, "invoke", launch)
+    with pytest.raises(ValueError, match="Missing trial enrollment"):
+        tuning.tune(tmp_path, ["all128"], _PIN, verify_only=True)
+    assert not (tmp_path / "checkpoints/tuning").exists()
     for _ in range(2):
         tuning.tune(tmp_path, ["all128"], _PIN, probe_only=True)
+    with pytest.raises(ValueError, match="lost its adapter"):
+        tuning.tune(tmp_path, ["all128"], _PIN, verify_only=True)
     assert len(calls) == 1
     with pytest.raises(ValueError, match="original revision"):
         tuning.tune(tmp_path, ["all128"], "2" * 40)
     tuning.tune(tmp_path, ["all128"], _PIN)
     tuning.tune(tmp_path, ["all128"], "2" * 40)
+    tuning.tune(tmp_path, ["all128"], _PIN, verify_only=True)
     assert len(calls) == 2
     result = json.loads(
         (tmp_path / "evaluations/tuning/all128.json").read_bytes()
@@ -117,6 +123,31 @@ def test_probe_and_immutable_reentry(
     (run / "adapter/model.safetensors").write_bytes(b"modified")
     with pytest.raises(ValueError, match="SHA-256"):
         tuning.tune(tmp_path, ["all128"], _PIN)
+
+
+def test_relocated_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify the same paired validation receipt at a different mount."""
+    root = tmp_path / "first"
+    digest = _setup(root)
+
+    def launch(module: str, *args: str | Path) -> None:
+        assert module == "train"
+        run = Path(args[args.index("--output") + 1])
+        _finish(run, tuning.TRIALS["lr32"], digest)
+
+    monkeypatch.setattr(series, "invoke", launch)
+    tuning.tune(root, ["lr32"], _PIN)
+    receipt = Path("evaluations/tuning/lr32.json")
+    original = (root / receipt).read_bytes()
+    report = json.loads(original)
+    for row in (report["reference"], report["candidates"][0]):
+        assert not Path(row["path"]).is_absolute()
+        assert (root / row["path"]).is_file()
+    moved = root.rename(tmp_path / "second")
+    tuning.tune(moved, ["lr32"], _PIN, verify_only=True)
+    assert (moved / receipt).read_bytes() == original
 
 
 def test_distinct_data_sources(

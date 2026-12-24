@@ -130,3 +130,32 @@ def test_selected_checkpoint(
     result = compare_runs.compare(tmp_path, variant)
     assert result["replay"]["agreement"]["steps"] == 7
     assert (run / "evaluations/adapted-test.npz").is_file()
+
+
+def test_native_cache_must_match_training_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject an explicit cache that differs from the selected trial."""
+    files.write_json(
+        tmp_path / "run.json",
+        {"settings": {"steps": 32, "context": 8}, "data_sha256": "original"},
+    )
+    cache = tmp_path / "combined/features"
+
+    def read(
+        directory: Path, steps: int, context: int, *, mode: str
+    ) -> tuple[dict[str, list[train_data.Window]], str]:
+        assert (directory, steps, context, mode) == (cache, 32, 8, "lora")
+        return {}, "changed"
+
+    monkeypatch.setattr(train_data, "read", read)
+    with pytest.raises(ValueError, match="differs from training"):
+        compare_runs.native(
+            tmp_path,
+            tmp_path,
+            "lora",
+            tmp_path,
+            tmp_path / "test.npz",
+            cache=cache,
+        )
+    assert not (tmp_path / "test.npz").exists()

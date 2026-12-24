@@ -51,3 +51,8 @@ The decoded result records the teacher manifest and external trace digests
 in `decoded_manifest_sha256` and `decoded_trace_sha256`. Repeating an older
 raw-only comparison with `--external` adds those measurements from the
 saved trace without running the student again.
+
+The [finalist stage](finalist.md) uses `compare_runs.native(..., cache=path)`
+to score a separate adapter against its original or expanded feature
+inventory. The supplied cache must match the training digest. Its test
+trace goes to a separate finalist directory.

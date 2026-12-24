@@ -46,15 +46,24 @@ def inputs(root: Path, variant: str) -> tuple[Path, Path, Path]:
     return run, run / descriptor, run / "evaluations" / f"{stem}-test.npz"
 
 
-def _native(
-    root: Path, run: Path, mode: str, model: Path, path: Path
+def native(
+    root: Path,
+    run: Path,
+    mode: str,
+    model: Path,
+    path: Path,
+    *,
+    cache: Path | None = None,
 ) -> Loaded:
     """Recover test predictions using the training forward and cache."""
     recipe = json.loads(files.contained_file(run, "run.json").read_bytes())
     settings = recipe["settings"]
     steps, context = settings["steps"], settings["context"]
     data, digest = train_data.read(
-        root / "datasets" / _CACHE[mode], steps, context, mode=mode
+        cache if cache is not None else root / "datasets" / _CACHE[mode],
+        steps,
+        context,
+        mode=mode,
     )
     if recipe["data_sha256"] != digest:
         raise ValueError("Test data differs from training cache")
@@ -134,7 +143,7 @@ def compare(root: Path, variant: str, *, external: bool = False) -> Report:
         verify(root, result, source)
     else:
         if variant in ("C", "D", "E") and not test.exists():
-            weights = _native(root, run, _MODES[variant], model, test)
+            weights = native(root, run, _MODES[variant], model, test)
         replayed = replay.trace(test)
         if weights is None:
             weights = _load(variant, run, model)

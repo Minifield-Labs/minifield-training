@@ -71,3 +71,9 @@ commit. Later checkouts can recheck published trials. The launcher
 recomputes the comparison and rejects a changed result. Preserve
 `evaluations/tuning/<trial>.json` and the corresponding checkpoint
 directory with its event log, validation traces and adapter.
+Validation trace paths are relative to `--root`. A different Drive mount
+can verify the same receipt without rewriting it.
+
+Use `--verify-only` to check completed trials without starting a training
+process or writing trial records. The [finalist stage](finalist.md)
+uses this check before it ranks additional candidates on validation.
