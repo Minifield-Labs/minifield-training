@@ -91,15 +91,22 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
             (directory / f"{run}.json").write_text(
                 json.dumps({"actions": actions}), encoding="utf-8"
             )
+        if stage == "tpu-research":
+            report = variables["ROOT"] / "evaluations/comparison"
+            report.mkdir()
+            (report / "summary.json").write_text(
+                '["Measured"]', encoding="utf-8"
+            )
         results: list[str] = []
         variables["display"] = lambda block, raw: results.append(
             block["text/plain"]
         )
         # pylint: disable-next=exec-used
         exec(cell, variables)
-        assert len(results) == 2 and "Stopped on ack 2" in results[0]
+        assert "Stopped on ack 2" in results[0]
+        assert results[2:] == (["Measured"] if stage == "tpu-research" else [])
         return
-    if stage in ("data-probe", "data-sample"):
+    if stage in ("data-probe", "data-sample", "data-realign"):
         root = variables["EXTRA"]
         (root / "raw").mkdir(parents=True)
         (root / "probe.json").write_text(
@@ -109,13 +116,31 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         (root / "raw/manifest.json").write_text(
             '{"source_counts":{"turn":1},"skipped":{}}', encoding="utf-8"
         )
+        if stage == "data-realign":
+            (root / "onsets").mkdir()
+            fields = (
+                "class_before",
+                "class_after",
+                "changed_steps",
+                "late_removed",
+                "moved",
+                "dropped",
+                "added",
+                "selected",
+            )
+            (root / "onsets/manifest.json").write_text(
+                json.dumps(dict.fromkeys(fields, 5)), encoding="utf-8"
+            )
         shown: list[str] = []
         variables["display"] = lambda block, raw: shown.append(
             block["text/plain"]
         )
         # pylint: disable-next=exec-used
         exec(cell, variables)
-        assert "turn" in shown[0] and "credential" not in str(shown)
+        assert "credential" not in str(shown)
+        assert ("class_before" if stage == "data-realign" else "turn") in shown[
+            0
+        ]
         return
     if stage not in ("tpu-test", "tpu-train"):
         # pylint: disable-next=exec-used
@@ -205,6 +230,7 @@ def test_revision_field_requires_full_commit() -> None:
         "tpu-extend",
         "data-probe",
         "data-sample",
+        "data-realign",
         "replay",
         "tpu-research",
     ),

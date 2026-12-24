@@ -127,3 +127,12 @@ and logs preserve the source version and invoked arguments. Rerun the
 same revision and stage to continue interrupted work. Keep the original
 Drive root intact across sessions. Only the data stages can read the
 Hugging Face secret. The TPU stages operate on local or mounted files.
+
+Run `data-realign` after `data-sample` and before the first external
+feature pass. This reads the pinned annotation tracks again and records
+the earliest unambiguous playback match within the first 2 intervals.
+The comparison uses these labels. Repeating the step checks its saved
+inventory. The original recordings remain unchanged.
+
+The research stage finishes with a [comparison report](report.md)
+under `evaluations/comparison/`. Its final cell reads the saved tables.
