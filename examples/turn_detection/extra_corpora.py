@@ -201,7 +201,7 @@ _digest = challenge_sample.digest
 
 
 @dataclasses.dataclass
-class _Sample:
+class Sample:
     """Track exclusions and write paired perspectives to a single split."""
 
     directory: Path
@@ -210,6 +210,9 @@ class _Sample:
     old_ids: set[str]
     seed: int
     seconds: int | None
+    split: str = "test"
+    blocked_sessions: set[str] = dataclasses.field(default_factory=set)
+    blocked_speakers: set[str] = dataclasses.field(default_factory=set)
     seen: set[str] = dataclasses.field(default_factory=set)
     sessions: dict[str, dict[str, Any]] = dataclasses.field(
         default_factory=dict
@@ -224,8 +227,10 @@ class _Sample:
 
     def eligible(self, key: str, pair: corpus.Speakers) -> bool:
         """Reject prior IDs and either direction of a prior pair."""
-        if key in self.excluded:
+        if key in self.excluded or _digest(key) in self.blocked_sessions:
             self.skipped["session"] += 1
+        elif any(_digest(x) in self.blocked_speakers for x in pair):
+            self.skipped["speaker"] += 1
         elif tuple(sorted(pair)) in self.pairs:
             self.skipped["pair"] += 1
         else:
@@ -248,7 +253,7 @@ class _Sample:
         pcm = corpus.resample(stereo, rate)
         name = source + "-" + _digest(key)[:24]
         record: dict[str, Any] = {
-            "split": "test",
+            "split": self.split,
             "source": source,
             "item": item,
             "session_hash": _digest(key),
@@ -310,7 +315,7 @@ def _annotated(
     hub: Hub,
     soundfile: Any,
     key: str,
-    sample: _Sample,
+    sample: Sample,
     *,
     retain_annotations: bool = False,
 ) -> None:
@@ -352,9 +357,10 @@ def _annotated(
         ] = annotations
 
 
-def _shard(
-    hub: Hub, soundfile: Any, item: str, sample: _Sample, quota: int
+def sample_shard(
+    hub: Hub, soundfile: Any, item: str, sample: Sample, quota: int
 ) -> None:
+    """Select eligible pairs by seeded priority and decode their audio."""
     shard = hub.get(item)
     pairs = {
         key: corpus.speaker_ids(data)
@@ -420,7 +426,7 @@ def sample_sources(
         staging = Path(temp) / "raw"
         recordings = staging / "test"
         recordings.mkdir(parents=True)
-        sample = _Sample(
+        sample = Sample(
             recordings,
             set(training),
             pairs,
@@ -450,7 +456,7 @@ def sample_sources(
                         _annotated(hub, soundfile, item, sample)
                     else:
                         quota = math.ceil(remaining / (len(items) - index))
-                        _shard(hub, soundfile, item, sample, quota)
+                        sample_shard(hub, soundfile, item, sample, quota)
             totals[source] = len(sample.sessions) - previous
             if totals[source] == 0:
                 raise ValueError(f"No disjoint recordings in {source}")
@@ -721,12 +727,23 @@ def challenge(
     def fetch(directory: Path, key: str) -> dict[str, Any]:
         with tempfile.TemporaryDirectory() as temp:
             task = Hub(api, "turn", binding["revision"], Path(temp))
-            sample = _Sample(directory, set(), set(), set(), seed, None)
+            sample = Sample(directory, set(), set(), set(), seed, None)
             _annotated(task, soundfile, key, sample, retain_annotations=True)
             return next(iter(sample.sessions.values()))
 
     challenge_sample.publish(destination, plan, fetch)
     realign(api, destination)
+
+
+def colab_client(parser: argparse.ArgumentParser) -> Any:
+    """Accept an explicit read token through stdin on the data runtime."""
+    if not Path("/content").is_dir():
+        parser.error("Use the Colab data runtime")
+    token = sys.stdin.read().strip()
+    if not token:
+        parser.error("Missing read token on stdin")
+    # Optional dependencies live only in the Colab data environment.
+    return importlib.import_module("huggingface_hub").HfApi(token=token)
 
 
 def main() -> None:
@@ -742,13 +759,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=43)
     parser.add_argument("--seconds", type=int)
     args = parser.parse_args()
-    if not Path("/content").is_dir():
-        parser.error("Use the Colab data runtime")
-    token = sys.stdin.read().strip()
-    if not token:
-        parser.error("Missing read token on stdin")
-    # Optional dependencies live only in the Colab data environment.
-    api = importlib.import_module("huggingface_hub").HfApi(token=token)
+    api = colab_client(parser)
     if args.action == "inventory":
         scan_inventory(api, args.output)
         return
