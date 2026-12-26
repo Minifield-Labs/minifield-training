@@ -289,6 +289,29 @@ def test_revision_field_requires_full_commit() -> None:
             _settings("cpu-smoke", REVISION=bad)
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_invalid_checkout(tmp_path: Path, existing: bool) -> None:
+    """Discard failed staging and preserve local edits on reuse."""
+    variables = _settings("cpu-smoke", tmp_path)
+    checkout = variables["CHECKOUT"]
+    if existing:
+        checkout.mkdir()
+        (checkout / "local").touch()
+    outputs = [variables["REVISION"], b"?? local"] if existing else ["wrong"]
+    error = "unmodified checkout" if existing else "source revision"
+    with (
+        mock.patch.object(subprocess, "run") as run,
+        mock.patch.object(subprocess, "check_output", side_effect=outputs),
+        pytest.raises(RuntimeError, match=error),
+    ):
+        _execute(_cells()[1], variables)
+    if existing:
+        run.assert_not_called()
+        assert (checkout / "local").is_file()
+    else:
+        assert not list(tmp_path.iterdir())
+
+
 def test_optional_launchers_leave_tpu_free() -> None:
     """Optional launchers must import without acquiring devices."""
     subprocess.run(
@@ -603,11 +626,19 @@ def test_stage_boundaries(
         secret.assert_called_once_with("HF_TOKEN")
     else:
         secret.assert_not_called()
-    assert "--no-checkout" in calls[0][0]
-    assert calls[1][0][-2:] == ["--detach", variables["REVISION"]]
+    revision = variables["REVISION"]
+    repo = "https://github.com/Minifield-Labs/minifield-training.git"
+    assert [cmd for cmd, _ in calls[:3]] == [
+        ["git", "init"],
+        ["git", "fetch", "--depth=1", "--no-tags", repo, revision],
+        ["git", "checkout", "--detach", revision],
+    ]
+    assert variables["CHECKOUT"].is_dir()
     (install,) = [cmd for cmd, _ in calls if "--reinstall-package" in cmd]
-    if stage in ("tpu-all-prelabel", "tpu-all-cache"):
-        assert ("transformers==5.19.0" in install) == (stage == "tpu-all-cache")
+    if stage == "tpu-all-prelabel":
+        assert all("transformers==5.19.0" not in cmd for cmd, _ in calls)
+    elif stage == "tpu-all-cache":
+        assert "transformers==5.19.0" in install
     (preflight, options), *invoked = [
         (args, kw) for args, kw in calls if "env" in kw
     ]

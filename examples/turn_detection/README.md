@@ -27,11 +27,11 @@ child command before it starts.
 For a fresh run, use the [fixed dataset revisions](extra_corpora.md)
 from the published experiment. A completed probe keeps its original bytes.
 
-The notebook checks out a pinned Git commit before installing the
-Minifield training library. To switch versions, set `REVISION` in the
-first cell to a reviewed 40-character lowercase commit hash on the
-experiment branch and rerun all cells. Each revision gets a separate
-checkout. The notebook checks its commit and rejects local edits.
+To switch versions, set `REVISION` in the first cell to a reviewed
+40-character lowercase commit hash and rerun all cells. The notebook
+fetches that commit directly from GitHub into temporary runtime storage.
+It verifies the checkout before moving it into place. On reuse, it
+rejects a different commit or local edits and leaves the files intact.
 
 It uses uv 0.11.30 and separate environments
 for each runtime type. Only the parity environment inherits
