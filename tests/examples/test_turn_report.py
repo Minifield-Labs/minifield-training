@@ -4,7 +4,6 @@ import dataclasses
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -18,48 +17,25 @@ from examples.turn_detection import replay
 from examples.turn_detection import report
 from examples.turn_detection import research
 from examples.turn_detection import series
-from minifield_training.artifacts import files
 from minifield_training.core import json_io
 from minifield_training.models.d1_omni import pretrained
+from tests.examples import turn_artifacts as artifacts
 
 
-def _save(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    files.write_json(path, data)
-
-
-def _training(run: Path, name: str) -> dict[str, Any]:
-    mode = {"D": "upper", "E": "full"}.get(name, "lora")
+def _training(run: Path, name: str) -> dict[str, object]:
     recipe = {
         "source": dataclasses.asdict(pretrained.BASE),
         "settings": {"rank": 64 if name == "C" else 32, "epochs": 1},
     }
-    _save(run / "run.json", recipe)
+    identity = artifacts.write(run / "run.json", recipe)
     events = [{"epoch_size": 11, "trainable": 1234}, {"selected_step": 11}]
     (run / "events.jsonl").write_text(
         "".join(json.dumps(x) + "\n" for x in events), encoding="utf-8"
     )
-    if name == "E":
-        _save(
-            run / "selected.json",
-            {
-                "identity": json_io.digest_file(run / "run.json"),
-                "selected_step": 11,
-            },
-        )
-        descriptor = run / "checkpoints/step-00000011/manifest.json"
-    else:
-        descriptor = run / "adapter/config.json"
-    _save(descriptor, {"step": 11, "name": name})
     metrics = {"agreement/macro_f1": 0.88, "agreement/accuracy": 0.9}
-    _save(run / "evaluations/base-validation.json", metrics)
-    _save(run / "evaluations/validation-00000011.json", metrics)
-    return {
-        "checkpoint_sha256": json_io.digest_file(descriptor),
-        "mode": mode,
-        "step": 11,
-        "agreement/macro_f1": 0.88,
-    }
+    artifacts.write(run / "evaluations/base-validation.json", metrics)
+    artifacts.write(run / "evaluations/validation-00000011.json", metrics)
+    return artifacts.candidate(run, name, 11, 0.88, identity=identity)
 
 
 def _ids() -> dict[str, str]:
@@ -134,7 +110,7 @@ def _observation(root: Path, name: str) -> None:
             "correct": 47,
         },
     }
-    _save(folder / "metrics.json", data)
+    artifacts.write(folder / "metrics.json", data)
 
 
 def _teacher(folder: Path, stems: list[str], *, external: bool) -> None:
@@ -151,17 +127,18 @@ def _teacher(folder: Path, stems: list[str], *, external: bool) -> None:
             decoded=np.zeros(8, dtype=np.int32),
         )
         digests[key] = json_io.digest_file(path)
-    _save(folder / "manifest.json", digests)
+    artifacts.write(folder / "manifest.json", digests)
 
 
 def _sample(root: Path) -> None:
     extra = root / "datasets/independent"
-    original = root / "datasets/raw/manifest.json"
-    _save(original, {"sessions": {"prior": {"speakers": ["old", "other"]}}})
-    probe = extra / "probe.json"
+    original = artifacts.write(
+        root / "datasets/raw/manifest.json",
+        {"sessions": {"prior": {"speakers": ["old", "other"]}}},
+    )
     revision = "f" * 40
-    _save(
-        probe,
+    probe = artifacts.write(
+        extra / "probe.json",
         {
             "turn": {
                 "repo": extra_corpora.SOURCES["turn"],
@@ -185,21 +162,19 @@ def _sample(root: Path) -> None:
         }
         for source, key in _ids().items()
     }
-    raw = extra / "raw/manifest.json"
-    _save(
-        raw,
+    raw = artifacts.write(
+        extra / "raw/manifest.json",
         {
             "sessions": sessions,
             "evaluation_only": True,
             "split_counts": {"test": 3},
             "reverse": True,
-            "probe_sha256": json_io.digest_file(probe),
+            "probe_sha256": probe,
             "revisions": {"turn": revision},
             "source_counts": {"turn": 1, "processed": 1, "v2": 1},
-            "excluded_sha256": json_io.digest_file(original),
+            "excluded_sha256": original,
         },
     )
-    labels = extra / "onsets/labels.json"
     stems = [key + part for key in sessions for part in ("", "--1")]
     events = [
         {
@@ -209,17 +184,18 @@ def _sample(root: Path) -> None:
         },
         {"start": 1280, "step": 4, "kind": "Acknowledgement Backchannel"},
     ]
-    _save(
-        labels, {k: {"events": events if k == stems[0] else []} for k in stems}
+    labels = artifacts.write(
+        extra / "onsets/labels.json",
+        {k: {"events": events if k == stems[0] else []} for k in stems},
     )
-    _save(
+    artifacts.write(
         extra / "onsets/manifest.json",
         {
             "format": "minifield.turn-onsets/1",
-            "raw_sha256": json_io.digest_file(raw),
-            "probe_sha256": json_io.digest_file(probe),
+            "raw_sha256": raw,
+            "probe_sha256": probe,
             "revision": revision,
-            "labels_sha256": json_io.digest_file(labels),
+            "labels_sha256": labels,
             "raw_files": dict.fromkeys(stems, "a" * 64),
         },
     )
@@ -235,7 +211,7 @@ def fixture_experiment(tmp_path: Path) -> Path:
     candidates = [
         _training(path, name) for name, path in series.paths(tmp_path).items()
     ]
-    _save(
+    selection = artifacts.write(
         folder / "selection.json",
         {"candidates": candidates, "selected": candidates[0]},
     )
@@ -248,7 +224,7 @@ def fixture_experiment(tmp_path: Path) -> Path:
         "macro_f1_before": 0.88,
         "macro_f1_after": 0.88,
     }
-    _save(
+    artifacts.write(
         folder / "bf16/evaluations/merge.json",
         {
             k: control
@@ -256,35 +232,7 @@ def fixture_experiment(tmp_path: Path) -> Path:
         },
     )
     for variant in precision.VARIANTS:
-        n = 0 if variant == "bf16" else 80
-        coverage = {"quantized_parameters": n, "bf16_parameters": 100 - n}
-        manifest = folder / variant / "model/manifest.json"
-        _save(
-            manifest,
-            {
-                "coverage": coverage,
-                "metadata": {
-                    "selection_sha256": json_io.digest_file(
-                        folder / "selection.json"
-                    ),
-                    "variant": variant,
-                },
-            },
-        )
-        _save(
-            folder / variant / "summary.json",
-            {
-                "variant": variant,
-                "compute_weights": "bfloat16",
-                "reconstructed_bytes": 200,
-                "model_bytes": 250 - n,
-                "coverage": coverage,
-                "manifest_sha256": json_io.digest_file(manifest),
-                "agreement/macro_f1": 0.9,
-                "agreement/accuracy": 0.93,
-                "test": {"agreement/macro_f1": 1.0, "agreement/accuracy": 1.0},
-            },
-        )
+        artifacts.packed_summary(folder, variant, selection)
     for name in ("A", "B", "C", "D", "E", *precision.VARIANTS):
         _observation(tmp_path, name)
     return tmp_path
@@ -371,7 +319,7 @@ def test_reject_incomplete(experiment: Path, failure: str, reason: str) -> None:
         selection = experiment / "checkpoints/precision/selection.json"
         choices = json.loads(selection.read_bytes())
         choices["selected"] = choices["candidates"][1]
-        _save(selection, choices)
+        artifacts.write(selection, choices)
     elif failure == "trace":
         _trace(path.parent / "external.npz", False)
     else:
@@ -385,7 +333,7 @@ def test_reject_incomplete(experiment: Path, failure: str, reason: str) -> None:
             data["external_cache_sha256"] = "b" * 64
         else:
             data["independent"]["corpora"]["turn"]["annotated"]["steps"] = 4
-        _save(path, data)
+        artifacts.write(path, data)
     error = FileNotFoundError if failure == "partial" else ValueError
     with pytest.raises(error, match=reason):
         report.publish(experiment)
@@ -400,10 +348,10 @@ def test_old_labels_across_every_run(experiment: Path) -> None:
     path = sidecar / "labels.json"
     labels = json.loads(path.read_bytes())
     labels[_ids()["turn"]]["events"][1]["step"] = 5
-    _save(path, labels)
+    artifacts.write(path, labels)
     manifest = sidecar / "manifest.json"
     data = json.loads(manifest.read_bytes())
     data["labels_sha256"] = json_io.digest_file(path)
-    _save(manifest, data)
+    artifacts.write(manifest, data)
     with pytest.raises(ValueError, match="revised onsets"):
         report.publish(experiment)

@@ -195,6 +195,7 @@ def test_paired_deadlines(tmp_path: Path, cohort: str) -> None:
     assert pooled["onsets_per_hour"]["acknowledge"] == pytest.approx(
         16 / pooled["playback_hours"]
     )
+    assert set(pooled["paired"]) == {"raw", "decoded"}
     for name, row in pooled["paired"].items():
         assert row["conversations"] == 4
         assert row["teacher_only"][3] == 8

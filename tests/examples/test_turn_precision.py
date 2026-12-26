@@ -17,6 +17,7 @@ from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 from minifield_training.kernels import types
+from tests.examples import turn_artifacts as artifacts
 
 
 def test_held_out_completion(tmp_path: Path) -> None:
@@ -47,21 +48,11 @@ def test_selection_requires_equal_validation_timelines(tmp_path: Path) -> None:
     records = train_data.tiny(1, mode="full")["validation"]
     sessions, offsets, teacher, labels, playback = evaluate.timeline(records)
     candidates = []
-    for mode in ("lora", "upper", "full"):
+    expected = []
+    for mode, f1 in (("lora", 0.0), ("upper", 0.0), ("full", 1.0)):
         run = tmp_path / mode
         candidates.append((mode, run))
-        if mode == "full":
-            directory = run / "checkpoints/step-00000005"
-            directory.mkdir(parents=True)
-            files.write_json(directory / "manifest.json", {"step": 5})
-            files.write_json(run / "selected.json", {"selected_step": 5})
-        else:
-            directory = run / "adapter"
-            directory.mkdir(parents=True)
-            files.write_json(
-                directory / "config.json",
-                {"step": 5, "settings": {"mode": mode}},
-            )
+        expected.append(artifacts.candidate(run, mode, 5, f1))
         directory = run / "evaluations"
         directory.mkdir()
         np.savez(
@@ -77,6 +68,11 @@ def test_selection_requires_equal_validation_timelines(tmp_path: Path) -> None:
         )
     output = tmp_path / "precision"
     winner = precision.select(candidates, records, output, "a")
+    assert files.read_json(output, "selection.json") == {
+        "candidates": expected,
+        "selected": expected[2],
+        "data_sha256": "a",
+    }
     delta = merge_check.compare(
         tmp_path / "lora/evaluations/validation-00000005.npz",
         tmp_path / "full/evaluations/validation-00000005.npz",

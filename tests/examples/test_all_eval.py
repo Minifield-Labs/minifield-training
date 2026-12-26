@@ -13,20 +13,14 @@ from examples.turn_detection import independent
 from examples.turn_detection import paired_external
 from examples.turn_detection import replay
 from examples.turn_detection import train_full
-from minifield_training.artifacts import files
 from minifield_training.core import json_io
 from minifield_training.engine import training_run
 from tests.examples import test_turn_cue_timing as cue_test
 from tests.examples import test_turn_paired_external as paired_test
+from tests.examples import turn_artifacts as artifacts
 
 _REVISION = "a" * 40
 _NAME = "full-all-run_1"
-
-
-def _write(path: Path, value: object) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    files.write_json(path, value)
-    return json_io.digest_file(path)
 
 
 def _prepare(
@@ -39,14 +33,14 @@ def _prepare(
         for i in range(6)
     }
     data = root / "datasets"
-    _write(
+    artifacts.write(
         data / "all/cache.json",
         {
-            "original": _write(data / "full/manifest.json", held),
-            "training": _write(data / "all/raw/manifest.json", {}),
+            "original": artifacts.write(data / "full/manifest.json", held),
+            "training": artifacts.write(data / "all/raw/manifest.json", {}),
         },
     )
-    identity = _write(
+    identity = artifacts.write(
         run / "run.json",
         {
             "format": "minifield.turn-full/1",
@@ -55,15 +49,15 @@ def _prepare(
                 "steps": steps,
                 "context": context,
             },
-            "blocks_sha256": _write(run / "blocks.json", {}),
-            "data_sha256": _write(
+            "blocks_sha256": artifacts.write(run / "blocks.json", {}),
+            "data_sha256": artifacts.write(
                 data / "all/full/manifest.json",
                 {**held, "train/session.npz": "training"},
             ),
         },
     )
     key = "checkpoints/step-00000042"
-    _write(
+    artifacts.write(
         run / "selected.json",
         {
             "identity": identity,
@@ -71,9 +65,11 @@ def _prepare(
             "checkpoint": key,
         },
     )
-    _write(run / key / "manifest.json", {"identity": identity, "step": 42})
-    _write(run / "evaluations/validation-00000042.json", {})
-    _write(
+    artifacts.write(
+        run / key / "manifest.json", {"identity": identity, "step": 42}
+    )
+    artifacts.write(run / "evaluations/validation-00000042.json", {})
+    artifacts.write(
         run / "evaluations/adapted-test.json",
         {
             "agreement/" + k: v
@@ -81,7 +77,7 @@ def _prepare(
         },
     )
     shutil.copyfile(trace, run / "evaluations/adapted-test.npz")
-    _write(
+    artifacts.write(
         run / "evaluations/native-test-receipt.json",
         train_full.native_receipt(run, 42),
     )
@@ -104,7 +100,7 @@ def test_full_diagnostics(
         assert weights == "selected"
         for path, key in ((external, "independent"), (challenge, "challenge")):
             shutil.copyfile(path, stage / f"{key}.npz")
-            _write(stage / f"{key}.json", {})
+            artifacts.write(stage / f"{key}.json", {})
         return {
             "replay": replay.trace(test),
             "independent": independent.measure(external),
