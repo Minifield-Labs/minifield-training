@@ -26,10 +26,15 @@ def canonical(value: object) -> str:
     )
 
 
+def digest(value: object) -> str:
+    """Hash the exact UTF-8 bytes of canonical JSON without a newline."""
+    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
 def digest_file(path: pathlib.Path) -> str:
     """Compute SHA-256 without retaining an entire artifact in memory."""
-    digest = hashlib.sha256()
+    hasher = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+            hasher.update(chunk)
+    return hasher.hexdigest()

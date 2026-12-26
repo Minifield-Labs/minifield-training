@@ -1,5 +1,6 @@
 """Independent byte contracts for canonical JSON text and file digests."""
 
+import hashlib
 import pathlib
 from typing import BinaryIO, cast
 
@@ -30,6 +31,9 @@ from minifield_training.core import json_io
 def test_canonical_exact_text(value: object, expected: str) -> None:
     """Encoding sorts keys recursively with minimal separators."""
     assert json_io.canonical(value) == expected
+    assert (
+        json_io.digest(value) == hashlib.sha256(expected.encode()).hexdigest()
+    )
 
 
 def test_canonical_returns_str_without_trailing_newline() -> None:

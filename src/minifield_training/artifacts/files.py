@@ -1,11 +1,14 @@
 """Contained file inventories with exact SHA-256 and optional size checks."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+import contextlib
 import dataclasses
+import json
 from pathlib import Path
 from pathlib import PureWindowsPath
 import re
 import tempfile
+from typing import Any
 
 from minifield_training.core import json_io
 
@@ -84,6 +87,22 @@ def verify(
     if expected_paths is not None and set(result) != expected_paths:
         raise ValueError("Artifact file inventory mismatch")
     return result
+
+
+@contextlib.contextmanager
+def staged_directory(destination: Path) -> Iterator[Path]:
+    """Publish a new tree by renaming it after successful single-writer work."""
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        staged = Path(temporary) / destination.name
+        staged.mkdir()
+        yield staged
+        staged.rename(destination)
+
+
+def read_json(root: Path, name: str) -> dict[str, Any]:
+    """Read a contained JSON object. Callers check schema and identity."""
+    path = contained_file(root, name)
+    return json_io.object_map(json.loads(path.read_bytes()))
 
 
 def write_json(path: Path, value: object) -> None:

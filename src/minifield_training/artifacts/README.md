@@ -30,6 +30,17 @@ artifacts after admission; callers own immutable storage.
 The executable dependency policy is [architecture.toml](../../../architecture.toml).
 Document each added public contract, consumer, example, and test here.
 
+`files.read_json(root, "raw/manifest.json")` checks containment before
+decoding a JSON object. The reader rejects non-object roots. Callers own
+schema and digest checks.
+
+Use `with files.staged_directory(destination) as stage:` to prepare a
+new directory under an existing parent. A successful exit publishes the
+tree in one rename. An exception discards the temporary tree. The caller
+owns destination selection and single-writer coordination. Corpus batches
+and provisional label entries use this to publish receipts with their
+payloads. See `tests/artifacts/test_files.py` for failure and retry cases.
+
 `files.write_json(path, value)` stages canonical UTF-8 JSON under the
 existing parent directory and replaces the destination in one rename.
 The caller owns single-writer coordination. A failed write leaves the

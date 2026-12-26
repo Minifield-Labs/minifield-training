@@ -74,6 +74,8 @@ def test_symlinks_are_rejected_at_every_artifact_level(tmp_path: Path) -> None:
             files.verify(
                 base, [files.FileEntry(name, json_io.digest_file(payload))]
             )
+        with pytest.raises(ValueError, match="[Ss]ymlink|directory"):
+            files.read_json(base, name)
     with pytest.raises(ValueError, match="Missing"):
         files.contained_file(root, "missing")
     with pytest.raises(ValueError, match="Missing"):
@@ -104,3 +106,19 @@ def test_metadata_publish_preserves_previous_file_on_interruption(
         files.write_json(path, {"step": 2})
     assert path.read_text(encoding="utf-8") == '{"step":1}'
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_staged_directory(tmp_path: Path) -> None:
+    """Only a successful exit makes the complete tree visible."""
+    target = tmp_path / "dataset"
+    with (
+        pytest.raises(ValueError, match="JSON object"),
+        files.staged_directory(target) as stage,
+    ):
+        (stage / "manifest.json").write_bytes(b"[]")
+        files.read_json(stage, "manifest.json")
+    assert not list(tmp_path.iterdir())
+    with files.staged_directory(target) as stage:
+        (stage / "manifest.json").write_bytes(b'{"count":2}')
+        assert not target.exists()
+    assert files.read_json(tmp_path, "dataset/manifest.json") == {"count": 2}

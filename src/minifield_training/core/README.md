@@ -35,6 +35,11 @@ integer domain, scalar validation) would belong to a separate module.
 `object_map(value)` admits a dictionary with string keys without coercing keys
 or imposing a product schema.
 
+`digest(value: object) -> str` hashes the UTF-8 bytes of `canonical(value)`
+with SHA-256 and returns lowercase hex. Stream receipts and cache identities
+use this form when the parsed value defines identity. For example,
+`json_io.digest({"a": 1})` hashes exactly `b'{"a":1}'`.
+
 `digest_file(path: pathlib.Path) -> str` streams binary reads of 8 MiB into
 SHA-256 and returns the lowercase hex digest. It applies no admission, symlink
 or expected-hash policy; those belong to callers.
