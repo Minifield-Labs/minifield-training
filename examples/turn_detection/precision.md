@@ -16,6 +16,12 @@ python -m examples.turn_detection.precision --platform tpu \
 
 ## Selection and replay
 
+Every variant checks the full cache inventory, all session hashes and
+session ID uniqueness across splits. The selection digest still covers
+the whole manifest. The driver decodes validation sessions for every
+variant, test sessions with `--test` and training sessions only when
+building a QAT model. Mode and window checks apply to decoded sessions.
+
 The driver compares each selected checkpoint's validation trace with the
 mel cache. Session order, offsets, playback, labels and raw teacher logits
 must match. It recomputes macro F1 against the teacher on these intervals.

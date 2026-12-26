@@ -9,7 +9,7 @@ from examples.turn_detection import train_data
 from minifield_training.core import json_io
 
 
-def _manifest(directory: Path) -> None:
+def _manifest(directory: Path) -> str:
     hashes = {
         str(path.relative_to(directory)): json_io.digest_file(path)
         for path in directory.glob("*/*.npz")
@@ -17,6 +17,59 @@ def _manifest(directory: Path) -> None:
     (directory / "manifest.json").write_text(
         json_io.canonical(hashes), encoding="utf-8"
     )
+    return json_io.digest(hashes)
+
+
+def test_projected_cache(tmp_path: Path) -> None:
+    """Keep the full digest and check unused bytes before decoding windows."""
+    for split in train_data.SPLITS:
+        directory = tmp_path / split
+        directory.mkdir()
+        np.savez(
+            directory / f"{split}.npz",
+            mode="upper" if split == "train" else "lora",
+            audio=np.zeros((2, 4, 8), np.float16),
+            playing=np.ones(2, np.bool_),
+            logits=np.eye(8, dtype=np.float32)[:2],
+        )
+    digest = _manifest(tmp_path)
+    with pytest.raises(ValueError, match="Expected lora cache"):
+        train_data.read(tmp_path, 1, 0)
+    data, actual = train_data.read(
+        tmp_path, 1, 0, splits=("validation", "test")
+    )
+    assert actual == digest
+    assert list(data) == ["validation", "test"]
+    assert [row.id for row in data["test"]] == ["test:0", "test:1"]
+    for splits in ((), ("test", "test"), ("other",)):
+        with pytest.raises(ValueError, match="split selection"):
+            train_data.read(tmp_path, 1, 0, splits=splits)
+    train = tmp_path / "train/train.npz"
+    train.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256"):
+        train_data.read(tmp_path, 1, 0, splits=("test",))
+    train.rename(tmp_path / "train/validation.npz")
+    _manifest(tmp_path)
+    with pytest.raises(ValueError, match="repeated"):
+        train_data.read(tmp_path, 1, 0, splits=("test",))
+
+
+def test_independent_cache(tmp_path: Path) -> None:
+    """Projecting test sessions still requires the complete training cache."""
+    (tmp_path / "test").mkdir()
+    np.savez(
+        tmp_path / "test/a.npz",
+        audio=np.zeros((1, 4, 8), np.float16),
+        playing=np.ones(1, np.bool_),
+        logits=np.eye(8, dtype=np.float32)[:1],
+    )
+    digest = _manifest(tmp_path)
+    with pytest.raises(ValueError, match="required split"):
+        train_data.read(tmp_path, 1, 0, splits=("test",))
+    with pytest.raises(ValueError, match="split selection"):
+        train_data.read(tmp_path, 1, 0, evaluation_only=True, splits=("test",))
+    data, actual = train_data.read(tmp_path, 1, 0, evaluation_only=True)
+    assert actual == digest and data["test"][0].id == "a:0"
 
 
 def test_sessions_score_once_and_replay_on_boundaries(tmp_path: Path) -> None:

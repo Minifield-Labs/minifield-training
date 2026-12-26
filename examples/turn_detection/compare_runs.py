@@ -64,11 +64,10 @@ def native(
         steps,
         context,
         mode=mode,
+        splits=("test",),
     )
     if recipe["data_sha256"] != digest:
         raise ValueError("Test data differs from training cache")
-    records = data["test"]
-    del data
     if mode == "full":
         cfg, layout, params = compressed.load_winner(mode, run, model)
         predict = functools.partial(
@@ -87,7 +86,7 @@ def native(
         train_data.batches(settings["rows"], steps + context, 768, mode=mode),
         path.parent,
     )
-    evaluator.score(records, params, path.stem)
+    evaluator.score(data["test"], params, path.stem)
     if mode == "full":
         return cfg, layout, params
     for key in tuple(params):

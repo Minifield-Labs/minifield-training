@@ -24,6 +24,11 @@ and forward pass. It never trains or changes the selected epoch. A and B
 depend on the original rank-32 test run. Precision variants depend on
 their matching test runs under `checkpoints/precision/`.
 
+Native replay verifies all 3 splits, including file hashes and unique
+session IDs, against the original cache digest. It decodes only test
+sessions, so mode and window checks apply to those sessions. Independent
+replay requires a separate test-only cache.
+
 Read `evaluations/comparison/<variant>/metrics.json` for each result.
 The challenge uses the same checkpoint loader and source descriptor.
 The report, finalist and paired replay check that descriptor against the

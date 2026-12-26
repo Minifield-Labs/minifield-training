@@ -304,7 +304,17 @@ def main() -> None:
             series.invoke("precision", *sys.argv[1:], "--variant", variant)
         return
     training_run.require_devices(1, args.platform)
-    records, digest = train_data.read(args.data, 32, 8, mode="full")
+    splits: tuple[str, ...] = ("validation",)
+    if args.test:
+        splits += ("test",)
+    if (
+        args.variant == "qat-int4"
+        and not (args.output / args.variant / "model").exists()
+    ):
+        splits = ("train", *splits)
+    records, digest = train_data.read(
+        args.data, 32, 8, mode="full", splits=splits
+    )
     candidates = [(mode, Path(path)) for mode, path in args.candidate]
     winner = select(candidates, records["validation"], args.output, digest)
     if not _publish(

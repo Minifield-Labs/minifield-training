@@ -2,7 +2,10 @@
 
 import json
 from pathlib import Path
+from unittest import mock
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -16,6 +19,8 @@ from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 from minifield_training.engine import training_run
+from minifield_training.kernels import types
+from minifield_training.layers import lora
 
 
 def _trace(path: Path) -> None:
@@ -51,16 +56,26 @@ def test_incremental_comparison(
     descriptor.parent.mkdir(parents=True)
     files.write_json(descriptor, {"revision": 1})
     _trace(path)
-    loaded = train_model.tiny(mode="full")
-    monkeypatch.setattr(train_model, "load", lambda *a, **kw: loaded)
-    monkeypatch.setattr(compressed, "load_winner", lambda *a: loaded)
-    monkeypatch.setattr(precision, "load_export", lambda *a: loaded)
+    loader = mock.Mock(return_value=train_model.tiny(mode="full"))
+    owner, name = {
+        "A": (train_model, "load"),
+        "B": (compressed, "load_winner"),
+        "int4": (precision, "load_export"),
+    }[variant]
+    monkeypatch.setattr(owner, name, loader)
     monkeypatch.setattr(decisions, "measure", lambda *a: {"correct": 43})
     devices: list[tuple[int, str]] = []
     monkeypatch.setattr(
         training_run, "require_devices", lambda *a: devices.append(a)
     )
     result = compare_runs.compare(tmp_path, variant, platform="gpu")
+    model = tmp_path / "models/d1-omni"
+    if variant == "A":
+        loader.assert_called_once_with(model, mode="full")
+    elif variant == "B":
+        loader.assert_called_once_with("lora", run, model)
+    else:
+        loader.assert_called_once_with(run.parent, model, variant)
     assert result["independent"] is None
     assert result["replay"]["actions"]["respond/matched"] == 1
     assert result["paths"]["test"] == path.relative_to(tmp_path).as_posix()
@@ -111,58 +126,117 @@ def test_incremental_comparison(
     assert devices == [(1, "gpu"), (1, "gpu")]
 
 
-@pytest.mark.parametrize("variant", ["C", "D", "E"])
+def _native_cache(directory: Path, mode: str) -> str:
+    """Only test windows are decodable, but all files have real hashes."""
+    hashes = {}
+    dims = (32, 128) if mode == "full" else (4, 768)
+    for split in train_data.SPLITS:
+        key = f"{split}/{split}.npz"
+        path = directory / key
+        path.parent.mkdir(parents=True)
+        if split == "test":
+            np.savez(
+                path,
+                mode=mode,
+                audio=np.zeros((7, *dims), np.float32),
+                playing=np.arange(7) % 2 == 0,
+                logits=np.eye(8, dtype=np.float32)[:7],
+            )
+        else:
+            path.write_bytes(b"verified but never decoded")
+        hashes[key] = json_io.digest_file(path)
+    files.write_json(directory / "manifest.json", hashes)
+    return json_io.digest(hashes)
+
+
+@pytest.mark.parametrize(
+    "variant,mode,cache,code",
+    [
+        ("C", "lora", "features", 3),
+        ("D", "upper", "upper", 4),
+        ("E", "full", "full", 7),
+    ],
+)
 def test_selected_checkpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variant: str,
+    mode: str,
+    cache: str,
+    code: int,
 ) -> None:
-    """Score fresh test traces from each native input type."""
+    """Trace a different rank-one projection for each native checkpoint."""
     run = series.paths(tmp_path)[variant]
     descriptor = run / (
         "selected.json" if variant == "E" else "adapter/config.json"
     )
     descriptor.parent.mkdir(parents=True)
     files.write_json(descriptor, {"revision": 1})
-    settings = {"rows": 1, "steps": 3, "context": 1}
     files.write_json(
-        run / "run.json", {"data_sha256": "data", "settings": settings}
+        run / "run.json",
+        {
+            "data_sha256": _native_cache(tmp_path / "datasets" / cache, mode),
+            "settings": {"rows": 1, "steps": 3, "context": 1},
+        },
     )
-    mode = {"C": "lora", "D": "upper", "E": "full"}[variant]
-    loaded = train_model.tiny(mode="full")
-    monkeypatch.setattr(train_model, "load", lambda *a, **kw: loaded)
-    monkeypatch.setattr(compressed, "load_winner", lambda *a: loaded)
+    stem = "model.audio_projector.linear_1"
+    weight = stem + ".weight"
+    column = jnp.eye(8)[:, code : code + 1]
+    if mode == "full":
+        loader = mock.Mock(return_value=(None, None, {weight: 2 * column}))
+        monkeypatch.setattr(compressed, "load_winner", loader)
+    else:
+        base = {weight: jnp.zeros_like(column)}
+        factors = {stem + ".lora_A": jnp.ones((1, 1)), stem + ".lora_B": column}
+        loader = mock.Mock(return_value=(factors, 2.0))
+        monkeypatch.setattr(compressed, "load_adapter", loader)
+        monkeypatch.setattr(
+            train_model, "load", lambda *a, **k: (None, None, base)
+        )
+
+    def predict(
+        cfg: object,
+        layout: object,
+        frozen: types.Parameters,
+        params: types.Parameters,
+        batch: types.DeviceBatch,
+        **options: object,
+    ) -> jax.Array:
+        del cfg, layout
+        inputs = batch["input_ids"][..., None].astype(jnp.float32)
+        if mode == "full":
+            assert options == {"scan": True}
+            return inputs @ params[weight].T
+        assert options == {"alpha": 2.0, "upper": mode == "upper"}
+        return lora.project(inputs, frozen, params, weight, alpha=2.0)
+
+    name = "full_forward" if mode == "full" else "forward"
+    monkeypatch.setattr(train_model, name, predict)
     monkeypatch.setattr(
-        compressed, "load_adapter", lambda *a: (dict(loaded[2]), 64.0)
-    )
-    monkeypatch.setattr(compressed, "merge", lambda *a: loaded[2])
-    monkeypatch.setattr(decisions, "measure", lambda *a: {"correct": 43})
-    cache = train_data.tiny(1, mode=mode)
-    monkeypatch.setattr(train_data, "read", lambda *a, **kw: (cache, "data"))
-    original = train_data.batches
-    monkeypatch.setattr(
-        train_data, "batches", lambda r, s, w, **k: original(r, s, 8, **k)
+        decisions,
+        "measure",
+        lambda _, cfg, w: {"code": int(w[weight].argmax())},
     )
     result = compare_runs.compare(tmp_path, variant)
-    assert result["replay"]["agreement"]["steps"] == 7
-    assert (run / "evaluations/adapted-test.npz").is_file()
+    if mode == "full":
+        loader.assert_called_once_with(mode, run, tmp_path / "models/d1-omni")
+    else:
+        loader.assert_called_once_with(mode, run)
+    assert result["decisions"]["code"] == code
+    expected = np.zeros((7, 8), np.float32)
+    expected[::2, code] = 2
+    with np.load(run / "evaluations/adapted-test.npz") as trace:
+        np.testing.assert_array_equal(trace["student_logits"], expected)
 
 
-def test_native_cache_must_match_training_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_native_cache_must_match_training_digest(tmp_path: Path) -> None:
     """Reject an explicit cache that differs from the selected trial."""
     files.write_json(
         tmp_path / "run.json",
         {"settings": {"steps": 32, "context": 8}, "data_sha256": "original"},
     )
     cache = tmp_path / "combined/features"
-
-    def read(
-        directory: Path, steps: int, context: int, *, mode: str
-    ) -> tuple[dict[str, list[train_data.Window]], str]:
-        assert (directory, steps, context, mode) == (cache, 32, 8, "lora")
-        return {}, "changed"
-
-    monkeypatch.setattr(train_data, "read", read)
+    _native_cache(cache, "lora")
     with pytest.raises(ValueError, match="differs from training"):
         compare_runs.native(
             tmp_path,

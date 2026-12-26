@@ -266,12 +266,26 @@ def read(
     *,
     mode: str = "lora",
     evaluation_only: bool = False,
+    splits: tuple[str, ...] | None = None,
 ) -> tuple[dict[str, list[Window]], str]:
-    """Bind resume to split membership, stable order and exact cache bytes."""
+    """Verify every session and decode only requested splits of a full cache.
+
+    The digest covers the entire manifest. Mode and window checks apply to
+    decoded sessions. Independent test caches require evaluation_only.
+    """
+    if splits is None:
+        splits = cache_splits(evaluation_only=evaluation_only, train_only=False)
+    elif (
+        evaluation_only
+        or not splits
+        or len(set(splits)) != len(splits)
+        or not set(splits).issubset(SPLITS)
+    ):
+        raise ValueError("Invalid split selection for cache")
     data: dict[str, list[Window]] = {}
     hashes = verified_manifest(directory, evaluation_only=evaluation_only)
     keys = session_keys(hashes)
-    for split in (("test",) if evaluation_only else SPLITS):
+    for split in splits:
         rows: list[Window] = []
         for key in keys:
             if key.startswith(split + "/"):
