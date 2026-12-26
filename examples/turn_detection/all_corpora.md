@@ -3,7 +3,8 @@
 Run the data stage in the Colab data environment. Mount the existing
 `MyDrive/Minifield/LFM-Turn-Detection` experiment and use the notebook's
 standard input path for the Hugging Face read token. Keep the token
-out of arguments, environment variables and logs.
+out of arguments, environment variables and logs. Staging failures
+report the exception type and omit request details.
 
 ```python
 from google.colab import userdata
@@ -67,7 +68,9 @@ Only IDs support the speaker counts.
 `datasets/all` holds the 4-source plan. The CC BY plan has its own
 `datasets/all-cc-by` root. Each completed `staging/<batch>/batch.json`
 binds the pinned items, source, exclusion plan and per-stream SHA-256
-digests. An interrupted batch can be retried. Eligible files move into
+digests. Intake and [provisional labeling](prelabel.md) both check that
+receipt against the same planned request before reusing the batch.
+An interrupted batch can be retried. Eligible files move into
 `raw/train` on the same Drive. An interruption during publication resumes
 from files already in place. Verification checks every published digest
 and filename before writing `raw/manifest.json`. Excluded aliases stay

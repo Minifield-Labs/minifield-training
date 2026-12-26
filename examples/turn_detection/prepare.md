@@ -57,9 +57,11 @@ publishes each complete session by renaming a staged file, then writes
 `manifest.json` with a SHA-256 for each output. Interrupted sessions restart
 at step 0. A completed manifest must match every file before reuse.
 
-The session identity binds the raw bytes, split, perspective, teacher pin, runtime digest and
-step count. Features also bind the teacher output bytes, encoder release and
-mel bank. Bump the corresponding recipe version if any preprocessing,
+The session identity binds the raw bytes, split, perspective, teacher
+identity and step count. Original, expansion, provisional and full-corpus
+caches share the canonical JSON teacher identity
+`[manifest_sha256, runtime_sha256, "tpu-v1"]`. Features also bind the
+teacher output bytes, encoder release and mel bank. Bump the corresponding recipe version if any preprocessing,
 teacher settings or encoder arithmetic change.
 
 ## Evaluation-only caches

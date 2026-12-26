@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import tarfile
 from types import SimpleNamespace
+from unittest import mock
 
+import httpx
 import numpy as np
 import pytest
 
@@ -91,6 +93,42 @@ def test_probe_isolation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="fresh root"):
         extra.probe(api, None, tmp_path)
     assert (tmp_path / "probe.json").read_text(encoding="utf-8") == report
+
+
+def test_probe_transport_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A network failure leaves only its type in output and on disk."""
+    api = mock.Mock()
+    api.dataset_info.side_effect = httpx.ReadTimeout("private")
+    extra.probe(api, None, tmp_path)
+    assert "private" not in capsys.readouterr().out
+    assert json.loads((tmp_path / "probe.json").read_bytes()) == {
+        source: {"error": "ReadTimeout"} for source in extra.SOURCES
+    }
+
+
+def test_probe_unexpected_failure(tmp_path: Path) -> None:
+    """Stop on a client bug without publishing an access failure."""
+    api = mock.Mock()
+    api.dataset_info.side_effect = TypeError("private")
+    with pytest.raises(RuntimeError, match="TypeError") as error:
+        extra.probe(api, None, tmp_path)
+    assert "private" not in str(error.value)
+    assert error.value.__suppress_context__
+    assert not (tmp_path / "probe.json").exists()
+
+
+@pytest.mark.parametrize("stop, expected", [(319, 4), (320, -1), (321, -1)])
+def test_sparse_exclusive_end(stop: int, expected: int) -> None:
+    """A cue ending at aligned 320 ms leaves the next step untouched."""
+    track = [
+        extra.Event(0, stop, "Overlap"),
+        extra.Event(319, 480, "Acknowledgement Backchannel"),
+    ]
+    labels, spans = extra.sparse_labels(track, np.ones(2, np.bool_))
+    np.testing.assert_array_equal(labels, [-1, expected])
+    assert spans[0]["start"] == 319
 
 
 def test_sparse_events() -> None:

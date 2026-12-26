@@ -43,9 +43,7 @@ def _publish(path: Path, value: Record) -> None:
 def _holdouts(data: Path, recipe: str) -> dict[str, str]:
     """Copy just the original validation and test files, preserving bytes."""
     source = data / _FULL
-    manifest = json.loads(
-        files.contained_file(source, "manifest.json").read_bytes()
-    )
+    manifest = files.read_json(source, "manifest.json")
     held = {}
     for split in ("validation", "test"):
         keys = [k for k in manifest if k.startswith(split + "/")]
@@ -59,7 +57,6 @@ def _holdouts(data: Path, recipe: str) -> dict[str, str]:
             target = folder / key
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                # Keep an interrupted copy outside the full NPZ inventory.
                 with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
                     staged = Path(tmp) / "held.npz"
                     shutil.copyfile(original, staged)
@@ -170,9 +167,7 @@ class _Cache:
     def finish(self, key: str) -> Record:
         """Verify an existing receipt and its files."""
         receipt = "receipts/" + Path(key).stem + ".json"
-        saved: Record = json.loads(
-            files.contained_file(self.folder, receipt).read_bytes()
-        )
+        saved: Record = files.read_json(self.folder, receipt)
         self.check(key, saved)
         return saved
 
@@ -275,7 +270,7 @@ def _setup(root: Path, runtime: str) -> tuple[_Cache, Record, dict[str, str]]:
     all_corpora.verify(raw, sample, verify_bytes=False, root=root)
     pin = expand_cache.teacher_pin(root, runtime)
     filters, recipe = prepare.mel_inputs()
-    identity = json_io.canonical([pin, runtime, "tpu-v1"])
+    identity = expand_cache.teacher_identity(pin, runtime)
     plan = folder / "cache.json"
     _publish(
         plan,
@@ -366,7 +361,6 @@ def stage(
         raise ValueError("Training and held-out recording IDs overlap")
     _recover(cache, expected)
     manifests: dict[str, dict[str, str]] = {_LABELS: {}, _FULL: held.copy()}
-    # Use directory listings instead of probing 3 missing paths per new key.
     done = {f"train/{p.stem}.npz" for p in (folder / "receipts").glob("*.json")}
     if not done <= expected:
         raise ValueError("Unexpected cache receipt")
@@ -444,9 +438,7 @@ def _recover(cache: _Cache, expected: set[str]) -> None:
     pending = folder / "pending"
     if pending.exists():
         if (pending / "receipt.json").exists():
-            row = json.loads(
-                files.contained_file(pending, "receipt.json").read_bytes()
-            )
+            row = files.read_json(pending, "receipt.json")
             if row["key"] not in expected:
                 raise ValueError("Unexpected pending stream")
             cache.commit(row["key"], pending / "receipt.json", legacy=True)

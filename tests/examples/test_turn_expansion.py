@@ -298,7 +298,11 @@ def test_combined_scratch(
     _caches(root)
     with pytest.raises(ValueError, match="separate"):
         combine.build(root, root / "datasets")
+    with pytest.raises(ValueError, match="Invalid artifact directory"):
+        combine.verify(root, output)
+    assert not output.exists()
     combine.build(root, output)
+    combine.verify(root, output)
     combine.build(root, output)
     combine.build(root, fresh)
     assert (output / "inputs.json").read_bytes() == (

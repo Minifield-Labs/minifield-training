@@ -28,6 +28,8 @@ are 9 or more. With fewer speakers the minimum is one third of the
 speaker count, rounded down. The assignment minimizes deviations from
 10% of conversations in each holdout. Among equal counts it minimizes
 extra split memberships of speakers and unordered pairs.
+Each shared speaker or pair can add at most 2 memberships across 3 splits.
+The solver weights a tenth of a session above that combined maximum.
 
 The second pass decodes one stereo recording at a time. No archive
 member is extracted to disk.
@@ -67,6 +69,8 @@ each session's cache identity.
 ## Independent evaluations
 
 The [extra data driver](extra_corpora.md) reuses `corpus.members`,
-`speaker_ids`, `resample` and `playback`. For 44.1 kHz processed stereo,
+`speaker_ids`, `resample` and `playback`. All sources use
+`corpus.step_count` to count complete intervals after reserving the
+240-sample tail. For 44.1 kHz processed stereo,
 the resampler uses a 160/441 polyphase conversion with the same 7 kHz
 cutoff and 1 ms causal delay as the 48 kHz path.

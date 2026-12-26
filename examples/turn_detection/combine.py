@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 import shutil
-import tempfile
 from typing import Any
 
 import numpy as np
@@ -61,9 +60,7 @@ def _inventory(root: Path) -> tuple[Record, Record, dict[str, Path]]:
     data = root / "datasets"
     extra = data / "expansion"
     sample = expansion.verify(root)
-    original = json.loads(
-        files.contained_file(data, "raw/manifest.json").read_bytes()
-    )
+    original = files.read_json(data, "raw/manifest.json")
     manifests = {}
     combined: Record = {mode: {} for mode in _MODES}
     origins = {}
@@ -114,31 +111,29 @@ def _inventory(root: Path) -> tuple[Record, Record, dict[str, Path]]:
 
 
 def _verify(output: Path, manifests: Record, combined: Record) -> None:
-    receipt = files.contained_file(output, "inputs.json")
-    if json.loads(receipt.read_bytes()) != manifests:
+    if files.read_json(output, "inputs.json") != manifests:
         raise ValueError("Combined cache inputs changed")
     for mode in _MODES:
         if train_data.verified_manifest(output / mode) != combined[mode]:
             raise ValueError("Combined cache inventory changed")
 
 
+def verify(root: Path, output: Path) -> None:
+    """Recheck an existing scratch tree without publishing missing files."""
+    source, dest = expansion.scratch_paths(root, output)
+    manifests, combined, _ = _inventory(source)
+    _verify(dest, manifests, combined)
+
+
 def build(root: Path, output: Path) -> None:
     """Verify both inputs and atomically publish an independent scratch tree."""
-    source = root.resolve()
-    dest = output.resolve()
-    if (
-        output.is_symlink()
-        or dest.is_relative_to(source)
-        or source.is_relative_to(dest)
-    ):
-        raise ValueError("Use separate experiment and scratch directories")
+    source, dest = expansion.scratch_paths(root, output)
     manifests, combined, origins = _inventory(source)
     if dest.exists():
         _verify(dest, manifests, combined)
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
-        staged = Path(scratch) / "combined"
+    with files.staged_directory(dest) as staged:
         for mode in _MODES:
             for key, base in origins.items():
                 target = staged / mode / key
@@ -147,7 +142,6 @@ def build(root: Path, output: Path) -> None:
             files.write_json(staged / mode / "manifest.json", combined[mode])
         files.write_json(staged / "inputs.json", manifests)
         _verify(staged, manifests, combined)
-        staged.rename(dest)
 
 
 def main() -> None:

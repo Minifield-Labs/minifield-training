@@ -194,7 +194,6 @@ def test_interrupted_holdout_copy(
         patch.setattr(shutil, "copyfile", interrupt)
         with pytest.raises(InterruptedError):
             all_cache.stage(tmp_path, _RUNTIME)
-    # Simulate a hard stop that skipped temporary directory cleanup.
     leftover = folder / "abandoned"
     leftover.mkdir()
     (leftover / "held.npz").write_bytes(b"partial")

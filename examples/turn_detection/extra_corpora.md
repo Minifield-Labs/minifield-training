@@ -75,7 +75,9 @@ to class 4. It checks the 320 ms onset interval and the next interval only.
 Choose the earliest interval with active playback, no other cue from
 that annotation track and enough overlap. Later partner audio may be
 a new backchannel after yielding. Require at least half the shorter of the
-cue length and a step. Include the resampler's 1 ms delay. Other steps
+cue length and a step. Shift both cue boundaries by the resampler's
+1 ms delay. The end is exclusive, so a cue ending at 319 ms before the
+shift leaves the step starting at 320 ms clear. Other steps
 remain unscored (-1), including ambiguous reactions and non-floor-taking
 interruptions. The manifest records the chosen step or null for each
 candidate cue.
@@ -133,7 +135,9 @@ python -m examples.turn_detection.extra_corpora inventory --output "$EXTRA"
 
 Each completed pair writes one file under `$EXTRA/inventory/tasks/`.
 Rerun the command to resume. The scanner checks the item and revision,
-paces requests serially and backs off on HTTP 429.
+paces requests serially and retries only HTTP 429, up to 4 attempts
+per track. It waits the number of seconds in `Retry-After` (at least 1)
+or 300 seconds if the header is missing or nonnumeric.
 
 `inventory/summary.json` records the revision and hashes of the probe
 and raw manifest. `all`, `current` and `remaining` each contain the task

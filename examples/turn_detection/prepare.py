@@ -17,6 +17,7 @@ import numpy as np
 import numpy.typing as npt
 
 from examples.turn_detection import audio_cache
+from examples.turn_detection import expand_cache
 from examples.turn_detection import extra_corpora
 from examples.turn_detection import train_data
 from minifield_training.artifacts import files
@@ -220,7 +221,6 @@ def load_teacher(
 
 def mel_inputs() -> tuple[Samples, str]:
     """Construct the pinned filter bank without loading any model weights."""
-    # Resolve the installed filter implementation only in the feature runtime.
     # pylint: disable-next=import-outside-toplevel
     from transformers import audio_utils
 
@@ -418,8 +418,8 @@ def main() -> None:
             report=args.targets / "parity.json",
         )
         print(json_io.canonical(engine.report), flush=True)
-    identity = json_io.canonical(
-        [args.manifest_sha256, args.runtime_sha256, "tpu-v1"]
+    identity = expand_cache.teacher_identity(
+        args.manifest_sha256, args.runtime_sha256
     )
     run(
         args.raw,

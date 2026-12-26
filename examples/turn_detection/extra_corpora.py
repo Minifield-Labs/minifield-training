@@ -186,6 +186,11 @@ def probe(api: Any, soundfile: Any, output: Path) -> None:
         p != path or p.is_symlink() for p in output.iterdir()
     ):
         raise ValueError("Probe has downstream files. Use a fresh root")
+    source_errors: tuple[type[Exception], ...] = (
+        OSError,
+        ValueError,
+        *_hub_errors(),
+    )
     for source, repo in SOURCES.items():
         if source in reports and "error" not in reports[source]:
             continue
@@ -202,11 +207,30 @@ def probe(api: Any, soundfile: Any, output: Path) -> None:
                 repo=repo, revision=info.sha, items=listing, schema=schema
             )
             print(source, info.sha, len(listing), schema, flush=True)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            # A gated request may embed credentials in transport diagnostics.
+        except source_errors as exc:
             reports[source] = {"error": type(exc).__name__}
             print(source, type(exc).__name__, flush=True)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Corpus probe failed ({type(exc).__name__})"
+            ) from None
     files.write_json(path, reports)
+
+
+def _hub_errors() -> tuple[type[Exception], ...]:
+    """Load transport errors only when probing a remote dataset."""
+    httpx = importlib.import_module("httpx")
+    hub = importlib.import_module("huggingface_hub.errors")
+    return (
+        httpx.HTTPError,
+        httpx.InvalidURL,
+        hub.HfHubHTTPError,
+        *(
+            getattr(hub, name)
+            for name in ("XetError", "XetDownloadError")
+            if hasattr(hub, name)
+        ),
+    )
 
 
 _TARGETS = cue_inventory.TARGETS
@@ -219,16 +243,17 @@ def sparse_labels(
     labels = np.full(playing.size, -1, dtype=np.int32)
     spans: list[dict[str, Any]] = []
     touched = np.zeros(playing.size, dtype=np.int32)
+    aligned = []
     for cue in track:
-        # Account for 1 ms causal FIR group delay. Cues are half-open.
-        touched[(cue.start + 1) // 320 : cue.stop // 320 + 1] += 1
-    for cue in track:
-        start, end = cue.start + 1, cue.stop + 1
-        if cue.kind not in _TARGETS or start >= 320 * len(playing):
-            continue
-        # Later playback may be a new partner backchannel, long after yield.
-        span = {**dataclasses.asdict(cue), "step": None}
+        start = cue.start + corpus.FIR_DELAY_MS
+        end = cue.stop + corpus.FIR_DELAY_MS
         first = start // 320
+        last = (end - 1) // 320
+        touched[first : last + 1] += 1
+        if cue.kind in _TARGETS and first < len(playing):
+            aligned.append((cue, start, end, first))
+    for cue, start, end, first in aligned:
+        span = {**dataclasses.asdict(cue), "step": None}
         for i in range(first, min(first + 2, len(playing))):
             overlap = min(end, (i + 1) * 320) - max(start, i * 320)
             if (
@@ -307,7 +332,7 @@ class Sample:
             "playing_steps": {},
             "events": {},
             "source_rate": rate,
-            "steps": (len(pcm) - 240) // 5120,
+            "steps": corpus.step_count(len(pcm)),
             "prior_speaker_count": len(set(pair) & self.old_ids),
         }
         for channel, track in enumerate(tracks):
@@ -487,8 +512,7 @@ def sample_sources(
         tuple(sorted(str(s) for s in row["speakers"]))
         for row in training.values()
     }
-    with tempfile.TemporaryDirectory(dir=output) as temp:
-        staging = Path(temp) / "raw"
+    with files.staged_directory(destination) as staging:
         recordings = staging / "test"
         recordings.mkdir(parents=True)
         sample = Sample(
@@ -534,8 +558,7 @@ def sample_sources(
         files.write_json(
             staging / "manifest.json", {**summary, "sessions": sample.sessions}
         )
-        staging.rename(destination)
-        print(json_io.canonical(summary), flush=True)
+    print(json_io.canonical(summary), flush=True)
 
 
 _FORMAT = "minifield.turn-onsets/1"
@@ -594,9 +617,7 @@ def onsets(
     """Load an immutable onset sidecar tied to the sampled raw manifest."""
     binding, index = _binding(output)
     root = output / "onsets"
-    manifest = json.loads(
-        files.contained_file(root, "manifest.json").read_bytes()
-    )
+    manifest = files.read_json(root, "manifest.json")
     path = files.contained_file(root, "labels.json")
     if (
         any(manifest[k] != v for k, v in binding.items())
@@ -728,9 +749,7 @@ def realign(api: Any, output: Path) -> None:
             spans, checksum = _timeline(hub, stem, row, playing)
             _changes(row["events"][stem], spans, labels, counts)
             rows[stem] = {"events": spans, "annotation_sha256": checksum}
-    with tempfile.TemporaryDirectory(dir=output) as temporary:
-        staging = Path(temporary) / "onsets"
-        staging.mkdir()
+    with files.staged_directory(destination) as staging:
         path = staging / "labels.json"
         files.write_json(path, rows)
         manifest = {
@@ -741,16 +760,14 @@ def realign(api: Any, output: Path) -> None:
             **counts,
         }
         files.write_json(staging / "manifest.json", manifest)
-        staging.rename(destination)
-        print(json_io.canonical({"sessions": len(rows), **counts}), flush=True)
+    print(json_io.canonical({"sessions": len(rows), **counts}), flush=True)
 
 
 def scan_inventory(api: Any, output: Path) -> None:
     """Compare all pinned turn annotations to the existing sample."""
     binding, index = _binding(output)
     current = {row["item"] for row in index.values() if row["source"] == "turn"}
-    probe_path = files.contained_file(output, "probe.json")
-    items = json.loads(probe_path.read_bytes())["turn"]["items"]
+    items = files.read_json(output, "probe.json")["turn"]["items"]
     with tempfile.TemporaryDirectory() as scratch:
         hub = Hub(api, "turn", binding["revision"], Path(scratch))
 
@@ -798,7 +815,6 @@ def colab_client(parser: argparse.ArgumentParser) -> Any:
     token = sys.stdin.read().strip()
     if not token:
         parser.error("Missing read token on stdin")
-    # Optional dependencies live only in the Colab data environment.
     return importlib.import_module("huggingface_hub").HfApi(token=token)
 
 

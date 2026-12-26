@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import re
 import tarfile
-import tempfile
 
 import numpy as np
 import numpy.typing as npt
@@ -21,6 +20,8 @@ type Speakers = tuple[str, str]
 _STEP = 5120
 _TAIL = 240
 _SPLITS = ("train", "validation", "test")
+_HOLDOUT_DENOMINATOR = 10
+FIR_DELAY_MS = 1
 
 
 def speaker_ids(data: bytes) -> Speakers:
@@ -47,6 +48,11 @@ def speaker_ids(data: bytes) -> Speakers:
     return speakers[0], speakers[1]
 
 
+def step_count(samples: int) -> int:
+    """Count complete 320 ms intervals with a final 15 ms lookahead."""
+    return max(0, (samples - _TAIL) // _STEP)
+
+
 def resample(stereo: Samples, rate: int) -> Samples:
     """Low-pass and decimate without advancing the causal FIR's delay."""
     if (
@@ -58,13 +64,12 @@ def resample(stereo: Samples, rate: int) -> Samples:
     ):
         raise ValueError("Expected finite 44.1 or 48 kHz stereo float32 audio")
     up, down = (1, 3) if rate == 48000 else (160, 441)
-    steps = (len(stereo) * up // down - _TAIL) // _STEP
+    steps = step_count(len(stereo) * up // down)
     if steps < 1:
         raise ValueError("Recording shorter than one complete step")
-    # 1 ms group delay at either source rate. Keep the full causal delay.
     fs = rate * up
     taps = up * signal.firwin(
-        2 * (fs // 1000) + 1, 7000, fs=fs, window=("kaiser", 7.0)
+        2 * (fs * FIR_DELAY_MS // 1000) + 1, 7000, fs=fs, window=("kaiser", 7.0)
     )
     pcm = signal.upfirdn(
         taps.astype(np.float32), stereo, up=up, down=down, axis=0
@@ -76,7 +81,6 @@ def playback(channel: Samples) -> npt.NDArray[np.bool_]:
     """Detect sustained audio above a trailing floor in each 320 ms step."""
     frames = channel[:-_TAIL].reshape(-1, 16, 320)
     rms = np.sqrt(np.mean(frames**2, axis=-1))
-    # Estimate the floor using quiet frames in the most recent 32 steps.
     quiet = np.partition(rms, 1, axis=1)[:, 1]
     history = np.lib.stride_tricks.sliding_window_view(
         np.pad(quiet, (31, 0), mode="edge"), 32
@@ -118,8 +122,6 @@ def _by_microphone(pairs: dict[str, Speakers]) -> dict[str, str]:
     if count < 3:
         raise ValueError("Need at least three distinct microphone speakers")
 
-    # Charge a split for every speaker and unordered pair it uses. Only
-    # identities spanning multiple mic groups can affect that objective.
     linked: dict[tuple[str, ...], set[int]] = {}
     for index, group in enumerate(groups):
         for session in group:
@@ -127,20 +129,22 @@ def _by_microphone(pairs: dict[str, Speakers]) -> dict[str, str]:
             for key in ((left,), (right,), tuple(sorted((left, right)))):
                 linked.setdefault(key, set()).add(index)
     shared = [members for members in linked.values() if len(members) > 1]
-    # One binary assignment per mic and split, then presence indicators
-    # for shared identities and two absolute errors in holdout size.
-    size = 3 * (count + len(shared)) + 2
+    splits = len(_SPLITS)
+    holdouts = splits - 1
+    size = splits * (count + len(shared)) + holdouts
+    decisions = slice(0, splits * count)
+    penalties = slice(-holdouts, None)
     basis = np.eye(size)
-    variables = basis[:-2].reshape(-1, 3, size)
+    variables = basis[:-holdouts].reshape(-1, splits, size)
     mic = variables[:count]
     sizes = np.asarray([len(group) for group in groups])
     holdout = np.einsum("i,ijk->jk", sizes, mic[:, 1:])
-    target = len(pairs) / 10
+    target = len(pairs) / _HOLDOUT_DENOMINATOR
     constraints = [
         optimize.LinearConstraint(mic.sum(1), 1, 1),
         optimize.LinearConstraint(mic.sum(0), min(3, count // 3), np.inf),
-        optimize.LinearConstraint(holdout - basis[-2:], -np.inf, target),
-        optimize.LinearConstraint(holdout + basis[-2:], target, np.inf),
+        optimize.LinearConstraint(holdout - basis[penalties], -np.inf, target),
+        optimize.LinearConstraint(holdout + basis[penalties], target, np.inf),
     ]
     for presence, group_ids in zip(variables[count:], shared, strict=True):
         for index in sorted(group_ids):
@@ -148,19 +152,21 @@ def _by_microphone(pairs: dict[str, Speakers]) -> dict[str, str]:
                 optimize.LinearConstraint(mic[index] - presence, -np.inf, 0)
             )
 
-    # A tenth of a conversation outweighs every possible overlap saving.
     cost = np.ones(size)
-    cost[: 3 * count] = 0
-    cost[-2:] = 10 * (2 * len(shared) + 1)
+    cost[decisions] = 0
+    max_extra_memberships = (splits - 1) * len(shared)
+    cost[penalties] = _HOLDOUT_DENOMINATOR * (max_extra_memberships + 1)
+    integrality = np.zeros(size, dtype=bool)
+    integrality[decisions] = True
     solution = optimize.milp(
         cost,
-        integrality=np.arange(size) < 3 * count,
+        integrality=integrality,
         constraints=constraints,
         options={"mip_rel_gap": 0.0},
     )
     if not solution.success:
         raise ValueError("Could not partition microphone speakers")
-    chosen = solution.x[: 3 * count].reshape(count, 3).argmax(1)
+    chosen = solution.x[decisions].reshape(count, splits).argmax(1)
     return {
         session: _SPLITS[int(split)]
         for group, split in zip(groups, chosen, strict=True)
@@ -178,7 +184,6 @@ def partition(
     if len(groups) < 3:
         if not reverse:
             return _by_microphone(pairs)
-        # If connected speakers preclude 3 splits, still keep pairs together.
         by_pair: dict[tuple[str, ...], list[str]] = {}
         for session in sorted(pairs):
             by_pair.setdefault(tuple(sorted(pairs[session])), []).append(
@@ -187,7 +192,6 @@ def partition(
         groups = list(by_pair.values())
         if len(groups) < 3:
             groups = [[session] for session in sorted(pairs)]
-    # Retain a single deterministic allocation per reachable pair of counts.
     paths: dict[tuple[int, int], tuple[int, ...]] = {(0, 0): ()}
     for group in groups:
         next_paths: dict[tuple[int, int], tuple[int, ...]] = {}
@@ -294,7 +298,7 @@ def prepare(
         sessions[session] = {
             "split": split,
             "speakers": pairs[session],
-            "steps": (len(stereo) - _TAIL) // _STEP,
+            "steps": step_count(len(stereo)),
             "playing_steps": write_channels(
                 session, stereo, raw / split, reverse
             ),
@@ -389,8 +393,7 @@ def repartition(raw: Path, destination: Path) -> dict[str, object]:
             files.contained_file(raw, f"{split}/{name}.npz") for name in names
         ]
     assignment = partition(pairs, reverse=reverse)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
-        staged = Path(scratch) / "raw"
+    with files.staged_directory(destination) as staged:
         for session, split in assignment.items():
             sessions[session]["split"] = split
             directory = staged / split
@@ -398,5 +401,4 @@ def repartition(raw: Path, destination: Path) -> dict[str, object]:
             for source in sources[session]:
                 (directory / source.name).hardlink_to(source)
         result = _publish(staged, sessions, pairs, assignment, reverse)
-        staged.rename(destination)
     return result

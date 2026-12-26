@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tarfile
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -16,6 +17,21 @@ from examples.turn_detection import extra_corpora
 from examples.turn_detection import prepare
 from examples.turn_detection import recording_pool
 from minifield_training.artifacts import files
+
+
+def test_staging_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the signed request and chained exception out of CLI errors."""
+    root = "/content/drive/MyDrive/Minifield/LFM-Turn-Detection"
+    monkeypatch.setattr("sys.argv", ["all_corpora", "--root", root])
+    monkeypatch.setattr(extra_corpora, "colab_client", mock.Mock())
+    monkeypatch.setattr(all_corpora, "importlib", mock.Mock())
+    monkeypatch.setattr(
+        all_corpora, "build", mock.Mock(side_effect=ConnectionError("private"))
+    )
+    with pytest.raises(RuntimeError, match="ConnectionError") as error:
+        all_corpora.main()
+    assert "private" not in str(error.value)
+    assert error.value.__suppress_context__
 
 
 def test_transitive_aliases() -> None:

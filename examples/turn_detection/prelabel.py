@@ -2,12 +2,9 @@
 
 import argparse
 import dataclasses
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
-import tempfile
 import time
 from typing import Any
 
@@ -62,10 +59,6 @@ def stream(
     return session
 
 
-def _digest(value: object) -> str:
-    return hashlib.sha256(json_io.canonical(value).encode()).hexdigest()
-
-
 def _validate(arrays: prepare.Arrays, size: int) -> None:
     fields = {"aggregated", "decoded", "ctx_chunk", "reset_prefix"}
     if set(arrays) != fields | {"logits", "reset_reason"}:
@@ -108,7 +101,7 @@ class Store:
         if folder.resolve() != root.resolve() / "datasets/all/prelabels":
             raise ValueError("Unsafe provisional cache")
         plan = files.contained_file(root, "datasets/all/plan.json")
-        return cls(folder, json_io.digest_file(plan), _digest(report))
+        return cls(folder, json_io.digest_file(plan), json_io.digest(report))
 
     def _entry(self, key: str) -> Path:
         path = self.folder / Path(key).stem
@@ -132,9 +125,7 @@ class Store:
         path = self._entry(key)
         if not path.exists():
             return None
-        receipt = json.loads(
-            files.contained_file(path, "receipt.json").read_bytes()
-        )
+        receipt = files.read_json(path, "receipt.json")
         digest = receipt.pop("sha256")
         if receipt != self._source(identity, row):
             raise ValueError("Prelabel provenance changed")
@@ -147,14 +138,12 @@ class Store:
         """Never place tentative labels in the final training inventory."""
         arrays = prepare.infer(engine, session)
         _validate(arrays, row["steps"])
-        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
-            entry = Path(tmp) / "entry"
+        with files.staged_directory(self._entry(session.key)) as entry:
             targets = entry / "targets.npz"
             prepare.save_session(targets, session.identity, arrays)
             receipt = self._source(session.identity, row)
             receipt["sha256"] = json_io.digest_file(targets)
             files.write_json(entry / "receipt.json", receipt)
-            entry.rename(self._entry(session.key))
 
 
 def _snapshot(pool: Path) -> tuple[Path, set[str] | None]:
@@ -177,7 +166,8 @@ def stage(root: Path, runtime: str, through_batch: int) -> None:
     pool = data / "all"
     lock = all_corpora.checked_plan(data)
     boundary, moved = _snapshot(pool)
-    batches = list(all_corpora.batches(lock, _digest(lock)))
+    plan_digest = json_io.digest(lock)
+    batches = list(all_corpora.batches(lock, plan_digest))
     if not 1 <= through_batch <= len(batches):
         raise ValueError("Invalid batch prefix")
     if boundary.exists():
@@ -186,9 +176,9 @@ def stage(root: Path, runtime: str, through_batch: int) -> None:
     held = recording_pool.holdouts(data)
     pin = expand_cache.teacher_pin(root, runtime)
     engine = teacher(root, pin, runtime)
-    identity = json_io.canonical([pin, runtime, "tpu-v1"])
+    identity = expand_cache.teacher_identity(pin, runtime)
     store = Store.open(root, engine.report)
-    if store.plan != _digest(lock):
+    if store.plan != plan_digest:
         raise ValueError("Changed intake plan")
     store.folder.mkdir(exist_ok=True)
     print("Teacher parity passed", flush=True)
@@ -199,11 +189,7 @@ def stage(root: Path, runtime: str, through_batch: int) -> None:
         if boundary.exists() or not directory.exists():
             print("Reached intake boundary", number, flush=True)
             return
-        path = files.contained_file(pool, f"staging/{batch}/batch.json")
-        receipt = json.loads(path.read_bytes())
-        if receipt["request"] != request:
-            raise ValueError("Changed intake batch")
-        rows = receipt["sessions"]
+        rows = all_corpora.read_batch(pool, batch, request)
         excluded = all_corpora.blocked(rows, held)
         for name in sorted(rows.keys() - excluded):
             row = rows[name]

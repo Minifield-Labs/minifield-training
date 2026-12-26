@@ -109,25 +109,24 @@ def _read(
         raise ValueError("Missing audio for archive members")
 
 
+def read_batch(pool: Path, name: str, request: Record) -> Record:
+    """Require the frozen source request before reusing staged sessions."""
+    receipt = files.read_json(pool, f"staging/{name}/batch.json")
+    if receipt["request"] != request:
+        raise ValueError("Changed intake batch")
+    return dict(receipt["sessions"])
+
+
 def _batch(
     api: Any, library: Any, dest: Path, request: Record, held: Record
 ) -> Record:
-    if dest.exists():
-        receipt = json.loads(
-            files.contained_file(dest, "batch.json").read_bytes()
-        )
-        if receipt["request"] != request:
-            raise ValueError("Batch identity changed")
-        return dict(receipt["sessions"])
     source = request["source"]
     rows: Record = {}
     pairs = {tuple(sorted(p)) for p in held.values()}
     with (
         tempfile.TemporaryDirectory() as temp,
-        tempfile.TemporaryDirectory(dir=dest.parent) as stage,
+        files.staged_directory(dest) as pending,
     ):
-        pending = Path(stage) / "complete"
-        pending.mkdir()
         local = Path(temp) / "converted"
         hub = extra_corpora.Hub(
             api, source, request["revision"], Path(temp), request["repo"]
@@ -153,7 +152,7 @@ def _batch(
                 "speakers": people,
                 "source": source,
                 "batch": dest.name,
-                "steps": (len(pcm) - 240) // 5120,
+                "steps": corpus.step_count(len(pcm)),
                 "source_rate": rate,
                 **recording_pool.fingerprint(pcm),
             }
@@ -170,7 +169,6 @@ def _batch(
         files.write_json(
             pending / "batch.json", {"request": request, "sessions": rows}
         )
-        pending.rename(dest)
     return rows
 
 
@@ -179,12 +177,8 @@ def _turn_exclusions(data: Path) -> Record:
     rows: Record = {}
     for folder in ("independent", "challenge"):
         base = data / folder
-        index = json.loads(
-            files.contained_file(base, "raw/manifest.json").read_bytes()
-        )
-        manifest = json.loads(
-            files.contained_file(base, "onsets/manifest.json").read_bytes()
-        )
+        index = files.read_json(base, "raw/manifest.json")
+        manifest = files.read_json(base, "onsets/manifest.json")
         for key, row in index["sessions"].items():
             if row["source"] != "turn":
                 continue
@@ -266,9 +260,7 @@ def _check_holdouts(sessions: Record, held: Record) -> None:
 
 def checked_plan(data: Path) -> Record:
     """Verify frozen source pins and exclusions without a network request."""
-    lock: Record = json.loads(
-        files.contained_file(data, "all/plan.json").read_bytes()
-    )
+    lock: Record = files.read_json(data, "all/plan.json")
     if lock != _identity(data, "all", lock["items"]["original"]):
         raise ValueError("Changed full training plan")
     return lock
@@ -377,9 +369,7 @@ def build(
     ):
         raise ValueError("Unsafe training destination")
     if (raw / "manifest.json").exists():
-        saved = json.loads(
-            files.contained_file(raw, "manifest.json").read_bytes()
-        )
+        saved = files.read_json(raw, "manifest.json")
         if any(saved[k] != v for k, v in identity.items()):
             raise ValueError("Changed corpus plan")
         _check_holdouts(saved["sessions"], held)
@@ -398,7 +388,12 @@ def build(
     for number, (name, request) in enumerate(requests, 1):
         if max_batches is not None and number > max_batches:
             return None
-        part = _batch(api, library, staging / name, request, held)
+        batch = staging / name
+        part = (
+            read_batch(dest, name, request)
+            if batch.exists()
+            else _batch(api, library, batch, request, held)
+        )
         if rows.keys() & part.keys():
             raise ValueError("Repeated source key across batches")
         rows.update(dict(sorted(part.items())))
@@ -436,8 +431,7 @@ def main() -> None:
             args.sources,
             args.max_batches,
         )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        # HTTP exceptions may include sensitive request data.
+    except Exception as exc:
         raise RuntimeError(
             f"Corpus staging failed ({type(exc).__name__})"
         ) from None

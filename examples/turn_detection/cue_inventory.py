@@ -33,14 +33,19 @@ def _track(read: Callable[[str], list[str]], name: str) -> list[str]:
         time.sleep(delay)
         try:
             return read(name)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
+        except Exception as exc:
             response = getattr(exc, "response", None)
-            if response is None or response.status_code != 429 or attempt == 3:
-                raise RuntimeError(
-                    f"Annotation request failed ({type(exc).__name__})"
-                ) from None
-            retry = str(response.headers.get("Retry-After", ""))
-            delay = max(1, int(retry)) if retry.isdecimal() else 300
+            if (
+                response is not None
+                and response.status_code == 429
+                and attempt < 3
+            ):
+                retry = str(response.headers.get("Retry-After", ""))
+                delay = max(1, int(retry)) if retry.isdecimal() else 300
+                continue
+            raise RuntimeError(
+                f"Annotation request failed ({type(exc).__name__})"
+            ) from None
     raise AssertionError("Exhausted annotation requests")
 
 

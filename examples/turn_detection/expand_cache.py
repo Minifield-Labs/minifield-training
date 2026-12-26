@@ -13,6 +13,11 @@ from minifield_training.artifacts import files
 from minifield_training.core import json_io
 
 
+def teacher_identity(pin: str, runtime: str) -> str:
+    """Bind original and supplementary caches to the same teacher recipe."""
+    return json_io.canonical([pin, runtime, "tpu-v1"])
+
+
 def teacher_pin(root: Path, runtime: str) -> str:
     """Match the requested runtime to the original training cache."""
     pin = (
@@ -23,9 +28,7 @@ def teacher_pin(root: Path, runtime: str) -> str:
     if not all(re.fullmatch("[0-9a-f]{64}", s) for s in (pin, runtime)):
         raise ValueError("Invalid manifest or runtime digest")
     labels = root / "teacher-labels"
-    manifest = json.loads(
-        files.contained_file(labels, "manifest.json").read_bytes()
-    )
+    manifest = files.read_json(labels, "manifest.json")
     key = next((k for k in sorted(manifest) if k.startswith("train/")), None)
     if not key:
         raise ValueError("Missing original teacher training sessions")
@@ -37,7 +40,7 @@ def teacher_pin(root: Path, runtime: str) -> str:
     if (
         version != "turn-v1"
         or name != key
-        or identity != json_io.canonical([pin, runtime, "tpu-v1"])
+        or identity != teacher_identity(pin, runtime)
     ):
         raise ValueError("Teacher pins differ from original training")
     return pin
@@ -67,13 +70,7 @@ def _counts(labels: Path, steps: int) -> None:
 def stage(root: Path, runtime: str, output: Path) -> None:
     """Resume expansion only, then verify and combine both cache modes."""
     extra = root / "datasets/expansion"
-    source, scratch = root.resolve(), output.resolve()
-    if (
-        output.is_symlink()
-        or scratch.is_relative_to(source)
-        or source.is_relative_to(scratch)
-    ):
-        raise ValueError("Use a separate scratch path")
+    source, _ = expansion.scratch_paths(root, output)
     for name in ("teacher-labels", "features", "upper", "full"):
         folder = extra / name
         if folder.resolve() != source / "datasets/expansion" / name or any(

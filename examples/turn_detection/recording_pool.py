@@ -68,7 +68,6 @@ def _links(rows: Record) -> dict[str, list[str]]:
         env /= np.linalg.norm(env)
         for size in range(len(env) - 2, len(env) + 3):
             for previous, other in lengths[size]:
-                # Small lags also catch a trim or padding in a derived edition.
                 if (
                     np.max(np.correlate(env, np.pad(other, 2), mode="valid"))
                     >= 0.90

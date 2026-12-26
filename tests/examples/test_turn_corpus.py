@@ -118,6 +118,20 @@ def test_connected_graph_keeps_each_microphone_private() -> None:
         corpus.partition({str(i): ("single", "common") for i in range(5)})
 
 
+def test_holdout_count_precedes_shared_speaker_cost() -> None:
+    """Keep both 10% targets even when a speaker spans all 3 splits."""
+    pairs = {
+        "a": ("a", "left"),
+        "b": ("b", "left"),
+        "c1": ("c", "left"),
+        "c2": ("c", "right"),
+    }
+    pairs.update({f"d{i}": ("d", "right") for i in range(6)})
+    split = corpus.partition(pairs)
+    assert {split["a"], split["b"]} == {"validation", "test"}
+    assert split["c1"] == split["c2"] == split["d0"] == "train"
+
+
 def test_repartition_minimizes_cross_role_overlap(tmp_path: Path) -> None:
     """Three linked triples can share just the playback-only speaker."""
     raw = tmp_path / "raw"

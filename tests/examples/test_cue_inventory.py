@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from examples.turn_detection import cue_inventory
@@ -97,6 +98,28 @@ def test_inventory_resume(
     assert all(
         b"transcript" not in p.read_bytes() for p in root.rglob("*.json")
     )
+
+
+@pytest.mark.parametrize("status, attempts", [(403, 1), (503, 1), (429, 4)])
+def test_inventory_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, attempts: int
+) -> None:
+    """Retry only throttling and redact the final transport error."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+
+    def read(_: str) -> list[str]:
+        response = httpx.Response(
+            status, request=httpx.Request("GET", "https://example.org/private")
+        )
+        response.raise_for_status()
+        return []
+
+    with pytest.raises(RuntimeError, match="HTTPStatusError") as error:
+        cue_inventory.scan(tmp_path, {"revision": "a" * 40}, ["a"], {"a"}, read)
+    assert "private" not in str(error.value)
+    assert error.value.__suppress_context__
+    assert sleeps == [0.7] + [300] * (attempts - 1)
 
 
 def test_inventory_backoff(

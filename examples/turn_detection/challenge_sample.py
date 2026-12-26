@@ -118,8 +118,7 @@ def freeze(
     """Verify the complete chain of pinned metadata before selection."""
     probe = files.contained_file(extra, "probe.json")
     source = files.contained_file(raw, "manifest.json")
-    holdout_path = files.contained_file(extra, "raw/manifest.json")
-    holdout = json.loads(holdout_path.read_bytes())
+    holdout = files.read_json(extra, "raw/manifest.json")
     summary = files.contained_file(extra, "inventory/summary.json")
     inventory = json.loads(summary.read_bytes())
     items = set(json.loads(probe.read_bytes())["turn"]["items"])
@@ -144,8 +143,7 @@ def freeze(
     }
     root = extra.parent / "challenge"
     if root.exists():
-        path = files.contained_file(root, "selection.json")
-        plan = json.loads(path.read_bytes())
+        plan = files.read_json(root, "selection.json")
         if (
             plan["identity"] != identity
             or json_io.digest_file(files.contained_file(root, "probe.json"))
@@ -167,12 +165,9 @@ def freeze(
                 key: record[key] for key in _STRATA
             }
     plan = {"identity": identity, **selection}
-    with tempfile.TemporaryDirectory(dir=root.parent) as temp:
-        staging = Path(temp) / "challenge"
-        staging.mkdir()
+    with files.staged_directory(root) as staging:
         (staging / "probe.json").write_bytes(probe.read_bytes())
         files.write_json(staging / "selection.json", plan)
-        staging.rename(root)
     return plan
 
 
@@ -184,8 +179,7 @@ def publish(
     selection_hash = json_io.digest_file(root / "selection.json")
     final = root / "raw"
     if final.exists():
-        path = files.contained_file(final, "manifest.json")
-        manifest = json.loads(path.read_bytes())
+        manifest = files.read_json(final, "manifest.json")
         if manifest["selection_sha256"] != selection_hash:
             raise ValueError("Wrong challenge manifest")
         return
@@ -218,8 +212,7 @@ def publish(
                     src = files.contained_file(directory, f"{stem}.npz")
                     src.replace(test / src.name)
                 files.write_json(receipt, {**row, **selected})
-        path = files.contained_file(pending, receipt.name)
-        row = json.loads(path.read_bytes())
+        row = files.read_json(pending, receipt.name)
         if row["item"] != item or any(row[k] != v for k, v in selected.items()):
             raise ValueError("Mismatched challenge receipt")
         sessions[name] = row

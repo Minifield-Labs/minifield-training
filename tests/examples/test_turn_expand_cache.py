@@ -113,6 +113,12 @@ def test_block_mismatches(tmp_path: Path) -> None:
         expand_cache.stage(root, "c" * 64, output)
     with pytest.raises(ValueError, match="scratch"):
         expand_cache.stage(root, _RUNTIME, root / "datasets/features")
+    with pytest.raises(ValueError, match="scratch"):
+        expand_cache.stage(root, _RUNTIME, tmp_path)
+    output.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(ValueError, match="scratch"):
+        expand_cache.stage(root, _RUNTIME, output)
+    output.unlink()
     extra = root / "datasets/expansion"
     extra.mkdir(parents=True)
     (extra / "teacher-labels").symlink_to(root / "teacher-labels")

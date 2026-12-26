@@ -203,8 +203,7 @@ def _collect(
 def _verify(
     directory: Path, expected: Record, blocked: _Exclusions, probe: Record
 ) -> Record:
-    path = files.contained_file(directory, "manifest.json")
-    manifest = json.loads(path.read_bytes())
+    manifest = files.read_json(directory, "manifest.json")
     rows = manifest["sessions"]
     if (
         any(manifest[k] != v for k, v in expected.items())
@@ -283,12 +282,23 @@ def _metadata(
     return metadata, probe, blocked
 
 
+def scratch_paths(root: Path, output: Path) -> tuple[Path, Path]:
+    """Reject overlap between resolved source and scratch trees."""
+    source, scratch = root.resolve(), output.resolve()
+    if (
+        output.is_symlink()
+        or scratch.is_relative_to(source)
+        or source.is_relative_to(scratch)
+    ):
+        raise ValueError("Use separate experiment and scratch directories")
+    return source, scratch
+
+
 def verify(root: Path) -> Record:
     """Recheck a published sample against all original and held-out IDs."""
     data = root / "datasets"
     dest = data / "expansion/raw"
-    path = files.contained_file(dest, "manifest.json")
-    index = json.loads(path.read_bytes())
+    index = files.read_json(dest, "manifest.json")
     metadata, probe, blocked = _metadata(
         data, index["split_counts"]["train"], index["seed"]
     )
@@ -305,8 +315,7 @@ def sample(
     if dest.exists():
         return _verify(dest, metadata, blocked, probe)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
-        stage = Path(scratch) / "raw"
+    with files.staged_directory(dest) as stage:
         result = _collect(
             api, soundfile, stage / "train", probe, blocked, count, seed
         )
@@ -315,7 +324,6 @@ def sample(
         )
         files.write_json(stage / "manifest.json", {**metadata, **result})
         manifest = _verify(stage, metadata, blocked, probe)
-        stage.rename(dest)
     return manifest
 
 

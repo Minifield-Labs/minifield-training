@@ -32,7 +32,9 @@ the training split.
 Repeat the command after a runtime restart. Completed stages with their
 manifests stay on Drive. A missing teacher parity report reruns the teacher
 loader. Both the original and expansion inventories are checked again
-when rebuilding or reusing scratch.
+when rebuilding or reusing scratch. Both the driver and the combined
+cache builder reject a symlink destination or any overlap between the
+resolved experiment and scratch directories.
 
 The final line counts teacher argmax and decoded states in ID order 0
 through 7 across both perspectives of the new training conversations.
