@@ -33,8 +33,12 @@ def load_frozen(
     *,
     prefixes: tuple[str, ...],
     dtype: types.DType = jnp.bfloat16,
+    retain: bool = True,
 ) -> types.Parameters:
-    """Verify a pinned BF16 model and read only the selected components."""
+    """Check a pinned BF16 source and load the selected components.
+
+    With retain=False, run the same checks and return an empty mapping.
+    """
     _verify_metadata(directory, source)
     return tensors.load_frozen(
         directory / "model.safetensors",
@@ -42,6 +46,7 @@ def load_frozen(
         prefixes=prefixes,
         sha256=source.weights_sha256,
         dtype=dtype,
+        retain=retain,
     )
 
 

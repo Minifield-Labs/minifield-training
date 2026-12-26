@@ -192,7 +192,7 @@ def load_export(
     )
     if manifest["metadata"] != _metadata(root, variant):
         raise ValueError("Wrong precision variant or selection")
-    cfg, layout, template = train_model.load(model, mode="full")
+    cfg, layout, template = train_model.full_template(model)
     return cfg, layout, compressed.load(directory, template, precision)
 
 

@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from safetensors import safe_open
 
 from examples.turn_detection import full_gradient
 from examples.turn_detection import full_state
@@ -16,6 +17,7 @@ from examples.turn_detection import train_full
 from examples.turn_detection import train_model
 from minifield_training.kernels import types
 from minifield_training.optimizers import adafactor
+from minifield_training.strategies import pretrained
 
 
 @pytest.mark.parametrize(
@@ -59,7 +61,32 @@ def test_split_gradient_matches_joint_backpropagation(bf16: bool) -> None:
         )
 
 
-def test_checked_resume_and_rejection(tmp_path: Path) -> None:
+def test_full_template(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify the release and trace its layout without retaining weights."""
+    _, layout, _ = train_model.tiny()
+    reads: list[object] = []
+
+    def verify(*_args: object, **kwargs: object) -> dict[str, jax.Array]:
+        reads.append(kwargs["retain"])
+        return {}
+
+    monkeypatch.setattr(pretrained, "load_frozen", verify)
+    monkeypatch.setattr(train_model, "template", lambda _: layout)
+    _, _, shapes = train_model.full_template(tmp_path)
+    assert reads == [False]
+    for leaf in shapes.values():
+        assert isinstance(leaf, jax.ShapeDtypeStruct)
+        assert leaf.dtype == jnp.bfloat16
+    query = "model.language_model.groups.0.self_attn.q_proj.weight"
+    assert shapes[query].shape == (5, 2048, 2048)
+    assert shapes["model.audio_projector.linear_1.weight"].shape == (2048, 768)
+    norm = "model.audio_encoder.lfm.embedding_norm.weight"
+    assert shapes[norm].shape == (768,)
+
+
+def test_checked_resume_and_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Resume exactly, including stochastic rounding and second moments."""
 
     def initial() -> adafactor.State:
@@ -76,12 +103,17 @@ def test_checked_resume_and_rejection(tmp_path: Path) -> None:
             123,
         )
 
+    monkeypatch.setattr(full_state, "_LIMIT", 16 * 32 * 2 + 16 * 4)
     state = update(initial(), 0)
     path = full_state.save(tmp_path, state, 1, "experiment")
     assert full_state.latest(tmp_path) == 1
+    with safe_open(path / "state-00000.safetensors", framework="flax") as shard:
+        assert set(shard.keys()) == {"params/matrix", "rows/matrix"}
     with pytest.raises(ValueError, match="identity"):
         full_state.restore(tmp_path, initial(), 1, "wrong")
-    loaded = full_state.restore(tmp_path, initial(), 1, "experiment")
+    loaded = full_state.restore(
+        tmp_path, jax.eval_shape(initial), 1, "experiment"
+    )
     for before, after in zip(update(state, 1), update(loaded, 1), strict=True):
         np.testing.assert_array_equal(before["matrix"], after["matrix"])
     (path / "state-00000.safetensors").write_bytes(b"wrong")

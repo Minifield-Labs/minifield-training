@@ -30,6 +30,11 @@ The BF16 baseline also uses that path, including the merged LoRA matrices.
 Small differences from earlier cached-feature evaluations can occur when
 the merge or the speech tower rounds values to BF16.
 
+When restoring a full winner or a precision export, the driver checks
+the live source hashes and verifies each requested BF16 tensor. It traces
+the packed layout with `jax.eval_shape` so only the restored model stays
+in memory. Adapter merges still load the base weights.
+
 Each variant has a `model/` directory with a manifest and packed weights.
 See the [storage format](compression.md) for coverage and encoding details.
 The variant's `summary.json` records the complete model directory size,

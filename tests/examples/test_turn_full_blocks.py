@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from examples.turn_detection import compressed
 from examples.turn_detection import full_blocks
 from examples.turn_detection import full_gradient
 from examples.turn_detection import full_state
@@ -273,6 +274,14 @@ def test_periodic_resume(
 
     run("continuous", 6, 2)
     run("resumed", 3, 2)
+    monkeypatch.setattr(
+        train_model, "load", lambda *a, **k: pytest.fail("Reloaded base")
+    )
+    monkeypatch.setattr(
+        train_model,
+        "full_template",
+        lambda _: (cfg, layout, jax.eval_shape(initial)),
+    )
     run("resumed", 3, 4)
     saved = tmp_path / "resumed/checkpoints"
     assert sorted(p.name for p in saved.glob("step-*")) == [
@@ -292,6 +301,16 @@ def test_periodic_resume(
         assert a.keys() == b.keys()
         for key in a:
             np.testing.assert_array_equal(a[key], b[key])
+    files.write_json(
+        tmp_path / "resumed/selected.json",
+        {
+            "identity": identity,
+            "selected_step": 6,
+            "checkpoint": "checkpoints/step-00000006",
+        },
+    )
+    _, _, winner = compressed.load_winner("full", saved.parent, tmp_path)
+    np.testing.assert_array_equal(winner["matrix"], states[0].params["matrix"])
     rates = []
     for name in ("continuous", "resumed"):
         lines = (tmp_path / name / "events.jsonl").read_text().splitlines()

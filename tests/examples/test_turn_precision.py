@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -164,8 +165,9 @@ def test_replay_uses_stored_weights(
         "format": "minifield.turn-precision/1",
     }
     compressed.save(tmp_path / "int8/model", base, "int8", source)
+    shapes = jax.eval_shape(lambda: base)
     monkeypatch.setattr(
-        train_model, "load", lambda *args, **kwargs: (cfg, layout, base)
+        train_model, "full_template", lambda _: (cfg, layout, shapes)
     )
     _, _, restored = precision.load_export(tmp_path, tmp_path, "int8")
     assert any(not np.array_equal(v, base[k]) for k, v in restored.items())

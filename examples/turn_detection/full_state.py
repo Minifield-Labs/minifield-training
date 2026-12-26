@@ -46,12 +46,13 @@ def _shards(state: adafactor.State) -> dict[str, types.Parameters]:
     size = 0
     for group, leaves in _groups(state).items():
         for name, leaf in sorted(leaves.items()):
-            if not current or size + leaf.nbytes > _LIMIT:
+            nbytes = leaf.size * leaf.dtype.itemsize
+            if not current or size + nbytes > _LIMIT:
                 current = {}
                 shards[f"state-{len(shards):05d}.safetensors"] = current
                 size = 0
             current[f"{group}/{name}"] = leaf
-            size += leaf.nbytes
+            size += nbytes
     return shards
 
 

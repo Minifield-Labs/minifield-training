@@ -297,7 +297,14 @@ def run(
     ):
         raise ValueError("Human selection requires validation annotations")
 
-    cfg, layout, initial = load()
+    step = full_state.latest(output / "checkpoints")
+    if step and not smoke and model is not None:
+        cfg, layout, shapes = train_model.full_template(model)
+        template = jax.eval_shape(adafactor.initialize, shapes)
+        initial = None
+    else:
+        cfg, layout, initial = load()
+        template = jax.eval_shape(adafactor.initialize, initial)
     batches = train_data.batches(
         rows, steps + context, 8 if smoke else 768, mode="full"
     )
@@ -352,24 +359,25 @@ def run(
         blocks,
         checkpoint_every,
     )
-    state = adafactor.initialize(initial)
-    del initial
-    step = full_state.latest(plan.root)
     if step:
-        state = full_state.restore(plan.root, state, step, plan.identity)
+        state = full_state.restore(plan.root, template, step, plan.identity)
+    else:
+        assert initial is not None
+        state = adafactor.initialize(initial)
+    del initial
     best = _fit(plan, state, step, max_steps)
     del state
     if best is None:
         return None
-    _, _, original = load()
-    if not (evaluator.directory / "base-validation.json").exists():
-        plan.score(original, "base-validation", "validation")
-    if test or smoke:
-        plan.score(original, "base-test", "test")
-    selected = full_state.restore(
-        plan.root, adafactor.initialize(original), best, identity
-    )
-    del original
+    validate = not (evaluator.directory / "base-validation.json").exists()
+    if validate or test or smoke:
+        _, _, original = load()
+        if validate:
+            plan.score(original, "base-validation", "validation")
+        if test or smoke:
+            plan.score(original, "base-test", "test")
+        del original
+    selected = full_state.restore(plan.root, template, best, identity)
     if test or smoke:
         plan.score(selected.params, "adapted-test", "test")
     path = plan.root / f"step-{best:08d}"

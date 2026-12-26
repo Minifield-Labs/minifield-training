@@ -174,6 +174,9 @@ def test_pinned_frozen_subtree(tmp_path: Path) -> None:
             assert value.dtype == dtype
             assert value.shape == subset[name]
             np.testing.assert_array_equal(value, np.ones(value.shape))
+    assert not pretrained.load_frozen(
+        tmp_path, source, subset, prefixes=("tower.",), retain=False
+    )
     with pytest.raises(ValueError, match="inventory"):
         pretrained.load_frozen(
             tmp_path, source, {"tower.a": (3, 2)}, prefixes=("tower.",)
@@ -188,3 +191,16 @@ def test_pinned_frozen_subtree(tmp_path: Path) -> None:
     weights.write_bytes(b"wrong release")
     with pytest.raises(ValueError, match="SHA-256"):
         pretrained.load_frozen(tmp_path, source, subset, prefixes=("tower.",))
+    with pytest.raises(ValueError, match="SHA-256"):
+        pretrained.load_frozen(
+            tmp_path, source, subset, prefixes=("tower.",), retain=False
+        )
+    save_file({"tower.a": np.array([np.nan], jax.numpy.bfloat16)}, str(weights))
+    with pytest.raises(ValueError, match="Non-finite"):
+        tensors.load_frozen(
+            weights,
+            {"tower.a": (1,)},
+            sha256=hashlib.sha256(weights.read_bytes()).hexdigest(),
+            prefixes=("tower.",),
+            retain=False,
+        )

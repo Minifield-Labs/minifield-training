@@ -23,8 +23,12 @@ def load_frozen(
     sha256: str,
     prefixes: tuple[str, ...],
     dtype: types.DType = jnp.bfloat16,
+    retain: bool = True,
 ) -> types.Parameters:
-    """Read complete named BF16 subtrees without decoding other branches."""
+    """Check complete BF16 subtrees and return their requested values.
+
+    With retain=False, verify each selected tensor and return an empty mapping.
+    """
     if not shapes or not prefixes or not all(prefixes):
         raise ValueError("Expected a nonempty frozen inventory and prefixes")
     if dtype not in (jnp.float32, jnp.bfloat16):
@@ -44,7 +48,9 @@ def load_frozen(
                 raise ValueError(f"Expected BF16 tensor {name} with {shape}")
             if not np.isfinite(np.asarray(value)).all():
                 raise ValueError(f"Non-finite pretrained tensor: {name}")
-            result[name] = value.astype(dtype)
+            if retain:
+                result[name] = value.astype(dtype)
+            del value
     return result
 
 

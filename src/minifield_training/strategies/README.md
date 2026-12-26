@@ -116,4 +116,7 @@ checks the pinned config, tokenizer and model hashes, then loads a complete
 subset of a BF16 checkpoint for adapter training. The caller supplies
 model-owned shapes and component prefixes. The return value is a flat
 parameter mapping, with optional `dtype=jnp.float32` for parity studies.
-The d1-Omni experiment omits the vision and audio generation towers.
+With `retain=False`, the loader checks the same files and tensors and
+returns an empty mapping. The d1-Omni experiment uses this option when
+it only needs the layout for restore. It omits the vision and audio
+generation towers.

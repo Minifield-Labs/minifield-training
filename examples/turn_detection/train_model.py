@@ -163,11 +163,9 @@ def forward(
     )
 
 
-def load(
-    directory: Path, *, mode: str = "lora"
-) -> tuple[text.Config, Template, types.Parameters]:
-    """Load the checkpoint components required by this training mode."""
-    cfg = text.Config()
+def _inventory(
+    cfg: text.Config, mode: str
+) -> tuple[dict[str, tuple[int, ...]], tuple[str, ...]]:
     shapes = text.shapes(cfg) | audio.projector_shapes()
     prefixes: tuple[str, ...] = (
         "model.language_model.",
@@ -181,6 +179,35 @@ def load(
         prefixes += ("model.audio_encoder.",)
     elif mode != "lora":
         raise ValueError(f"Unknown training mode: {mode}")
+    return shapes, prefixes
+
+
+def full_template(
+    directory: Path,
+) -> tuple[text.Config, Template, dict[str, jax.ShapeDtypeStruct]]:
+    """Verify the source and trace the packed layout without retaining it."""
+    cfg = text.Config()
+    shapes, prefixes = _inventory(cfg, "full")
+    loading.load_frozen(
+        directory, pretrained.BASE, shapes, prefixes=prefixes, retain=False
+    )
+
+    def packed() -> types.Parameters:
+        flat = {
+            name: jnp.empty(shape, jnp.bfloat16)
+            for name, shape in shapes.items()
+        }
+        return text.pack(cfg, flat)
+
+    return cfg, template(directory), jax.eval_shape(packed)
+
+
+def load(
+    directory: Path, *, mode: str = "lora"
+) -> tuple[text.Config, Template, types.Parameters]:
+    """Load the checkpoint components required by this training mode."""
+    cfg = text.Config()
+    shapes, prefixes = _inventory(cfg, mode)
     weights = loading.load_frozen(
         directory, pretrained.BASE, shapes, prefixes=prefixes
     )

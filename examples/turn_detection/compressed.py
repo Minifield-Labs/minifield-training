@@ -1,5 +1,6 @@
 """Turn-model precision exports, adapter merging and INT4 training views."""
 
+from collections.abc import Mapping
 import dataclasses
 import functools
 import hashlib
@@ -211,7 +212,10 @@ def load_winner(
         "source"
     ] != dataclasses.asdict(pretrained.BASE):
         raise ValueError("Invalid mode or d1 source")
-    cfg, layout, base = train_model.load(model, mode="full")
+    if mode == "full":
+        cfg, layout, shapes = train_model.full_template(model)
+    else:
+        cfg, layout, base = train_model.load(model, mode="full")
     if json_io.canonical(recipe["template"]) != json_io.canonical(
         dataclasses.asdict(layout)
     ) or recipe["states"] != list(train_model.STATES):
@@ -231,7 +235,10 @@ def load_winner(
         ):
             raise ValueError("Wrong selected checkpoint")
         weights = full_state.restore(
-            run / "checkpoints", adafactor.initialize(base), step, identity
+            run / "checkpoints",
+            jax.eval_shape(adafactor.initialize, shapes),
+            step,
+            identity,
         ).params
     else:
         factors, alpha = load_adapter(mode, run)
@@ -244,7 +251,7 @@ def load_winner(
 
 
 def _layout(
-    params: types.Parameters, precision: str
+    params: Mapping[str, jax.Array | jax.ShapeDtypeStruct], precision: str
 ) -> tuple[dict[str, list[str]], dict[str, int]]:
     """Derive shard membership and byte counts independently of the archive."""
     if not params or precision not in _MODES:
@@ -341,7 +348,9 @@ def save(
 
 
 def load(
-    root: Path, template: types.Parameters, precision: str
+    root: Path,
+    template: Mapping[str, jax.Array | jax.ShapeDtypeStruct],
+    precision: str,
 ) -> types.Parameters:
     """Verify each byte stream and decode the supplied model layout to BF16."""
     path = files.contained_file(root, "manifest.json")

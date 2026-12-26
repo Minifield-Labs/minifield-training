@@ -50,7 +50,11 @@ An interruption between saves replays the pending updates.
 `selected.json` records the best validation step, its path relative to
 the run and its run identity. Ties favor the earlier epoch. Training
 stops after 2 epochs without improvement. `full_state.restore` accepts
-the checkpoint root, an initialized state template, step and identity.
+the checkpoint root, a state template, step and identity. On resume,
+`train_model.full_template` verifies the pinned source one tensor at a
+time. JAX traces the release packing and Adafactor initialization to
+derive shard membership, shapes and dtypes. Selection reuses that layout
+after training and loads the original weights only for base scoring.
 The returned `params` mapping uses the same stacked language tensors as
 `train_model.load(..., mode="full")`. Use `train_model.full_forward(..., scan=True)`
 for native E validation and test replay. This matches the 5 groups of 3
