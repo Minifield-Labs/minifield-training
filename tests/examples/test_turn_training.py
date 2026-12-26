@@ -81,9 +81,8 @@ def test_resume_and_export(tmp_path: Path, mode: str) -> None:
     assert "human_student/macro_f1" not in metrics
     final, cursor = run.restore(tmp_path / "checkpoints" / "step-00000002")
     assert cursor.next_batch == int(final["step"]) == 2
-    result = json.loads(
-        (tmp_path / "adapter" / "config.json").read_text(encoding="utf-8")
-    )
+    config = tmp_path / "adapter/config.json"
+    result = json.loads(config.read_bytes())
     assert result["step"] == 2
     with np.load(tmp_path / "evaluations" / "adapted-test.npz") as data:
         np.testing.assert_array_equal(data["sessions"], ["test"])
@@ -105,6 +104,11 @@ def test_resume_and_export(tmp_path: Path, mode: str) -> None:
     for group in ("params", "m", "v"):
         for key, value in final[group].items():
             np.testing.assert_array_equal(value, exact[group][key])
+    assert train.train(run) == config.parent
+    for change in ({"step": 1}, {"step": 2.0}, {"alpha": 8}):
+        config.write_text(json.dumps(result | change), encoding="utf-8")
+        with pytest.raises(ValueError, match="Adapter metadata"):
+            train.train(run)
 
 
 def test_human_selection_requires_opt_in_and_annotations(

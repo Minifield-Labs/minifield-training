@@ -116,6 +116,16 @@ def test_checked_resume_and_rejection(
     )
     for before, after in zip(update(state, 1), update(loaded, 1), strict=True):
         np.testing.assert_array_equal(before["matrix"], after["matrix"])
+    manifest = path / "manifest.json"
+    original = manifest.read_bytes()
+    for invalid in (True, 1.0):
+        manifest.write_text(
+            json.dumps(json.loads(original) | {"step": invalid}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="cursor"):
+            full_state.restore(tmp_path, initial(), 1, "experiment")
+    manifest.write_bytes(original)
     (path / "state-00000.safetensors").write_bytes(b"wrong")
     with pytest.raises(ValueError, match="SHA-256"):
         full_state.restore(tmp_path, initial(), 1, "experiment")

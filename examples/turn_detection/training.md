@@ -69,8 +69,10 @@ optimizer, source and cache identity. Epoch validation selects the highest
 teacher agreement macro F1. Choose `--select-human` at run creation to use
 human validation macro F1. Check label coverage before opting in. The setting
 is part of the run identity. A missing validation label set rejects that mode.
-Two consecutive epochs without improvement stop training. The selected epoch
-is exported to `adapter/` and reloaded for exact tensor verification.
+Two consecutive epochs without improvement stop training. The trainer
+exports the selected epoch to `adapter/`. For new and existing exports,
+it checks the run metadata and selected step before loading the weights,
+then compares every tensor with the selected checkpoint.
 After comparing candidates on validation, rerun the chosen command with
 `--test` to score the held-out sessions. Synthetic smoke runs always exercise
 the full evaluation path.

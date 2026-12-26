@@ -406,12 +406,13 @@ def _export(run: Run, best: int, test: bool) -> Path:
     if cursor.next_batch != best:
         raise ValueError("Selected checkpoint cursor mismatch")
     directory = run.output / "adapter"
+    metadata = {**run.metadata, "step": best}
     if not directory.exists():
         bundle.save(
             directory,
             current["params"],
             run.inventory,
-            metadata={**run.metadata, "step": best},
+            metadata=metadata,
             assets={},
             source_model="synthetic"
             if run.settings.smoke
@@ -420,9 +421,16 @@ def _export(run: Run, best: int, test: bool) -> Path:
             if run.settings.smoke
             else pretrained.BASE.revision,
         )
-    restored = bundle.load_parameters(
+
+    def admit(config: dict[str, object]) -> parameters.FullParameterInventory:
+        expected = {**metadata, "files": config["files"]}
+        if json_io.canonical(config) != json_io.canonical(expected):
+            raise ValueError("Adapter metadata mismatch for selected step")
+        return run.inventory
+
+    _, restored = bundle.load(
         directory,
-        run.inventory,
+        inventory=admit,
         expected_files=frozenset(("model.safetensors",)),
     )
     for key, value in restored.items():

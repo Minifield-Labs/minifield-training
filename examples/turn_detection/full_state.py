@@ -96,6 +96,8 @@ def restore(
     if (
         manifest["format"] != _FORMAT
         or manifest["identity"] != identity
+        or not isinstance(manifest["step"], int)
+        or isinstance(manifest["step"], bool)
         or manifest["step"] != step
         or hashes.keys() != shards.keys()
     ):
