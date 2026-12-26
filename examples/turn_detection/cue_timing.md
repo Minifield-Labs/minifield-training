@@ -11,7 +11,9 @@ The default run reads all 10 comparison `external.npz` and challenge
 `test.npz` files. For a subset add `--cohort independent` or
 `--cohort challenge` and repeat `--variant B` with each desired variant.
 Results go to `evaluations/cue-timing/<cohort>/all.json` or a separate
-file named for the requested variants. Registered metrics remain unchanged.
+file named for the requested variants. Each primary trace must still match
+its checkpoint descriptor and the saved [comparison](paired_external.md)
+or [challenge](challenge.md) inputs. Registered metrics remain unchanged.
 
 Request the frozen tuning finalist explicitly. This example pairs its
 native and INT4 QAT exports with B on both cohorts.
@@ -28,7 +30,10 @@ The two traces there are `independent.npz` and `challenge.npz`. The
 primary deadline and matching rules are shared across all models.
 Explicit requests write a separate result and leave `all.json` intact.
 For a [named full run](all_eval.md), use `--variant "full-all-$ALL_RUN"`
-after its evaluation receipt has been published.
+after its evaluation receipt has been published. Requests including a
+named full run write `variants-<sha256>.json`. The digest covers the sorted
+list of distinct variant names encoded as compact UTF-8 JSON. This keeps
+hyphens inside a run name distinct from boundaries between names.
 
 ## Scoring
 

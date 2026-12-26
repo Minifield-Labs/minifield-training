@@ -92,8 +92,8 @@ def test_full_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reuse the original external and annotated timelines under a new name."""
-    challenge = cue_test.sample(tmp_path, "challenge")
     paired_test.fixtures(tmp_path)
+    challenge = cue_test.sample(tmp_path, "challenge")
     base = tmp_path / "evaluations/comparison/E/external.npz"
     before = json_io.digest_file(base)
     external = tmp_path / "evaluations/tuning/finalist/native/independent.npz"

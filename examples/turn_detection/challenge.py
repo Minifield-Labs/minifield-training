@@ -145,10 +145,12 @@ def measure(trace: Path, data: Path) -> Data:
     return {"bootstrap": policy, "groups": groups}
 
 
-def _read(root: Path, variant: str) -> Data:
+def read(root: Path, variant: str) -> Data:
+    """Verify current comparison inputs and the published challenge files."""
+    inputs = _inputs(root, variant)
     folder = root / "evaluations/challenge" / variant
     stored = files.read_json(folder, "metrics.json")
-    if stored["inputs"] != _inputs(root, variant):
+    if stored["inputs"] != inputs:
         raise ValueError("Challenge inputs changed")
     for key in ("test.npz", "test.json"):
         if (
@@ -166,7 +168,7 @@ def run(root: Path, variant: str, *, platform: str | None = None) -> Data:
     parent = root / "evaluations/challenge"
     destination = parent / variant
     if destination.exists():
-        return _read(root, variant)
+        return read(root, variant)
     inputs = _inputs(root, variant)
     if platform is not None:
         training_run.require_devices(1, platform)
@@ -204,7 +206,7 @@ def summary(root: Path) -> list[str]:
     """Recheck each saved result and build short notebook display blocks."""
     rows = {}
     for name in VARIANTS:
-        stored = _read(root, name)
+        stored = read(root, name)
         checked = measure(
             root / "evaluations/challenge" / name / "test.npz",
             root / "datasets/challenge",

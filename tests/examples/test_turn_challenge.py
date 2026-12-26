@@ -169,7 +169,7 @@ def test_challenge_resume(
         other = json.loads((folder / "metrics.json").read_bytes())
         other["groups"]["Pooled"]["teacher_hits"] += 1
         patch.setattr(
-            challenge, "_read", lambda _, name: report if name == "A" else other
+            challenge, "read", lambda _, name: report if name == "A" else other
         )
         patch.setattr(
             challenge,

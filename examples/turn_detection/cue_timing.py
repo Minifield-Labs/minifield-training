@@ -9,9 +9,11 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from examples.turn_detection import challenge
 from examples.turn_detection import compare_runs
 from examples.turn_detection import cue_inventory
 from examples.turn_detection import independent
+from examples.turn_detection import paired_external
 from examples.turn_detection import teacher_trace
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
@@ -245,21 +247,15 @@ def _score(
 
 
 def _verified_trace(root: Path, cohort: str, name: str) -> tuple[Path, str]:
-    if name in independent.FINALISTS or independent.FULL.fullmatch(name):
+    if cohort == "independent":
+        path = paired_external.verified_path(root, name)
+    elif name in compare_runs.VARIANTS:
+        stored = challenge.read(root, name)
+        path = root / "evaluations/challenge" / name / "test.npz"
+        return path, stored["sha256"]["test.npz"]
+    else:
         path = independent.supplemental_trace(root, name, cohort)
-        return path, json_io.digest_file(path)
-    folder, filename, key = (
-        ("comparison", "external.npz", "external")
-        if cohort == "independent"
-        else ("challenge", "test.npz", "test.npz")
-    )
-    source = root / "evaluations" / folder / name
-    path = files.contained_file(source, filename)
-    digest = json_io.digest_file(path)
-    metrics = files.read_json(source, "metrics.json")
-    if digest != metrics["sha256"][key]:
-        raise ValueError("Trace digest changed")
-    return path, digest
+    return path, json_io.digest_file(path)
 
 
 def measure(root: Path, cohort: str, variants: list[str]) -> Record:
@@ -323,11 +319,13 @@ def main() -> None:
         if args.variant
         else list(compare_runs.VARIANTS)
     )
+    stem = "-".join(variants) if args.variant else "all"
+    if any(independent.FULL.fullmatch(name) for name in variants):
+        stem = "variants-" + json_io.digest(variants)
     for cohort in ([args.cohort] if args.cohort else _COHORTS):
         result = measure(args.root, cohort, variants)
         dest = args.root / "evaluations/cue-timing" / cohort
         dest.mkdir(exist_ok=True, parents=True)
-        stem = "-".join(variants) if args.variant else "all"
         files.write_json(dest / f"{stem}.json", result)
         for name, groups in result["scores"].items():
             print(

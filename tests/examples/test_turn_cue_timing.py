@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import pytest
 
+from examples.turn_detection import compare_runs
 from examples.turn_detection import cue_inventory
 from examples.turn_detection import cue_timing
 from minifield_training.artifacts import files
@@ -62,7 +63,7 @@ def sample(root: Path, cohort: str) -> Path:
     """Publish a short annotated timeline for either diagnostic cohort."""
     data = root / "datasets" / cohort
     for sub in ("raw", "teacher-labels/test", "onsets"):
-        (data / sub).mkdir(parents=True)
+        (data / sub).mkdir(parents=True, exist_ok=True)
     kinds = tuple(cue_inventory.TARGETS)
     names = [f"turn-{i:024x}" for i in range(4)]
     sessions = names + [k + "--1" for k in names]
@@ -70,7 +71,24 @@ def sample(root: Path, cohort: str) -> Path:
         name: {"stratum": "competitive" if i < 2 else "cooperative"}
         for i, name in enumerate(names)
     }
-    files.write_json(data / "raw/manifest.json", {"sessions": rows})
+    raw_manifest: dict[str, object] = {"sessions": rows}
+    datasets = root / "datasets"
+    teacher = datasets / "independent/teacher-labels/manifest.json"
+    if cohort == "challenge":
+        excluded = datasets / "raw/manifest.json"
+        original = datasets / "independent/raw/manifest.json"
+        for path in (excluded, original, teacher, data / "full/manifest.json"):
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                files.write_json(path, {})
+        identity = {
+            "excluded_sha256": json_io.digest_file(excluded),
+            "raw_sha256": json_io.digest_file(original),
+        }
+        plan = data / "selection.json"
+        files.write_json(plan, {"identity": identity})
+        raw_manifest["selection_sha256"] = json_io.digest_file(plan)
+    files.write_json(data / "raw/manifest.json", raw_manifest)
     cues = {}
     hashes = {}
     raw = np.eye(8, dtype=np.float32)[[1, 3, 1, 1, 1, 4, 4]]
@@ -95,11 +113,9 @@ def sample(root: Path, cohort: str) -> Path:
             "labels_sha256": json_io.digest_file(data / "onsets/labels.json"),
         },
     )
-    independent = cohort == "independent"
-    folder = "comparison" if independent else "challenge"
-    output = root / "evaluations" / folder / "B"
-    output.mkdir(parents=True)
-    trace = output / ("external.npz" if independent else "test.npz")
+    output = root / "evaluations/comparison/B"
+    output.mkdir(parents=True, exist_ok=True)
+    trace = output / "external.npz"
     student = np.eye(8, dtype=np.float32)[[4, 3, 0, 1, 1, 1, 4]]
     np.savez(
         trace,
@@ -110,10 +126,50 @@ def sample(root: Path, cohort: str) -> Path:
         teacher_logits=np.tile(raw, (8, 1)),
         student_logits=np.tile(student, (8, 1)),
     )
-    key = "external" if independent else "test.npz"
+    _, descriptor, _ = compare_runs.inputs(root, "B")
+    descriptor.parent.mkdir(parents=True)
+    files.write_json(descriptor, {})
+    digest = json_io.digest_file(trace)
+    source = compare_runs.source_identity(root, "B", descriptor)
+    metrics = output / "metrics.json"
     files.write_json(
-        output / "metrics.json", {"sha256": {key: json_io.digest_file(trace)}}
+        metrics,
+        {
+            "variant": "B",
+            "source": source,
+            "paths": {"external": trace.relative_to(root).as_posix()},
+            "sha256": {"external": digest},
+            "decoded_trace_sha256": digest,
+            "decoded_manifest_sha256": json_io.digest_file(teacher),
+            "independent_decoded": {"steps": 56},
+        },
     )
+    if cohort == "challenge":
+        report = output.parent / "report.md"
+        report.touch()
+        output = root / "evaluations/challenge/B"
+        output.mkdir(parents=True, exist_ok=True)
+        trace = shutil.copyfile(trace, output / "test.npz")
+        files.write_json(output / "test.json", {})
+        files.write_json(
+            output / "metrics.json",
+            {
+                "inputs": {
+                    "format": "minifield.turn-challenge-score/1",
+                    "source": source,
+                    "comparison_sha256": json_io.digest_file(metrics),
+                    "report_sha256": json_io.digest_file(report),
+                    "manifests": {
+                        k: json_io.digest_file(data / k / "manifest.json")
+                        for k in ("full", "onsets", "teacher-labels")
+                    },
+                },
+                "sha256": {
+                    "test.npz": digest,
+                    "test.json": json_io.digest_file(output / "test.json"),
+                },
+            },
+        )
     return trace
 
 
@@ -150,8 +206,19 @@ def test_paired_deadlines(tmp_path: Path, cohort: str) -> None:
     competitive, _, _, continuer = cue_inventory.TARGETS
     assert scores["B"][competitive]["paired"]["raw"]["ci95_at_3"] is None
     assert scores["B"][continuer]["paired"]["raw"]["delta_at_3"] is None
+    payload = path.read_bytes()
     path.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="digest"):
+    with pytest.raises(ValueError, match="trace changed"):
+        cue_timing.measure(tmp_path, cohort, ["B"])
+    path.write_bytes(payload)
+    if cohort == "challenge":
+        (tmp_path / "evaluations/comparison/report.md").write_bytes(b"changed")
+        reason = "Challenge inputs changed"
+    else:
+        _, descriptor, _ = compare_runs.inputs(tmp_path, "B")
+        files.write_json(descriptor, {"step": 2})
+        reason = "Comparison source changed"
+    with pytest.raises(ValueError, match=reason):
         cue_timing.measure(tmp_path, cohort, ["B"])
 
 
@@ -176,10 +243,16 @@ def test_explicit_finalists(
     ]
     variants = ["B"]
     base = tmp_path / "evaluations/tuning/finalist"
-    for variant in ("native", "bf16", "int4", "qat-int4"):
+    with np.load(reference, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    hashes = {"B": json_io.digest_file(reference)}
+    for i, variant in enumerate(("native", "bf16", "int4", "qat-int4"), 1):
         folder = base / variant
         folder.mkdir(parents=True)
-        shutil.copyfile(reference, folder / f"{cohort}.npz")
+        trace = folder / f"{cohort}.npz"
+        arrays["student_logits"][(i - 1) * 7] = np.eye(8)[3]
+        np.savez(trace, **arrays)
+        hashes["finalist-" + variant] = json_io.digest_file(trace)
         paired_test.publish_finalist(tmp_path, folder)
         variants.append("finalist-" + variant)
         args.extend(["--variant", variants[-1]])
@@ -189,12 +262,32 @@ def test_explicit_finalists(
     report = json.loads(
         (destination / ("-".join(sorted(variants)) + ".json")).read_bytes()
     )
-    assert set(report["trace_sha256"]) == set(variants)
-    for name in variants[1:]:
-        assert report["scores"][name] == report["scores"]["B"]
+    assert report["trace_sha256"] == hashes
+    for hits, name in enumerate(variants):
+        assert report["scores"][name]["all"]["correct"][0] == hits
     receipt = base / "bf16/receipt.json"
     recorded = json.loads(receipt.read_bytes())
     del recorded["files"]["challenge.json"]
     files.write_json(receipt, recorded)
     with pytest.raises(ValueError, match="inventory"):
         cue_timing.measure(tmp_path, cohort, ["finalist-bf16"])
+
+
+def test_named_run_filenames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One hyphenated name and a pair must keep separate bounded reports."""
+    monkeypatch.setattr(
+        cue_timing, "measure", lambda *args: {"scores": {}, "names": args[-1]}
+    )
+    args = ["cue_timing", "--root", str(tmp_path), "--cohort", "challenge"]
+    pair = ["full-all-x", "full-all-y"]
+    long_names = ["full-all-" + c * 64 for c in "abcd"]
+    for names in (pair, ["-".join(pair)], long_names):
+        flags = [arg for name in names for arg in ("--variant", name)]
+        monkeypatch.setattr(sys, "argv", args + flags)
+        cue_timing.main()
+        folder = tmp_path / "evaluations/cue-timing/challenge"
+        path = folder / f"variants-{json_io.digest(names)}.json"
+        assert json.loads(path.read_bytes())["names"] == names
+    assert len(list(folder.glob("*.json"))) == 3

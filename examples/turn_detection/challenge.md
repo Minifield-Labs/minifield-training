@@ -25,6 +25,9 @@ The original teacher logits must match the decoded cache per recording.
 Each completed run atomically publishes `test.npz`, `test.json` and
 `metrics.json` in `evaluations/challenge/<variant>/`. Repeating the command
 verifies hashes and reuses the completed run without requesting a device.
+`challenge.read(root, variant)` checks the original comparison, selection,
+cache manifests and both test files before returning the saved metrics.
+[Cue timing](cue_timing.md) uses the same checks.
 Each cue must belong to its own perspective and every labelled step must
 have exactly 1 cue. Summary tables require the same denominator, recording
 count and teacher hit totals across all variants. `challenge.summary(root)`
