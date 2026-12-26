@@ -55,6 +55,8 @@ the checkpoint root, a state template, step and identity. On resume,
 time. JAX traces the release packing and Adafactor initialization to
 derive shard membership, shapes and dtypes. Selection reuses that layout
 after training and loads the original weights only for base scoring.
+The trainer verifies the selected snapshot in full and releases its
+optimizer statistics before scoring the selected weights.
 The returned `params` mapping uses the same stacked language tensors as
 `train_model.load(..., mode="full")`. Use `train_model.full_forward(..., scan=True)`
 for native E validation and test replay. This matches the 5 groups of 3
@@ -113,7 +115,9 @@ Only the last update in an epoch can have unused rows. The epoch length
 is the total number of windows divided by rows, rounded up. The block
 limit applies to each training block. One CPU worker prepares the next
 block while training consumes the current one. A probe reads only blocks
-intersecting the requested updates. Allow memory for 2 blocks, 1 NPZ,
+intersecting the requested updates. The trainer closes the block reader
+before saving at the end of an epoch or a capped run. Periodic saves
+within an epoch keep the reader open. Allow memory for 2 blocks, 1 NPZ,
 the fixed holdouts, carry rows, metadata, JAX and checkpoint buffers.
 FP32 mel data takes about 176 MiB per perspective-hour. The loader
 reads the cache in place and requires no additional mel staging copy.

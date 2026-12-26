@@ -21,6 +21,8 @@ session ID uniqueness across splits. The selection digest still covers
 the whole manifest. The driver decodes validation sessions for every
 variant, test sessions with `--test` and training sessions only when
 building a QAT model. Mode and window checks apply to decoded sessions.
+After publishing the QAT model, the driver releases the training windows
+before reloading the export for scoring.
 
 The driver compares each selected checkpoint's validation trace with the
 mel cache. Session order, offsets, playback, labels and raw teacher logits

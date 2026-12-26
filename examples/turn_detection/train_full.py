@@ -1,5 +1,7 @@
 """One-device whole-model turn distillation with resumable BF16 updates."""
 
+from collections.abc import Generator
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -19,6 +21,7 @@ from examples.turn_detection import full_state
 from examples.turn_detection import train_data
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
+from minifield_training.batching import contracts
 from minifield_training.core import json_io
 from minifield_training.engine import training_run
 from minifield_training.kernels import types
@@ -55,6 +58,22 @@ class _Plan:
                 self.blocks.windows / self.evaluator.batches.shape.capacity
             )
         return self.evaluator.batches.update_count(self.records["train"])
+
+    def updates(
+        self, step: int, end: int
+    ) -> Generator[contracts.PhysicalUpdate, None, None]:
+        """Stream updates from the current epoch cursor."""
+        epoch, start = divmod(step, self.size)
+        strategy = self.evaluator.batches
+        seed = self.seed + epoch
+        if self.blocks is not None:
+            yield from self.blocks.updates(
+                strategy, seed, start, end_update=start + end - step
+            )
+        else:
+            yield from strategy.iter_updates(
+                self.records["train"], seed=seed, start_update=start
+            )
 
     def save(self, state: adafactor.State, step: int) -> None:
         path = full_state.save(self.root, state, step, self.identity)
@@ -106,61 +125,55 @@ def device_memory(device: jax.Device) -> dict[str, object]:
 def _advance(
     plan: _Plan, state: adafactor.State, step: int, end: int
 ) -> adafactor.State:
-    epoch, start = divmod(step, plan.size)
-    strategy = plan.evaluator.batches
-    batches = (
-        plan.blocks.updates(
-            strategy, plan.seed + epoch, start, end_update=start + end - step
-        )
-        if plan.blocks is not None
-        else strategy.iter_updates(
-            plan.records["train"], seed=plan.seed + epoch, start_update=start
-        )
-    )
     total = plan.epochs * plan.size
     rates = schedule.WarmupCosine(int(0.03 * total), total)
     start_step = step
     elapsed = 0.0
-    for update in batches:
-        timings: dict[str, float] = {}
-        batch = {k: v[0] for k, v in update.microbatches.items()}
-        if plan.trace:
-            plan.report(step=step, phase="gradient")
-        started = time.perf_counter()
-        loss, gradients = plan.gradient(state.params, batch)
-        value = float(loss)
-        if not np.isfinite(value):
-            raise FloatingPointError("Non-finite full-model loss")
-        if plan.trace:
-            _wait(gradients)
-            timings["gradient_seconds"] = time.perf_counter() - started
-            plan.report(step=step, phase="optimizer")
+    with contextlib.closing(plan.updates(step, end)) as batches:
+        for update in batches:
+            timings: dict[str, float] = {}
+            batch = {k: v[0] for k, v in update.microbatches.items()}
+            if plan.trace:
+                plan.report(step=step, phase="gradient")
             started = time.perf_counter()
-        rate = rates.factor(jnp.asarray(step)) * plan.learning_rate
-        state = adafactor.advance(
-            state, gradients, step, rate, plan.seed, consume_gradients=True
-        )
-        del gradients
-        if plan.trace:
-            _wait(*state)
-            timings["optimizer_seconds"] = time.perf_counter() - started
-            elapsed += sum(timings.values())
-        else:
-            elapsed += time.perf_counter() - started
-        step += 1
-        if plan.trace or step % 10 == 0 or step == end:
-            plan.report(
-                step=step,
-                loss=value,
-                learning_rate=float(rate),
-                updates_per_second=(step - start_step) / elapsed,
-                **timings,
-                **(device_memory(jax.local_devices()[0]) if plan.trace else {}),
+            loss, gradients = plan.gradient(state.params, batch)
+            value = float(loss)
+            if not np.isfinite(value):
+                raise FloatingPointError("Non-finite full-model loss")
+            if plan.trace:
+                _wait(gradients)
+                timings["gradient_seconds"] = time.perf_counter() - started
+                plan.report(step=step, phase="optimizer")
+                started = time.perf_counter()
+            rate = rates.factor(jnp.asarray(step)) * plan.learning_rate
+            state = adafactor.advance(
+                state, gradients, step, rate, plan.seed, consume_gradients=True
             )
-        if step == end:
-            break
-        if plan.checkpoint_every and step % plan.checkpoint_every == 0:
-            plan.save(state, step)
+            del gradients, batch, update
+            if plan.trace:
+                _wait(*state)
+                timings["optimizer_seconds"] = time.perf_counter() - started
+                elapsed += sum(timings.values())
+            else:
+                elapsed += time.perf_counter() - started
+            step += 1
+            if plan.trace or step % 10 == 0 or step == end:
+                plan.report(
+                    step=step,
+                    loss=value,
+                    learning_rate=float(rate),
+                    updates_per_second=(step - start_step) / elapsed,
+                    **timings,
+                    **(
+                        device_memory(jax.local_devices()[0])
+                        if plan.trace
+                        else {}
+                    ),
+                )
+            if step == end:
+                break
+            if plan.checkpoint_every and step % plan.checkpoint_every == 0:
+                plan.save(state, step)
     if step != end:
         raise RuntimeError("Missing batches in full training epoch")
     plan.save(state, step)
@@ -377,9 +390,10 @@ def run(
         if test or smoke:
             plan.score(original, "base-test", "test")
         del original
-    selected = full_state.restore(plan.root, template, best, identity)
+    selected = full_state.restore(plan.root, template, best, identity).params
     if test or smoke:
-        plan.score(selected.params, "adapted-test", "test")
+        plan.score(selected, "adapted-test", "test")
+    del selected
     path = plan.root / f"step-{best:08d}"
     files.write_json(
         output / "selected.json",

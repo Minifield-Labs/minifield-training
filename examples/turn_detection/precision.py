@@ -329,6 +329,7 @@ def main() -> None:
         trace_phases=args.trace_phases,
     ):
         return
+    records.pop("train", None)
     directory = args.output / args.variant / "evaluations"
     cfg, layout, weights = load_export(args.output, args.model, args.variant)
     validation_records = records["validation"]
