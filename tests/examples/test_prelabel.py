@@ -1,6 +1,7 @@
 """Check quarantine, publication boundaries and exact teacher reuse."""
 
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -173,29 +174,34 @@ def test_raw_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_guarded_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the label worker under the host memory guard."""
-    monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
+    """Launch one guarded child with the requested batch or recording cap."""
+    guard = "TURN_MAX_RSS_GIB"
     calls: list[tuple[str | Path, ...]] = []
-    monkeypatch.setattr(series, "invoke", lambda *args: calls.append(args))
+
+    def capture(*args: str | Path) -> None:
+        assert os.environ[guard] == "35"
+        calls.append(args)
+
+    monkeypatch.setattr(series, "invoke", capture)
+    pin = ["--runtime-sha256", _RUNTIME]
     for name, main, flags in (
         ("prelabel", prelabel.main, ["--through-batch", "22"]),
         ("all_cache", all_cache.main, ["--prelabels"]),
+        ("all_cache", all_cache.main, ["--max-recordings", "2"]),
     ):
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            [name, "--root", "/example", "--runtime-sha256", _RUNTIME, *flags],
-        )
-        main()
-        assert calls.pop() == (
-            name,
-            "--child",
-            "--root",
-            Path("/example"),
-            "--runtime-sha256",
-            _RUNTIME,
-            *flags,
-        )
+        argv = [name, "--root", "/fixture", *flags, *pin]
+        monkeypatch.setattr(sys, "argv", argv)
+        monkeypatch.setenv(guard, "36")
+        with pytest.raises(SystemExit):
+            main()
+        assert not calls
+        monkeypatch.delenv(guard)
+        expected = (name, "--child", "--root", Path("/fixture"), *pin, *flags)
+        for _ in range(2):
+            main()
+            assert os.environ[guard] == "35"
+            assert calls == [expected]
+            calls.clear()
 
 
 def test_excluded_alias(

@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -23,7 +22,6 @@ from examples.turn_detection import audio_cache
 from examples.turn_detection import full_blocks
 from examples.turn_detection import prelabel
 from examples.turn_detection import prepare
-from examples.turn_detection import series
 from examples.turn_detection import train_data
 from minifield_training.artifacts import files
 from minifield_training.batching import stream
@@ -257,41 +255,6 @@ def test_guard_raw_and_pin(
     with pytest.raises(ValueError, match="Raw SHA-256"):
         all_cache.stage(tmp_path, _RUNTIME)
     assert engine.calls == 2
-
-
-def test_parent_guard(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The parent installs the memory guard and forwards the pair cap."""
-    commands: list[tuple[str | Path, ...]] = []
-    monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
-    monkeypatch.delenv("TURN_MAX_RSS_GIB")
-    monkeypatch.setattr(series, "invoke", lambda *args: commands.append(args))
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "cache",
-            "--root",
-            "/fixture",
-            "--max-recordings",
-            "2",
-            "--runtime-sha256",
-            _RUNTIME,
-        ],
-    )
-    all_cache.main()
-    assert os.environ["TURN_MAX_RSS_GIB"] == "35"
-    assert commands == [
-        (
-            "all_cache",
-            "--child",
-            "--root",
-            Path("/fixture"),
-            "--runtime-sha256",
-            _RUNTIME,
-            "--max-recordings",
-            "2",
-        )
-    ]
 
 
 def test_one_read_ahead(

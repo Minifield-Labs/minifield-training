@@ -55,7 +55,7 @@ def _inputs(root: Path, fault: str = "") -> None:
             "processed": {
                 "repo": extra_corpora.SOURCES["processed"],
                 "revision": _PIN,
-                "items": [f"data/{i}.tar" for i in range(3)]
+                "items": [f"data/{i}.tar" for i in (1, 2, 4)]
                 if fault == "multiple"
                 else ["data/shard.tar"],
             }
@@ -216,13 +216,9 @@ def test_shard_quota(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     api = SimpleNamespace(hf_hub_download=download)
     rows = expansion.sample(api, None, tmp_path, count=5)["sessions"]
-    ordered = sorted(
-        [f"data/{i}.tar" for i in range(3)],
-        key=lambda item: challenge_sample.digest(f"61:{item}"),
-    )
-    assert calls == ordered[:2]
+    assert calls == ["data/4.tar", "data/1.tar"]
     items = [row["item"] for row in rows.values()]
-    assert items.count(ordered[0]) == 4 and items.count(ordered[1]) == 1
+    assert sorted(items) == ["data/1.tar"] + ["data/4.tar"] * 4
 
 
 def _caches(root: Path, fault: str = "") -> None:

@@ -67,8 +67,10 @@ def test_cache_keeps_two_roles_in_the_same_split(tmp_path: Path) -> None:
     assert len(manifest["shared_pairs"]) == 1
     relinked = tmp_path / "relinked"
     corpus.repartition(raw, relinked)
-    for path in relinked.glob("*/*--1.npz"):
-        assert path.with_name(path.name.replace("--1", "")).exists()
+    reverse = list(relinked.glob("*/*--1.npz"))
+    assert sorted(p.stem for p in reverse) == ["a--1", "b--1", "c--1"]
+    for path in reverse:
+        assert path.with_name(path.name.replace("--1", "")).is_file()
     assert manifest["sessions"]["a"]["speakers"] == ["speakerA", "speakerB"]
     starts = []
     for name in ("a", "b"):
