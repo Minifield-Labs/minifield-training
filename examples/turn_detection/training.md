@@ -142,7 +142,9 @@ exports and INT4 quantization-aware training.
 Use a fresh output path per configuration. Placement and rare-window
 sampling apply to LoRA only. [Full training](full.md) also accepts
 `--checkpoint-every` and can stream a large mel cache with `--block-mib`.
-Keeping all defaults preserves existing run identities.
+To preserve existing run identities, the LoRA trainer omits 4 defaults
+from `run.json` (`mode=lora`, `placement=all`, `checkpoint_every=250` and
+`rare_extra=0`). Each override enters the checkpoint identity individually.
 
 ```sh
 python -m examples.turn_detection.train --platform tpu --model "$MODEL" \

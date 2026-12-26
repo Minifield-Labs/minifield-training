@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 import dataclasses
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -280,7 +279,7 @@ def read(
                     read_session(directory / key, steps, context, mode=mode)
                 )
         data[split] = rows
-    return data, hashlib.sha256(json_io.canonical(hashes).encode()).hexdigest()
+    return data, json_io.digest(hashes)
 
 
 def tiny(rows: int, *, mode: str = "lora") -> dict[str, list[Window]]:

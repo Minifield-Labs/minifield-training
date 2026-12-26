@@ -34,7 +34,7 @@ def stage_reference(model: Path, destination: Path) -> None:
             content = files.contained_file(model, path.name).read_bytes()
             digests[path.name] = hashlib.sha256(content).hexdigest()
             (destination / path.name).write_bytes(content)
-    digest = hashlib.sha256(json_io.canonical(digests).encode()).hexdigest()
+    digest = json_io.digest(digests)
     if digest != pretrained.REFERENCE_METADATA_SHA256:
         raise ValueError("Unverified reference code or configuration")
     name = "model.safetensors"

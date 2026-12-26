@@ -72,6 +72,20 @@ class Settings:
         ):
             raise ValueError("Experiment controls require lora mode")
 
+    def checkpoint_recipe(self) -> dict[str, object]:
+        """Omit defaults implied by original turn-lora/1 checkpoints."""
+        implicit = {
+            "mode": "lora",
+            "placement": "all",
+            "checkpoint_every": 250,
+            "rare_extra": 0.0,
+        }
+        return {
+            name: value
+            for name, value in dataclasses.asdict(self).items()
+            if name not in implicit or value != implicit[name]
+        }
+
     @property
     def metric(self) -> str:
         """Use independent annotations for selection only by explicit opt-in."""
@@ -156,19 +170,9 @@ def _metadata(
     digest: str,
     optimizer_id: str,
 ) -> dict[str, object]:
-    recipe = dataclasses.asdict(settings)
-    if settings.placement == "all":
-        del recipe["placement"]
-    if settings.checkpoint_every == 250:
-        del recipe["checkpoint_every"]
-    if not settings.rare_extra:
-        del recipe["rare_extra"]
-    if settings.mode == "lora":
-        # Preserve the original rank-32 checkpoint identity.
-        del recipe["mode"]
     return {
         "format": _FORMAT,
-        "settings": recipe,
+        "settings": settings.checkpoint_recipe(),
         "template": dataclasses.asdict(layout),
         "alpha": 2 * settings.rank,
         "states": train_model.STATES,
@@ -256,9 +260,7 @@ def bind(
     optimizer_id = optax_adamw.implementation_identity(optimizer, rates)
     metadata = _metadata(settings, layout, balance, digest, optimizer_id)
     if sampling is not None:
-        metadata["exposure_sha256"] = hashlib.sha256(
-            json_io.canonical(sampling).encode()
-        ).hexdigest()
+        metadata["exposure_sha256"] = json_io.digest(sampling)
     if source is not None:
         metadata["source"] = source
     encoded = json_io.canonical(metadata)
@@ -442,7 +444,6 @@ def train(
         run.output / "checkpoints", reject_mismatched=True, **run.identity
     )
     if latest is None:
-        # Donate state buffers and keep the initial adapter for evaluation.
         initial = {key: value.copy() for key, value in run.initial.items()}
         current = adamw.initialize_state(initial, run.inventory)
         cursor = training_state.Cursor(next_batch=0, **run.identity)

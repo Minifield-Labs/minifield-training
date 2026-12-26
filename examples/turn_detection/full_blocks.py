@@ -53,7 +53,7 @@ def stream_info(
 
 def metadata_digest(value: object) -> str:
     """Hash canonical JSON metadata for stream and manifest receipts."""
-    return hashlib.sha256(json_io.canonical(value).encode()).hexdigest()
+    return json_io.digest(value)
 
 
 def _check(streams: Streams, hashes: dict[str, object]) -> None:
@@ -79,8 +79,7 @@ def _check(streams: Streams, hashes: dict[str, object]) -> None:
 
 def publish(directory: Path, streams: Streams) -> None:
     """Seal an optional training index against the completed full manifest."""
-    manifest = files.contained_file(directory, "manifest.json")
-    hashes = json_io.object_map(json.loads(manifest.read_bytes()))
+    hashes = files.read_json(directory, "manifest.json")
     _check(streams, hashes)
     index = {
         "format": _STREAMS,
@@ -103,7 +102,7 @@ def _metadata(
     path = directory / "streams.json"
     if not path.exists() and not path.is_symlink():
         return {}
-    index = json.loads(files.contained_file(directory, path.name).read_bytes())
+    index = files.read_json(directory, path.name)
     expected = index.pop("sha256", None)
     if (
         expected != metadata_digest(index)
@@ -117,7 +116,6 @@ def _metadata(
 
 
 def _detached(row: Window) -> Window:
-    # A partial batch must not retain the backing arrays of entire sessions.
     return dataclasses.replace(
         row,
         audio=row.audio.copy(),
@@ -296,7 +294,7 @@ def load(
     }
     cached = path.exists()
     if cached:
-        saved = json.loads(files.contained_file(output, path.name).read_bytes())
+        saved = files.read_json(output, path.name)
         if saved["setup"] != setup:
             raise ValueError("Training block inputs changed")
         sessions = saved["sessions"]

@@ -55,7 +55,9 @@ def test_resume_and_export(tmp_path: Path, mode: str) -> None:
         for key, value in first["params"].items()
         if key.endswith(".lora_B")
     )
+    recipe = json.loads((tmp_path / "run.json").read_text())["settings"]
     if mode == "upper":
+        assert recipe["mode"] == "upper"
         encoder_keys = set(audio.tiny_shapes(full=False))
         assert encoder_keys.isdisjoint(run.evaluator.base)
         assert encoder_keys <= first["params"].keys()
@@ -67,10 +69,7 @@ def test_resume_and_export(tmp_path: Path, mode: str) -> None:
                 if key.startswith(prefix)
             )
     else:
-        assert (
-            "mode"
-            not in json.loads((tmp_path / "run.json").read_text())["settings"]
-        )
+        assert "mode" not in recipe
     assert train.train(run) == tmp_path / "adapter"
     np.testing.assert_array_equal(_decision(run.evaluator.base), before)
     metrics = json.loads(
@@ -159,13 +158,28 @@ def test_trial_controls_and_trace(tmp_path: Path) -> None:
     )
     control = train.prepare(settings, tmp_path / "control", "cpu")
     control_recipe = json.loads((control.output / "run.json").read_text())
-    assert {"placement", "rare_extra", "checkpoint_every"}.isdisjoint(
-        control_recipe["settings"]
-    )
+    assert control_recipe["settings"] == {
+        "rows": jax.device_count(),
+        "rank": 2,
+        "steps": 3,
+        "context": 1,
+        "epochs": 1,
+        "seed": 43,
+        "learning_rate": 1e-4,
+        "microbatches": 1,
+        "smoke": True,
+        "select_human": False,
+    }
     trial = dataclasses.replace(
         settings, placement="attention", checkpoint_every=2, rare_extra=0.5
     )
     run = train.prepare(trial, tmp_path, "cpu")
+    assert json.loads((tmp_path / "run.json").read_text())["settings"] == {
+        **control_recipe["settings"],
+        "placement": "attention",
+        "checkpoint_every": 2,
+        "rare_extra": 0.5,
+    }
     assert run.metadata["class_weights"] == control.metadata["class_weights"]
     assert run.epoch_size == 3
     assert run.identity["data_sha256"] == control.identity["data_sha256"]

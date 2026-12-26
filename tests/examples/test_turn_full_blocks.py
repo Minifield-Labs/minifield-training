@@ -201,7 +201,6 @@ def test_streaming_epoch_and_skip(tmp_path: Path) -> None:
                 audio[mask], np.arange(start, min(start + 8, 38))
             )
     assert not np.asarray(updates[-1].microbatches["score"][0, 3]).any()
-    # The first five rows share a recording. Cursor 2 consumes eight rows.
     (data / "train" / f"{ids[0][0]}.npz").write_bytes(b"invalid")
     _, resumed = full_blocks.load(data, output, 8, 2, 1)
     assert resumed.index_sha256 == blocks.index_sha256

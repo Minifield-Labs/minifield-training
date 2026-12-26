@@ -361,7 +361,6 @@ def run(
     del state
     if best is None:
         return None
-    # Reload the base only after releasing the final donated training buffers.
     _, _, original = load()
     if not (evaluator.directory / "base-validation.json").exists():
         plan.score(original, "base-validation", "validation")
