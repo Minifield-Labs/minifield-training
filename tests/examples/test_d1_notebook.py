@@ -7,6 +7,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -14,16 +15,79 @@ _NOTEBOOK = (
     Path(__file__).resolve().parents[2]
     / "examples/colab_d1_turn_detection.ipynb"
 )
+_STAGES = [
+    "cpu-smoke",
+    "data",
+    "parity",
+    "teacher-smoke",
+    "teacher",
+    "features-smoke",
+    "features",
+    "tpu-smoke",
+    "tpu-probe",
+    "tpu-train",
+    "tpu-test",
+    "tpu-extend",
+    "data-probe",
+    "data-sample",
+    "data-inventory",
+    "data-challenge",
+    "data-realign",
+    "tpu-challenge",
+    "replay",
+    "tpu-research",
+    "data-expansion",
+    "tpu-expand",
+    "tpu-tuning",
+    "tpu-finalist",
+    "diagnostics",
+    "data-all",
+    "tpu-all-prelabel",
+    "tpu-all-cache",
+    "tpu-all-pilot",
+    "tpu-all-train",
+    "tpu-all-eval",
+]
 
 
 def _cells() -> list[str]:
     notebook = json.loads(_NOTEBOOK.read_text(encoding="utf-8"))
     assert not notebook["metadata"].get("accelerator")
-    return [
-        "".join(cell["source"])
-        for cell in notebook["cells"]
-        if cell["cell_type"] == "code" and not cell["outputs"]
-    ]
+    code = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    assert all(not cell["outputs"] for cell in code)
+    return ["".join(cell["source"]) for cell in code]
+
+
+def _execute(source: str, variables: dict[str, Any]) -> None:
+    # pylint: disable-next=exec-used
+    exec(compile(source, "d1-notebook", "exec"), variables)
+
+
+def _settings(
+    stage: str, host: Path | None = None, /, **changes: object
+) -> dict[str, Any]:
+    source = _cells()[0]
+    if host is not None:
+        source = source.replace('Path("/content")', f"Path({str(host)!r})")
+    for name, value in {"STAGE": stage, **changes}.items():
+        prefix = f"{name} = "
+        line = next(s for s in source.splitlines() if s.startswith(prefix))
+        source = source.replace(line, f"{prefix}{value!r}")
+    variables: dict[str, Any] = {}
+    _execute(source, variables)
+    return variables
+
+
+def _commands(variables: dict[str, Any]) -> list[tuple[str, ...]]:
+    commands: list[tuple[str, ...]] = []
+    variables["run"] = lambda *args: commands.append(tuple(map(str, args)))
+    _execute(_cells()[-2], variables)
+    return commands
+
+
+def _write(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
 
 
 def _cache(root: Path) -> None:
@@ -48,37 +112,29 @@ def _cache(root: Path) -> None:
         reverse=False,
         shared_microphones={},
     )
-    for directory, data in [
-        ("datasets/raw", manifest),
-        ("datasets/features", paths),
-        (
-            "runs/smoke/teacher-labels",
-            {
-                path: value
-                for path, value in paths.items()
-                if path.endswith(("train0.npz", "validation0.npz", "test0.npz"))
-            },
-        ),
-    ]:
-        target = root / directory
-        target.mkdir(parents=True)
-        (target / "manifest.json").write_text(
-            json.dumps(data), encoding="utf-8"
-        )
+    _write(root / "datasets/raw/manifest.json", manifest)
+    _write(root / "datasets/features/manifest.json", paths)
+    smoke = {f"{name}/{name}0.npz": "fixture" for name in counts}
+    _write(root / "runs/smoke/teacher-labels/manifest.json", smoke)
 
 
 def _summary(cell: str, variables: dict[str, Any]) -> None:
     """Verify saved JSON reports without loading the training environment."""
     stage = variables["STAGE"]
-    if stage in ("data-challenge", "tpu-challenge"):
-        _supplement(cell, variables)
-        return
+    root = variables["ROOT"]
+    extra = variables["EXTRA"]
+    blocks: list[str] = []
+
+    def capture(data: dict[str, str], *, raw: bool) -> None:
+        assert raw and len(data["text/plain"]) < 450
+        blocks.append(data["text/plain"])
+
+    variables["display"] = capture
     if stage in ("replay", "tpu-research"):
-        directory = variables["ROOT"] / "evaluations/replay"
-        directory.mkdir(parents=True)
+        directory = root / "evaluations/replay"
         actions = {
-            f"{a}/{m}": 5
-            for a in [
+            f"{action}/{metric}": 5
+            for action in [
                 "wait",
                 "listen",
                 "ignore",
@@ -88,91 +144,89 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
                 "discard",
                 "respond",
             ]
-            for m in ("matched", "missed", "extra")
+            for metric in ("matched", "missed", "extra")
         }
         actions.update(early_responses=1, stopped_on_ack=2)
         for run in "AB":
             for suffix, f1 in (("", 0.75), ("-decoded", 0.72)):
-                agreement = {"accuracy": 0.93, "macro_f1": f1}
-                (directory / f"{run}{suffix}.json").write_text(
-                    json.dumps({"actions": actions, "agreement": agreement}),
-                    encoding="utf-8",
+                agreement = dict(accuracy=0.93, macro_f1=f1)
+                _write(
+                    directory / f"{run}{suffix}.json",
+                    dict(actions=actions, agreement=agreement),
                 )
         if stage == "tpu-research":
-            report = variables["ROOT"] / "evaluations/comparison"
-            report.mkdir()
-            (report / "summary.json").write_text(
-                '["Measured"]', encoding="utf-8"
-            )
-        results: list[str] = []
-        variables["display"] = lambda block, raw: results.append(
-            block["text/plain"]
-        )
-        # pylint: disable-next=exec-used
-        exec(cell, variables)
-        assert "Stopped on ack 2" in results[0]
-        assert "Macro F1 0.75000" in results[1]
+            _write(root / "evaluations/comparison/summary.json", ["Measured"])
+        _execute(cell, variables)
+        assert "Stopped on ack 2" in blocks[0]
+        assert "Macro F1 0.75000" in blocks[1]
         if stage == "tpu-research":
-            assert results[2:] == ["Measured"]
+            assert blocks[2:] == ["Measured"]
         else:
-            assert len(results) == 4
-            assert "B vs decoded teacher" in results[3]
-            assert "Macro F1 0.72000" in results[3]
+            assert len(blocks) == 4
+            assert "B vs decoded teacher" in blocks[3]
+            assert "Macro F1 0.72000" in blocks[3]
         return
-    if stage in ("data-probe", "data-sample", "data-inventory", "data-realign"):
-        root = variables["EXTRA"]
-        (root / "raw").mkdir(parents=True)
-        (root / "probe.json").write_text(
-            '{"turn":{"revision":"pin","items":[],"schema":{"channels":2}}}',
-            encoding="utf-8",
+    if stage == "data-probe":
+        _write(
+            extra / "probe.json",
+            {"turn": dict(revision="pin", items=[], schema={"channels": 2})},
         )
-        (root / "raw/manifest.json").write_text(
-            '{"source_counts":{"turn":1},"skipped":{}}', encoding="utf-8"
+        expected = "turn pin 0 items"
+    elif stage == "data-sample":
+        _write(
+            extra / "raw/manifest.json",
+            dict(source_counts={"turn": 1}, skipped={}),
         )
-        if stage == "data-inventory":
-            (root / "inventory").mkdir()
-            cohort = {
-                "tasks": 3,
-                "interruptions": 2,
-                "backchannels": 1,
-                "counts": {},
-            }
-            stats = dict.fromkeys(("all", "current", "remaining"), cohort)
-            (root / "inventory/summary.json").write_text(
-                json.dumps({**stats, "ranking": []}), encoding="utf-8"
-            )
-        if stage == "data-realign":
-            (root / "onsets").mkdir()
-            fields = (
-                "class_before",
-                "class_after",
-                "changed_steps",
-                "late_removed",
-                "moved",
-                "dropped",
-                "added",
-                "selected",
-            )
-            (root / "onsets/manifest.json").write_text(
-                json.dumps(dict.fromkeys(fields, 5)), encoding="utf-8"
-            )
-        shown: list[str] = []
-        variables["display"] = lambda block, raw: shown.append(
-            block["text/plain"]
-        )
-        # pylint: disable-next=exec-used
-        exec(cell, variables)
-        assert "credential" not in str(shown)
-        assert ("class_before" if stage == "data-realign" else "turn") in shown[
-            0
+        expected = "{'turn': 1} skipped {}"
+    elif stage == "data-inventory":
+        cohort = dict(tasks=3, interruptions=2, backchannels=1, counts={})
+        stats = dict.fromkeys(("all", "current", "remaining"), cohort)
+        _write(extra / "inventory/summary.json", {**stats, "ranking": []})
+        expected = "turn all tasks 3 interruptions 2 backchannels 1"
+    elif stage == "data-realign":
+        fields = [
+            "class_before",
+            "class_after",
+            "changed_steps",
+            "late_removed",
+            "moved",
+            "dropped",
+            "added",
+            "selected",
         ]
+        _write(extra / "onsets/manifest.json", dict.fromkeys(fields, 5))
+        expected = "class_before 5"
+    elif stage == "data-challenge":
+        info = dict(
+            pool=46, selected=12, cues={}, eligible={}, items=["secret-id"]
+        )
+        data = dict(
+            strata={"competitive": info},
+            unique_speakers=24,
+            prior_speakers=0,
+            repeated_speakers=0,
+        )
+        path = extra.parent / "challenge/raw/manifest.json"
+        _write(path, {"challenge": data})
+        expected = "competitive pool 46"
+    elif stage == "tpu-challenge":
+        expected = "Challenge recall"
+        _write(root / "evaluations/challenge/summary.json", [expected])
+    elif stage in ("tpu-test", "tpu-train"):
+        _scores(cell, variables, blocks)
         return
-    if stage not in ("tpu-test", "tpu-train"):
-        # pylint: disable-next=exec-used
-        exec(cell, variables)
+    else:
+        _execute(cell, variables)
+        assert not blocks
         return
+    _execute(cell, variables)
+    assert blocks[0] == expected
+    assert "secret-id" not in str(blocks) and "credential" not in str(blocks)
+
+
+def _scores(cell: str, variables: dict[str, Any], blocks: list[str]) -> None:
+    stage = variables["STAGE"]
     directory = variables["OUTPUT"] / "evaluations"
-    directory.mkdir(parents=True)
     states = [
         "silent",
         "speaking",
@@ -199,18 +253,8 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         ):
             metrics[key] = index
         saved = {f"agreement/{k}": v for k, v in metrics.items()}
-        (directory / f"{name}.json").write_text(
-            json.dumps(saved), encoding="utf-8"
-        )
-    blocks: list[str] = []
-
-    def capture(data: dict[str, str], *, raw: bool) -> None:
-        assert raw and len(data["text/plain"]) < 450
-        blocks.append(data["text/plain"])
-
-    variables["display"] = capture
-    # pylint: disable-next=exec-used
-    exec(cell, variables)
+        _write(directory / f"{name}.json", saved)
+    _execute(cell, variables)
     assert "epoch 1 step 12" in blocks[0] and "0.6100    0.5100" in blocks[0]
     if stage == "tpu-train":
         assert len(blocks) == 1
@@ -226,44 +270,23 @@ def _summary(cell: str, variables: dict[str, Any]) -> None:
         ]
 
 
-def _supplement(cell: str, variables: dict[str, Any]) -> None:
-    """The supplemental notebook imports only its own saved counts."""
-    if variables["STAGE"] == "data-challenge":
-        path = variables["EXTRA"].parent / "challenge/raw/manifest.json"
-        info = dict(
-            pool=46, selected=12, cues={}, eligible={}, items=["secret-id"]
-        )
-        data = dict(
-            strata={"competitive": info},
-            unique_speakers=24,
-            prior_speakers=0,
-            repeated_speakers=0,
-        )
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"challenge": data}), encoding="utf-8")
-        expected = "competitive pool 46"
-    else:
-        path = variables["ROOT"] / "evaluations/challenge/summary.json"
-        path.parent.mkdir(parents=True)
-        path.write_text('["Challenge recall"]', encoding="utf-8")
-        expected = "Challenge recall"
-    blocks: list[str] = []
-    variables["display"] = lambda block, raw: blocks.append(block["text/plain"])
-    # pylint: disable-next=exec-used
-    exec(cell, variables)
-    assert blocks[0] == expected and "secret-id" not in str(blocks)
-
-
 def test_revision_field_requires_full_commit() -> None:
-    """Keep form input out of paths and Git arguments until validated."""
+    """Admit a lowercase commit and reject unsafe paths and loose Git refs."""
     settings = _cells()[0]
-    line = next(
-        row for row in settings.splitlines() if row.startswith("REVISION = ")
+    revision = next(
+        s for s in settings.splitlines() if s.startswith("REVISION = ")
     )
-    assert line.endswith('# @param {type:"string"}')
-    with pytest.raises(ValueError, match="pinned revision"):
-        # pylint: disable-next=exec-used
-        exec(settings.replace(line, 'REVISION = "../main"'), {})
+    assert revision.endswith('# @param {type:"string"}')
+    stage = next(s for s in settings.splitlines() if s.startswith("STAGE = "))
+    assert stage.startswith('STAGE = "cpu-smoke"')
+    assert json.loads(stage.split("# @param ")[1]) == _STAGES
+    valid = "0123456789abcdef" * 2 + "01234567"
+    values = _settings("cpu-smoke", REVISION=valid)
+    assert values["CHECKOUT"].name == f"d1-source-{valid}"
+    assert values["STAGES"] == set(_STAGES)
+    for bad in ("../main", valid[:-1], valid + "0", valid.upper(), "g" * 40):
+        with pytest.raises(ValueError, match="pinned revision"):
+            _settings("cpu-smoke", REVISION=bad)
 
 
 def test_optional_launchers_leave_tpu_free() -> None:
@@ -283,12 +306,8 @@ def test_optional_launchers_leave_tpu_free() -> None:
 @pytest.mark.parametrize("names", ["", "attention64,attention64", "--test"])
 def test_tuning_rejects_invalid_trials(names: str) -> None:
     """Reject empty, repeated or unknown trial names before checkout."""
-    settings = _cells()[0].replace(
-        'STAGE = "cpu-smoke"', 'STAGE = "tpu-tuning"'
-    )
     with pytest.raises(ValueError, match="distinct trial"):
-        # pylint: disable-next=exec-used
-        exec(settings.replace("attention64,conv64", names), {})
+        _settings("tpu-tuning", TUNING_TRIALS=names)
 
 
 @pytest.mark.parametrize(
@@ -297,23 +316,14 @@ def test_tuning_rejects_invalid_trials(names: str) -> None:
 )
 def test_expanded_trials(tmp_path: Path, stage: str, flag: str) -> None:
     """Preserve the ordered trial list and scope probes to training."""
-    cells = _cells()
-    settings, training = cells[0], cells[-2]
     names = (
         "conv64, attention64, all256, all128, lr32, rare32, expanded32, "
         "expanded-rare32"
     )
-    settings = settings.replace('STAGE = "cpu-smoke"', f'STAGE = "{stage}"')
-    settings = settings.replace("attention64,conv64", names)
-    commands: list[tuple[str, ...]] = []
-    variables: dict[str, Any] = {
-        "run": lambda *args: commands.append(tuple(map(str, args)))
-    }
-    # pylint: disable-next=exec-used
-    exec(settings, variables)
-    variables.update(HOST=tmp_path, TUNING_PROBE_ONLY=True)
-    # pylint: disable-next=exec-used
-    exec(training, variables)
+    variables = _settings(
+        stage, tmp_path, TUNING_TRIALS=names, TUNING_PROBE_ONLY=True
+    )
+    commands = _commands(variables)
     assert len(commands) == 1
     command = commands[0]
     assert command[6:-3:2] == ("--trial",) * 8
@@ -331,47 +341,30 @@ def test_diagnostics(
     for name in names[:receipts]:
         (folder / name).mkdir(parents=True)
         (folder / name / "receipt.json").touch()
-    commands: list[tuple[str, ...]] = []
-    variables: dict[str, Any] = {
-        "STAGE": "diagnostics",
-        "ROOT": tmp_path,
-        "run": lambda *args: commands.append(tuple(map(str, args))),
-    }
-    # pylint: disable-next=exec-used
-    exec(_cells()[-2], variables)
+    commands = _commands({"STAGE": "diagnostics", "ROOT": tmp_path})
     output = capsys.readouterr().out
-    cues = ("-m", "examples.turn_detection.cue_timing", "--root", str(tmp_path))
-    pairs = ("-m", "examples.turn_detection.paired_external", *cues[2:])
-    assert commands[:2] == [
-        cues,
-        (
-            *pairs,
-            "--pair",
-            "B",
-            "E",
-            "--pair",
-            "int4",
-            "qat-int4",
-            "--pair",
-            "bf16",
-            "int8",
-            "--save",
-        ),
+    root = ("--root", str(tmp_path))
+    cues = ("-m", "examples.turn_detection.cue_timing", *root)
+    pairs = ("-m", "examples.turn_detection.paired_external", *root)
+    comparisons = [
+        "--pair",
+        "B",
+        "E",
+        "--pair",
+        "int4",
+        "qat-int4",
+        "--pair",
+        "bf16",
+        "int8",
     ]
+    assert commands[:2] == [cues, (*pairs, *comparisons, "--save")]
     if receipts == 4:
         assert not output
+        variants = [
+            arg for name in names for arg in ("--variant", f"finalist-{name}")
+        ]
         assert commands[2:] == [
-            (
-                *cues,
-                "--variant",
-                "finalist-native",
-                "--variant",
-                "finalist-bf16",
-                "--variant",
-                "finalist-int4",
-                "--variant",
-                "finalist-qat-int4",
-            ),
+            (*cues, *variants),
             (*pairs, "--pair", "E", "finalist-native", "--save"),
         ]
     else:
@@ -382,42 +375,162 @@ def test_diagnostics(
         )
 
 
-@pytest.mark.parametrize(
-    "stage",
-    (
-        "cpu-smoke",
-        "data",
-        "parity",
-        "teacher-smoke",
-        "teacher",
-        "features-smoke",
-        "features",
-        "tpu-smoke",
-        "tpu-probe",
-        "tpu-train",
-        "tpu-test",
-        "tpu-extend",
-        "data-probe",
-        "data-sample",
-        "data-inventory",
-        "data-challenge",
-        "data-realign",
-        "tpu-challenge",
-        "replay",
-        "tpu-research",
-        "data-expansion",
-        "tpu-expand",
-        "tpu-tuning",
-        "tpu-finalist",
-        "diagnostics",
+def _full_train(
+    args: list[str], env: dict[str, str], pilot: bool, root: Path
+) -> None:
+    """Run the inline launcher through series.invoke up to its child process."""
+    assert args[2] == "-c"
+    with (
+        mock.patch.dict(os.environ, env, clear=True),
+        mock.patch.object(sys, "argv", ["-c", *args[4:]]),
+        mock.patch.object(sys, "executable", args[0]),
+        mock.patch.object(subprocess, "Popen") as start,
+    ):
+        child = start.return_value.__enter__.return_value
+        child.poll.return_value = 0
+        child.returncode = 0
+        _execute(args[3], {"__name__": "__main__"})
+    data = root / ("datasets/full" if pilot else "datasets/all/full")
+    output = root / "checkpoints/full-all/one-epoch"
+    if pilot:
+        (output,) = (root / "runs").glob("full-pilot-r4-*")
+        assert output.is_dir()
+    schedule = [
+        "--block-mib",
+        "1024",
+        "--rows",
+        "4",
+        "--checkpoint-every",
+        "1000",
+        "--epochs",
+        "1",
+        "--trace-phases",
+        "--max-steps",
+    ]
+    start.assert_called_once_with(
+        [
+            args[0],
+            "-u",
+            "-m",
+            "examples.turn_detection.train",
+            "--mode",
+            "full",
+            "--platform",
+            "tpu",
+            "--model",
+            str(root / "models/d1-omni"),
+            "--data",
+            str(data),
+            "--output",
+            str(output),
+            *schedule,
+            "3" if pilot else "2",
+        ]
+    )
+
+
+def _dispatch(
+    stage: str,
+    args: list[str],
+    env: dict[str, str],
+    module: str,
+    variables: dict[str, Any],
+) -> None:
+    root = variables["ROOT"]
+    runtime = "b" * 64
+    revision = variables["REVISION"]
+    assert ("--test" in args) == (stage == "tpu-test")
+    assert ("--limit" in args) == (stage in ("features-smoke", "teacher-smoke"))
+    assert ("--trace-phases" in args) == (
+        stage in ("tpu-probe", "tpu-all-pilot", "tpu-all-train")
+    )
+    assert ("--runtime" in args) == stage.startswith("teacher")
+    if stage in ("tpu-all-pilot", "tpu-all-train"):
+        assert module == "train"
+        _full_train(args, env, stage == "tpu-all-pilot", root)
+        return
+    if stage == "data":
+        assert args[2] == "-c"
+        assert args[4:] == [
+            str(root / "models/d1-omni"),
+            str(root / "datasets/raw"),
+        ]
+        compile(args[3], "data", "exec")
+        return
+    assert args[2] == "-m" and args[3].startswith("examples.turn_detection.")
+    target = args[3].removeprefix("examples.turn_detection.")
+    if stage == "diagnostics":
+        assert target in ("cue_timing", "paired_external")
+    elif stage == "parity":
+        assert target == "verify"
+    elif stage in ("cpu-smoke", "tpu-smoke"):
+        assert target == "train" and "--smoke" in args
+        assert str(root) not in repr(args)
+    elif stage.startswith(("teacher", "features")):
+        assert target == "prepare" and args[4] == stage.split("-")[0]
+        assert args[args.index("--runtime-sha256") + 1] == runtime
+        if stage.startswith("teacher"):
+            archive = root / "models/tpu_teacher-bbbbbbbbbbbb.zip"
+            assert args[args.index("--runtime") + 1] == str(archive)
+    elif stage in ("tpu-probe", "tpu-train", "tpu-test"):
+        assert target == "train"
+        if stage == "tpu-probe":
+            assert args[-3:] == ["--trace-phases", "--max-steps", "2"]
+    elif stage == "tpu-extend":
+        assert target == "series"
+    elif stage in ("replay", "tpu-research", "tpu-challenge"):
+        assert target == "research"
+        if stage == "replay":
+            assert args[-1] == "--replay-only"
+        else:
+            flag = (
+                "--challenge-sha256"
+                if stage == "tpu-challenge"
+                else "--runtime-sha256"
+            )
+            assert args[-2:] == [flag, runtime]
+    elif stage.startswith("data-") and stage not in {
         "data-all",
-        "tpu-all-prelabel",
-        "tpu-all-cache",
-        "tpu-all-pilot",
-        "tpu-all-train",
-        "tpu-all-eval",
-    ),
-)
+        "data-expansion",
+    }:
+        assert target == "extra_corpora"
+        assert args[4] == stage.removeprefix("data-")
+        assert args[-4:] == ["--count", "12", "--seed", "43"]
+    else:
+        assert module == target
+        assert args[4:6] == ["--root", str(root)]
+        tail = args[6:]
+        if stage == "data-all":
+            assert target == "all_corpora"
+            assert tail == ["--sources", "all", "--max-batches", "1"]
+            assert env["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
+        elif stage == "data-expansion":
+            assert target == "expansion"
+            assert tail == ["--count", "24", "--seed", "61"]
+        elif stage == "tpu-all-eval":
+            assert target == "all_eval"
+            assert tail == ["--run", "one-epoch", "--revision", revision]
+        elif stage in ("tpu-tuning", "tpu-finalist"):
+            assert target == stage.removeprefix("tpu-")
+            trials = ["--trial", "attention64", "--trial", "conv64"]
+            if stage == "tpu-finalist":
+                trials.append("--qat")
+            assert tail == ["--revision", revision, *trials]
+        else:
+            assert tail[:2] == ["--runtime-sha256", runtime]
+            if stage == "tpu-all-prelabel":
+                assert target == "prelabel"
+                assert tail[2:] == ["--through-batch", "1"]
+            elif stage == "tpu-all-cache":
+                assert target == "all_cache"
+                assert tail[2:] == ["--max-recordings", "1"]
+            else:
+                assert stage == "tpu-expand" and target == "expand_cache"
+                output = variables["HOST"] / "expanded"
+                assert tail[2:] == ["--output", str(output)]
+
+
+@pytest.mark.parametrize("stage", _STAGES)
 def test_stage_boundaries(
     stage: str,
     tmp_path: Path,
@@ -425,15 +538,9 @@ def test_stage_boundaries(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Exercise the notebook's control flow without Drive, network or jobs."""
-    settings, setup, *stages = _cells()
-    settings = settings.replace('Path("/content")', f"Path({str(tmp_path)!r})")
-    if stage != "cpu-smoke":
-        settings = settings.replace('STAGE = "cpu-smoke"', f'STAGE = "{stage}"')
-    variables: dict[str, Any] = {}
-    # pylint: disable-next=exec-used
-    exec(compile(settings, "settings", "exec"), variables)
-    assert variables["STAGE"] == stage
-    variables["RUNTIME_SHA256"] = "b" * 64
+    _, *stages = _cells()
+    variables = _settings(stage, tmp_path, RUNTIME_SHA256="b" * 64)
+    assert variables["STAGE"] == stage and variables["HOST"] == tmp_path
     root = variables["ROOT"]
     root.mkdir(parents=True)
     _cache(root)
@@ -449,14 +556,17 @@ def test_stage_boundaries(
         for suffix in ("json", "npz"):
             (output / f"evaluations/adapted-test.{suffix}").touch()
     sentinel = "synthetic-credential"
-    colab = SimpleNamespace(drive=None, userdata={"HF_TOKEN": sentinel})
+    secret = mock.Mock(return_value=sentinel)
+    colab = SimpleNamespace(drive=None, userdata=SimpleNamespace(get=secret))
     monkeypatch.setitem(sys.modules, "google", SimpleNamespace(colab=colab))
     monkeypatch.setitem(sys.modules, "google.colab", colab)
     monkeypatch.setenv("HF_TOKEN", "ambient")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TURN_MAX_RSS_GIB", raising=False)
     calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def capture(command: list[object], **kwargs: Any) -> None:
+        assert sentinel not in repr(command)
         calls.append((list(map(str, command)), kwargs))
 
     popen = subprocess.Popen
@@ -485,182 +595,52 @@ def test_stage_boundaries(
         }[args[1]],
     )
     summary = stages.pop()
-    for cell in [setup, *stages]:
-        # pylint: disable-next=exec-used
-        exec(compile(cell, "colab", "exec"), variables)
+    for cell in stages:
+        _execute(cell, variables)
     _summary(summary, variables)
+    data = stage.startswith("data")
+    if data:
+        secret.assert_called_once_with("HF_TOKEN")
+    else:
+        secret.assert_not_called()
     assert "--no-checkout" in calls[0][0]
     assert calls[1][0][-2:] == ["--detach", variables["REVISION"]]
-    invoked = [(args, kw) for args, kw in calls if "env" in kw]
-    assert any("--reinstall-package" in call for call, _ in calls)
-    preflight, options = invoked.pop(0)
+    (install,) = [cmd for cmd, _ in calls if "--reinstall-package" in cmd]
+    if stage in ("tpu-all-prelabel", "tpu-all-cache"):
+        assert ("transformers==5.19.0" in install) == (stage == "tpu-all-cache")
+    (preflight, options), *invoked = [
+        (args, kw) for args, kw in calls if "env" in kw
+    ]
     assert options.get("input") is None and "HF_TOKEN" not in options["env"]
     assert "TURN_MAX_RSS_GIB" not in options["env"]
     assert "TURN_MAX_RSS_GIB" not in os.environ
+    assert preflight[-2] == stage.split("-")[0]
     compile(preflight[preflight.index("-c") + 1], "preflight", "exec")
     twice = stage in ("cpu-smoke", "tpu-smoke", "diagnostics")
     assert len(invoked) == (2 if twice else 1)
-    if stage == "diagnostics":
-        assert preflight[-2] == "diagnostics"
-        assert all(kw["env"]["JAX_PLATFORMS"] == "cpu" for _, kw in invoked)
+    tpu = stage.startswith(("tpu", "teacher", "features"))
+    guarded = stage.startswith("tpu-all-") or stage in (
+        "tpu-extend",
+        "tpu-research",
+        "tpu-challenge",
+        "tpu-expand",
+        "tpu-tuning",
+        "tpu-finalist",
+    )
     for args, kw in invoked:
-        assert sentinel not in repr(args)
-        assert "HF_TOKEN" not in kw["env"]
-        assert (kw.get("input") == sentinel) == stage.startswith("data")
-        tpu = stage.startswith(("tpu", "teacher", "features"))
-        assert (kw["env"]["JAX_PLATFORMS"] == "tpu,cpu") == tpu
-        nested = stage in (
-            "tpu-extend",
-            "tpu-research",
-            "tpu-challenge",
-            "tpu-expand",
-            "tpu-tuning",
-            "tpu-finalist",
-            "tpu-all-pilot",
-            "tpu-all-train",
-            "tpu-all-prelabel",
-            "tpu-all-cache",
-            "tpu-all-eval",
-        )
-        assert kw["env"].get("TURN_MAX_RSS_GIB") == ("35" if nested else None)
-        module = {
-            "data-all": "all_corpora",
-            "tpu-all-prelabel": "prelabel",
-            "tpu-all-cache": "all_cache",
-            "tpu-all-eval": "all_eval",
-            "data-expansion": "expansion",
-            "tpu-expand": "expand_cache",
-            "tpu-tuning": "tuning",
-            "tpu-finalist": "finalist",
-        }.get(stage)
-        if module:
-            assert preflight[-1] == module
-            assert args[3:6] == [
-                f"examples.turn_detection.{module}",
-                "--root",
-                str(root),
-            ]
-        if stage == "tpu-all-eval":
-            assert args[6:] == [
-                "--run",
-                "one-epoch",
-                "--revision",
-                variables["REVISION"],
-            ]
-        if stage == "tpu-all-prelabel":
-            assert args[6:] == [
-                "--runtime-sha256",
-                "b" * 64,
-                "--through-batch",
-                "1",
-            ]
-            assert not any("transformers==5.19.0" in call for call, _ in calls)
-        if stage == "tpu-all-cache":
-            assert args[-4:] == [
-                "--runtime-sha256",
-                "b" * 64,
-                "--max-recordings",
-                "1",
-            ]
-            assert any("transformers==5.19.0" in call for call, _ in calls)
-        if stage in ("tpu-all-pilot", "tpu-all-train"):
-            assert preflight[-1] == "train"
-            assert args[2] == "-c" and "series.invoke" in args[3]
-            compile(args[3], "launcher", "exec")
-            pilot = stage == "tpu-all-pilot"
-            data = root / ("datasets/full" if pilot else "datasets/all/full")
-            assert args[4:13] == [
-                "train",
-                "--mode",
-                "full",
-                "--platform",
-                "tpu",
-                "--model",
-                str(variables["MODEL"]),
-                "--data",
-                str(data),
-            ]
-            assert args[13] == "--output"
-            if pilot:
-                assert Path(args[14]).parent == root / "runs"
-                assert Path(args[14]).name.startswith("full-pilot-r4-")
-            else:
-                assert Path(args[14]) == root / "checkpoints/full-all/one-epoch"
-            assert args[15:] == [
-                "--block-mib",
-                "1024",
-                "--rows",
-                "4",
-                "--checkpoint-every",
-                "1000",
-                "--epochs",
-                "1",
-                "--trace-phases",
-                "--max-steps",
-                "3" if pilot else "2",
-            ]
-        if stage == "tpu-expand":
-            assert args[-4:] == [
-                "--runtime-sha256",
-                "b" * 64,
-                "--output",
-                str(tmp_path / "expanded"),
-            ]
-        if stage in ("tpu-tuning", "tpu-finalist"):
-            assert args[6:] == [
-                "--revision",
-                variables["REVISION"],
-                "--trial",
-                "attention64",
-                "--trial",
-                "conv64",
-            ] + (["--qat"] if stage == "tpu-finalist" else [])
-        assert ("--runtime" in args) == stage.startswith("teacher")
-        if stage.startswith("teacher"):
-            runtime = root / "models/tpu_teacher-bbbbbbbbbbbb.zip"
-            assert args[args.index("--runtime") + 1] == str(runtime)
-        if stage.startswith(("teacher", "features")):
-            assert args[args.index("--runtime-sha256") + 1] == "b" * 64
-        if stage == "tpu-challenge":
-            assert args[args.index("--challenge-sha256") + 1] == "b" * 64
-        if stage == "data-all":
-            assert args[-4:] == ["--sources", "all", "--max-batches", "1"]
-            assert kw["env"]["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
-            assert "HF_HUB_OFFLINE" not in kw["env"]
-        elif stage == "data-expansion":
-            assert args[-4:] == ["--count", "24", "--seed", "61"]
-            assert "HF_HUB_OFFLINE" not in kw["env"]
-        elif stage.startswith("data-"):
-            assert (
-                args[args.index("examples.turn_detection.extra_corpora") + 1]
-                == stage.split("-")[1]
-            )
-            assert "--count" in args and "--seed" in args
-            assert "HF_HUB_OFFLINE" not in kw["env"]
-        elif stage == "data":
-            compile(args[args.index("-c") + 1], "data", "exec")
-        else:
-            assert kw["env"]["HF_HUB_OFFLINE"] == "1"
-        assert ("--test" in args) == (stage == "tpu-test")
-        assert ("--limit" in args) == (
-            stage in ("features-smoke", "teacher-smoke")
-        )
-        assert ("--trace-phases" in args) == (
-            stage in ("tpu-probe", "tpu-all-pilot", "tpu-all-train")
-        )
-        if stage == "tpu-probe":
-            assert args[-3:] == ["--trace-phases", "--max-steps", "2"]
-        if stage == "cpu-smoke":
-            assert "--smoke" in args and str(root) not in repr(args)
+        env = kw["env"]
+        assert "HF_TOKEN" not in env and sentinel not in repr(env)
+        assert kw.get("input") == (sentinel if data else None)
+        assert env["JAX_PLATFORMS"] == ("tpu,cpu" if tpu else "cpu")
+        assert env.get("TURN_MAX_RSS_GIB") == ("35" if guarded else None)
+        assert env.get("HF_HUB_OFFLINE") == (None if data else "1")
+        _dispatch(stage, args, env, preflight[-1], variables)
 
     captured = capsys.readouterr().out
     assert sentinel not in captured
-    assert ("progress\ndetail\n" in captured) == (not stage.startswith("data"))
+    assert ("progress\ndetail\n" in captured) == (not data)
     logs = list((root / "runs").glob("*.log"))
-    if (
-        stage.startswith(("teacher", "features", "tpu"))
-        and stage != "tpu-smoke"
-    ):
+    if tpu and stage != "tpu-smoke":
         (log,) = logs
         assert log.name.startswith(stage + "-")
         assert log.read_text(encoding="utf-8") == "progress\ndetail\n" * 2
@@ -677,39 +657,30 @@ def test_stage_boundaries(
         path = raw / "manifest.json"
         manifest = json.loads(path.read_text(encoding="utf-8"))
         del manifest["shared_microphones"]
-        path.write_text(json.dumps(manifest), encoding="utf-8")
+        _write(path, manifest)
         with pytest.raises(ValueError, match="microphone-disjoint"):
             variables["check_split"](raw)
         manifest["shared_microphones"] = {}
         for row in manifest["sessions"].values():
             if row["speakers"][0] == "test0":
                 row["speakers"][0] = "train0"
-        path.write_text(json.dumps(manifest), encoding="utf-8")
+        _write(path, manifest)
         with pytest.raises(ValueError, match="microphone-disjoint"):
             variables["check_split"](raw)
 
 
 def test_full_train_controls(tmp_path: Path) -> None:
     """Isolate pilot runs, resume the named schedule and gate test access."""
-    cells = _cells()
-    settings = cells[0].replace(
-        'STAGE = "cpu-smoke"', 'STAGE = "tpu-all-train"'
-    )
     with pytest.raises(ValueError, match="run name"):
-        # pylint: disable-next=exec-used
-        exec(settings.replace("one-epoch", "../bad"), {})
-    commands: list[tuple[str, ...]] = []
-    variables: dict[str, Any] = {
-        "run": lambda *args: commands.append(tuple(map(str, args)))
-    }
-    # pylint: disable-next=exec-used
-    exec(settings, variables)
-    variables.update(ROOT=tmp_path, ALL_ACTION="train", ALL_ROWS=8)
+        _settings("tpu-all-train", ALL_RUN="../bad")
+    variables = _settings(
+        "tpu-all-train", tmp_path, ALL_ACTION="train", ALL_ROWS=8
+    )
 
     def launch() -> tuple[str, ...]:
-        # pylint: disable-next=exec-used
-        exec(cells[-2], variables)
-        return commands.pop()
+        commands = _commands(variables)
+        assert len(commands) == 1
+        return commands[0]
 
     train = launch()
     assert train[train.index("--rows") + 1] == "8"
@@ -717,7 +688,7 @@ def test_full_train_controls(tmp_path: Path) -> None:
     variables["ALL_ACTION"] = "test"
     with pytest.raises(RuntimeError, match="before testing"):
         launch()
-    directory = tmp_path / "checkpoints/full-all/one-epoch"
+    directory = variables["ROOT"] / "checkpoints/full-all/one-epoch"
     directory.mkdir(parents=True)
     (directory / "selected.json").touch()
     assert launch() == (*train, "--test")
@@ -741,16 +712,12 @@ def test_full_train_controls(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "stage,setting,value",
     [
-        ("tpu-all-prelabel", "ALL_THROUGH_BATCH", "0"),
-        ("tpu-all-prelabel", "ALL_THROUGH_BATCH", "True"),
-        ("tpu-all-cache", "ALL_PRELABELS", '"False"'),
+        ("tpu-all-prelabel", "ALL_THROUGH_BATCH", 0),
+        ("tpu-all-prelabel", "ALL_THROUGH_BATCH", True),
+        ("tpu-all-cache", "ALL_PRELABELS", "False"),
     ],
 )
-def test_prelabel_guards(stage: str, setting: str, value: str) -> None:
+def test_prelabel_guards(stage: str, setting: str, value: object) -> None:
     """Reject ambiguous prelabel controls before installing or mounting."""
-    source = _cells()[0].replace("cpu-smoke", stage, 1)
-    default = "1" if setting == "ALL_THROUGH_BATCH" else "False"
-    source = source.replace(f"{setting} = {default}", f"{setting} = {value}")
     with pytest.raises(ValueError, match=setting):
-        # pylint: disable-next=exec-used
-        exec(source, {})
+        _settings(stage, **{setting: value})

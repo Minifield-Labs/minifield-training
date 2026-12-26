@@ -17,6 +17,11 @@ Each TPU stage using real data streams child output to Colab and
 progress and errors. Synthetic runs and CPU stages skip the Drive log.
 The credential-bearing data download uses a separate input pipe.
 
+The [offline notebook tests](../../tests/examples/test_d1_notebook.py)
+exercise all 31 stage choices with synthetic files. For the full-model
+pilot and training stages, they run the inline launcher and inspect the
+child command before it starts.
+
 ## Prepare the experiment
 
 For a fresh run, use the [fixed dataset revisions](extra_corpora.md)
