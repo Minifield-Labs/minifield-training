@@ -59,13 +59,13 @@ def distillation(
     total = jnp.zeros(allowed.shape[:-1], jnp.float32)
 
     for end in ("start", "end"):
-        total = total + categorical.categorical_kl(
+        total = total + categorical.unscaled_kl(
             teacher[end],
             student[end],
             temperature=temperature,
             allowed=allowed,
         )
-    return total / 2
+    return total * (temperature**2) / 2
 
 
 def distilled_terms(

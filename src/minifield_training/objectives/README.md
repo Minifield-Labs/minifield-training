@@ -37,10 +37,13 @@ and end pointers. Padding questions have zero targets and zero loss.
 `pointer.terms` returns the type-weighted sum and weight mass. Tests check
 hand-derived losses and gradients, including masked and padding positions.
 `pointer.distillation` is the temperature-softened KL from a teacher's
-pointer distributions to a student's over each question's allowed tokens,
-times T², with no gradient to the teacher. `pointer.distilled_terms` trains
-shared weights as a dense parent and a quantized student at once: dense
-cross-entropy plus weighted student cross-entropy and distillation.
+pointer distributions to a student's over each question's allowed tokens.
+It adds both FP32 terms from `distillation.unscaled_kl` before multiplying
+by T² and dividing by 2. The caller supplies a finite positive temperature,
+which can be a traced scalar under JIT. The teacher receives no gradient.
+`pointer.distilled_terms` trains a dense parent and a quantized student
+with shared weights. It combines dense cross-entropy with weighted student
+cross-entropy and distillation.
 
 `distillation.categorical_kl` computes the shared masked categorical KL over
 the final axis of raw logits. Only the student receives gradients.

@@ -20,6 +20,20 @@ def categorical_kl(
     """
     if not math.isfinite(temperature) or temperature <= 0:
         raise ValueError("Temperature must be finite and positive")
+    divergence = unscaled_kl(
+        teacher, student, temperature=temperature, allowed=allowed
+    )
+    return divergence * temperature**2
+
+
+def unscaled_kl(
+    teacher: jax.Array,
+    student: jax.Array,
+    *,
+    temperature: float,
+    allowed: jax.Array | None,
+) -> jax.Array:
+    """Soften logits at a positive temperature, leaving T² to the caller."""
     if (
         teacher.ndim < 1
         or not teacher.shape[-1]
@@ -39,7 +53,7 @@ def categorical_kl(
     divergence = jnp.exp(target) * (target - log_probs(student))
     if allowed is not None:
         divergence = jnp.where(allowed, divergence, 0)
-    return jnp.sum(divergence, axis=-1) * temperature**2
+    return jnp.sum(divergence, axis=-1)
 
 
 def terms(
