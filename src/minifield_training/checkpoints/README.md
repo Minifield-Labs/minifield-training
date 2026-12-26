@@ -87,3 +87,12 @@ restored state; it isn't part of each optimizer update.
 `discovery.prune_checkpoints(root, keep)` deletes all but the `keep` newest
 `step-` directories, ordered numerically. Other names and symlinks are left
 alone. Saves are atomic, so the newest remaining checkpoint is complete.
+
+`tensors.load_frozen(path, shapes, sha256=hash, prefixes=("tower.",))`
+verifies the whole file and reads only the exact BF16 subtrees requested.
+The loader checks each selected shape, source dtype and finiteness. It
+keeps BF16 by default or promotes to FP32 for parity checks. Pass
+`retain=False` to verify and release each tensor, returning an empty
+mapping after the entire subset passes. The frozen
+pretrained strategy uses this path to skip unrelated model components.
+See `tests/checkpoints/test_tensors.py` for the subtree fixture.

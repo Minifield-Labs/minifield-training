@@ -74,3 +74,16 @@ def test_swiglu_output_and_all_argument_gradients(compiled: bool) -> None:
         np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-6)
         assert actual.dtype == jnp.float32
     assert output.shape == inputs.shape
+
+
+def test_second_norm_precedes_residual() -> None:
+    """The output gain scales the branch alone."""
+    x = jnp.array([[1.0, 1.0]])
+    weights = feed_forward.FeedForwardWeights(
+        jnp.ones(2), jnp.eye(2), jnp.eye(2), jnp.diag(jnp.array([3.0, 4.0]))
+    )
+    result = feed_forward.swiglu_ffn(
+        x, weights, eps=0.0, post_norm=jnp.array([-2.0, 5.0])
+    )
+    expected = 1.0 + np.array([[-6.0, 20.0]]) / np.sqrt(12.5)
+    np.testing.assert_allclose(result, expected, rtol=1e-6)

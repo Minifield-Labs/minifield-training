@@ -82,6 +82,31 @@ def test_distillation_matches_hand_derived_kl_and_ignores_masked_tokens() -> (
     np.testing.assert_allclose(same, 0, atol=1e-6)
 
 
+def test_distillation_scales_after_summing_both_pointers() -> None:
+    """Check FP32 order and a traced temperature against uniform KL."""
+    start = jnp.arange(256, dtype=jnp.float32).reshape(1, -1, 2) / 17
+    start = start.at[..., 0].set(0)
+    end = start[:, ::-1] / 3
+    teacher = {"start": jnp.zeros_like(start), "end": jnp.zeros_like(end)}
+    student = {"start": start, "end": end}
+    batch = {"allowed": jnp.ones_like(start, dtype=bool)}
+    temperature = 1.3
+
+    def uniform_kl(logits: jax.Array) -> jax.Array:
+        log_probs = jax.nn.log_softmax(logits / temperature)
+        return jnp.sum(0.5 * (-jnp.log(2.0) - log_probs), axis=-1)
+
+    expected = (uniform_kl(start) + uniform_kl(end)) * (temperature**2) / 2
+    actual = pointer.distillation(
+        teacher, student, batch, temperature=temperature
+    )
+    np.testing.assert_array_equal(actual, expected)
+    compiled = jax.jit(pointer.distillation)(
+        teacher, student, batch, temperature=temperature
+    )
+    np.testing.assert_allclose(compiled, expected, rtol=1e-6, atol=1e-6)
+
+
 def test_distillation_trains_only_the_student() -> None:
     """The dense pass gets cross-entropy gradient only, never from the KL."""
     batch = _batch()

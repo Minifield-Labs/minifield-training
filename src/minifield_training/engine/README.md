@@ -144,3 +144,16 @@ internal boundaries to mark; MagicBox's notebook compiles it ahead of time.
 transactional `adamw.make_transaction`. `RunConfig(...,
 keep_checkpoints=2)` deletes all but the newest checkpoints after each save
 (`None` keeps every one), so long runs stay within a bounded output size.
+
+`step.make_streaming_adapter_step(base, loss_terms, inventory, config, ...)`
+returns a `StreamingStep`. Its physical gradient passes frozen weights to
+`loss_terms(base, adapters, batch)` as dynamic JIT inputs. XLA compiles
+the gradient, sums, normalization and donated transaction separately.
+Only adapters enter the inventory, optimizer state, gradients and
+checkpoints. Replicate the base on the data mesh before construction
+and bind its immutable identity into the checkpoint cursor.
+
+Pass `transaction=` to select the optimizer commit. The turn trainer uses
+scheduled Optax AdamW. `tests/engine/test_step.py` checks dynamic BF16
+inputs, analytical gradients, FP32 adapter moments, scheduled update
+parity with the scanned step and rejection of an inactive batch.

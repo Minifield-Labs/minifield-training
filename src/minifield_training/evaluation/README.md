@@ -49,3 +49,10 @@ equally. `pointer.degradation(in_domain, shifted)` gives each shared metric's
 change, signed so positive is worse: relative for loss, NLL, MAE and KL, and
 an absolute difference for rates and scores in [0, 1]. AUROC, Spearman and ECE need at
 least 2 questions; tests check each against hand-derived values.
+
+`bootstrap.cluster_draws(strata, draws=..., seed=...)` returns an integer
+matrix with one row per draw and one column per cluster. Supply a single
+repeated label for an unstratified sample. Multiply this matrix by each
+model's per-cluster counts before computing paired rates. Groups draw from
+one seeded NumPy stream in sorted label order, retaining their sample sizes.
+The caller defines cluster membership, metric support and interval rules.

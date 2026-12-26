@@ -1,10 +1,14 @@
 """Contained file inventories with exact SHA-256 and optional size checks."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+import contextlib
 import dataclasses
+import json
 from pathlib import Path
 from pathlib import PureWindowsPath
 import re
+import tempfile
+from typing import Any
 
 from minifield_training.core import json_io
 
@@ -83,3 +87,34 @@ def verify(
     if expected_paths is not None and set(result) != expected_paths:
         raise ValueError("Artifact file inventory mismatch")
     return result
+
+
+@contextlib.contextmanager
+def staged_directory(destination: Path) -> Iterator[Path]:
+    """Publish a new tree by renaming it after successful single-writer work."""
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        staged = Path(temporary) / destination.name
+        staged.mkdir()
+        yield staged
+        staged.rename(destination)
+
+
+def read_json(root: Path, name: str) -> dict[str, Any]:
+    """Read a contained JSON object. Callers check schema and identity."""
+    path = contained_file(root, name)
+    return json_io.object_map(json.loads(path.read_bytes()))
+
+
+@contextlib.contextmanager
+def staged_file(path: Path) -> Iterator[Path]:
+    """Replace a file on successful exit using a same-volume rename."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        yield staged
+        staged.replace(path)
+
+
+def write_json(path: Path, value: object) -> None:
+    """Publish a complete canonical JSON file with a same-volume rename."""
+    with staged_file(path) as staged:
+        staged.write_text(json_io.canonical(value), encoding="utf-8")
