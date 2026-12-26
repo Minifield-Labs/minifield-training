@@ -56,18 +56,21 @@ python -m examples.turn_detection.tuning --root "$ROOT" --revision "$REVISION" \
 and limits before choosing a larger rank. Missing counters are null.
 At rank 256 each checkpoint takes about 918 MiB before metadata.
 A normal invocation probes fresh ranks 128 and 256 automatically, then
-resumes immediately. Other ranks start uninterrupted. A saved checkpoint
-prevents a second probe.
+resumes immediately. Other ranks start uninterrupted. A step with a checkpoint
+manifest prevents a second probe. Probe mode leaves reporting to a
+normal run, even when an adapter already exists.
 
 The trainer reloads the selected export and checks each tensor before
 emitting the selection event. The launcher verifies B and each selected
 bundle, checks the source model pin, settings and cache digest, then
-compares only the selected validation traces. The ordinary trainer still
+compares only the selected validation traces. The cache digest covers
+the canonical JSON of the verified feature manifest. The ordinary trainer still
 admits all 3 cache splits. No trial requests held-out scoring.
 
 Each trial's `trial.json` binds its original checkout, B descriptor and
 validation digest, data and settings. Resume partial training at that
-commit. Later checkouts can recheck published trials. The launcher
+commit until the trainer records a selection event matching the exported
+step. Later checkouts can recheck published trials. The launcher
 recomputes the comparison and rejects a changed result. Preserve
 `evaluations/tuning/<trial>.json` and the corresponding checkpoint
 directory with its event log, validation traces and adapter.
@@ -75,5 +78,6 @@ Validation trace paths are relative to `--root`. A different Drive mount
 can verify the same receipt without rewriting it.
 
 Use `--verify-only` to check completed trials without starting a training
-process or writing trial records. The [finalist stage](finalist.md)
-uses this check before it ranks additional candidates on validation.
+process or writing trial records. Expanded trials verify both scratch
+caches in place. Rebuild a missing cache with [combine](expansion.md).
+The [finalist stage](finalist.md) uses this check before ranking trials.

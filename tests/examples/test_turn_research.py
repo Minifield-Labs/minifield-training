@@ -62,6 +62,13 @@ def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "extend",
         lambda root, platform: record("D+E", root, "--platform", platform),
     )
+    partial = (
+        tmp_path
+        / "checkpoints/precision/qat-int4/training/checkpoints/step-00000002"
+    )
+    partial.mkdir(parents=True)
+    (runs["C"] / "adapter").mkdir(parents=True)
+    (runs["C"] / "adapter/model.safetensors").touch()
     research.research(tmp_path, "b" * 64, platform="gpu")
     for call in calls:
         if call[0] in ("train", "D+E", "precision", "compare_runs"):

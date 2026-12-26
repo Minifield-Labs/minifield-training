@@ -269,6 +269,9 @@ def test_guarded_children_and_additive_qat(
         lambda *a: {"groups": {"Pooled": {"student_hits": 2}}},
     )
     monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
+    for variant in ("bf16", "int4"):
+        _write(root / _PACKED / variant / "summary.json", {"validation": {}})
+    _write(root / _PACKED / "bf16/evaluations/merge.json", {})
     finalist.score(root, choice, scratch, qat=False)
     assert requests == ["bf16", "int4"]
     finalist.score(root, choice, scratch, qat=True)

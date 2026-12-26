@@ -38,6 +38,10 @@ Its `evaluations/validation.json` contains detailed metrics. The matching NPZ ho
 chronological teacher and student logits for [review](adjudication.md).
 Run with `--test` only after selecting the variant for held-out scoring.
 Held-out metrics stay separate under `summary.json` keys `test` and `extra`.
+The research and finalist launchers skip a held-out replay once the model
+manifest, test metrics in the summary and `evaluations/test.npz` exist.
+BF16 also requires `evaluations/merge.json`. A validation-only summary
+leaves held-out replay pending.
 For an independent test-only cache, pass `--extra /path/to/extra/full`.
 Use `precision.load_export(root, model, variant)` to obtain the text config,
 prompt layout and reconstructed model for other tasks.

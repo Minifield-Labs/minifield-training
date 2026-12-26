@@ -41,6 +41,8 @@ python -m examples.turn_detection.finalist --root "$ROOT" --revision "$REVISION"
 ## Saved evidence
 
 The default scores native, BF16 and INT4 post-training quantization.
+A validation-only precision summary resumes with held-out scoring.
+BF16 also requires the merge check before the stage skips scoring.
 Add `--qat` for INT4 quantization-aware training in the same invocation or
 on a later pass. The first 2 QAT updates form a traced probe. A new process
 resumes the same schedule. The launcher sets a 35 GiB host RSS limit per
@@ -56,8 +58,9 @@ child on Linux and accepts a tighter `TURN_MAX_RSS_GIB`.
   factors separate. Routing, independent and challenge comparisons use
   merged or reconstructed weights.
 - Each variant's `receipt.json` binds the frozen selection, source
-  descriptors, cohort manifests and local output checksums. Rerunning the
-  command verifies completed variants before continuing.
+  descriptors, cohort manifests and local output checksums. Resume and
+  CPU diagnostics check the same file inventory. A native run includes
+  the test trace here. Precision runs keep it with the packed export.
 
 These extra experiments revisit the same held-out recordings after the
 main study. Report the follow-up separately. The annotated evidence

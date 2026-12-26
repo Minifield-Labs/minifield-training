@@ -18,6 +18,29 @@ from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 
+def test_held_out_completion(tmp_path: Path) -> None:
+    """Validation, held-out replay and the BF16 merge publish separately."""
+    (tmp_path / "model").mkdir()
+    (tmp_path / "evaluations").mkdir()
+    manifest = tmp_path / "model/manifest.json"
+    manifest.touch()
+    trace = tmp_path / "evaluations/test.npz"
+    trace.touch()
+    files.write_json(tmp_path / "summary.json", {"agreement/accuracy": 1.0})
+    assert not precision.test_complete(tmp_path, "int4")
+    files.write_json(
+        tmp_path / "summary.json", {"test": {"agreement/accuracy": 1.0}}
+    )
+    assert precision.test_complete(tmp_path, "int4")
+    assert not precision.test_complete(tmp_path, "bf16")
+    (tmp_path / "evaluations/merge.json").touch()
+    assert precision.test_complete(tmp_path, "bf16")
+    for path in (manifest, trace):
+        path.unlink()
+        assert not precision.test_complete(tmp_path, "int4")
+        path.touch()
+
+
 def test_selection_requires_equal_validation_timelines(tmp_path: Path) -> None:
     """Prefer the accurate full run and reject changes in playback or inputs."""
     records = train_data.tiny(1, mode="full")["validation"]

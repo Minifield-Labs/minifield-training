@@ -176,8 +176,53 @@ def test_distinct_data_sources(
         _finish(run, tuning.TRIALS[run.name], expanded if added else original)
 
     monkeypatch.setattr(series, "invoke", launch)
-    monkeypatch.setattr(combine, "build", verify)
+    monkeypatch.setattr(combine, "verify", verify)
     tuning.tune(root, ["lr32", "expanded32"], _PIN, combined=scratch)
-    assert checks == [True]
+    tuning.tune(root, ["expanded32"], _PIN, combined=scratch, verify_only=True)
+    assert checks == [True, True]
     with pytest.raises(ValueError, match="distinct"):
         tuning.tune(root, ["lr32", "lr32"], _PIN)
+
+
+def test_interrupted_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the enrolled revision can finish an interrupted adapter reload."""
+    digest = _setup(tmp_path)
+    run = tmp_path / "checkpoints/tuning/lr32"
+    events = run / "events.jsonl"
+    calls: list[str] = []
+
+    def launch(module: str, *args: str | Path) -> None:
+        calls.append(module)
+        if "--max-steps" in args:
+            _finish(run, tuning.TRIALS["lr32"], digest)
+            events.write_bytes(b'{"epoch_size":4}\n')
+        else:
+            events.write_bytes(b'{"epoch_size":4}\n{"selected_step":8}\n')
+
+    monkeypatch.setattr(series, "invoke", launch)
+    tuning.tune(tmp_path, ["lr32"], _PIN, probe_only=True)
+    with pytest.raises(ValueError, match="original revision"):
+        tuning.tune(tmp_path, ["lr32"], "2" * 40)
+    tuning.tune(tmp_path, ["lr32"], _PIN)
+    assert calls == ["train", "train"]
+    assert (tmp_path / "evaluations/tuning/lr32.json").is_file()
+
+
+def test_probe_skips_exported_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A short run can export during the probe. Leave reporting to training."""
+    digest = _setup(tmp_path)
+
+    def launch(module: str, *args: str | Path) -> None:
+        assert module == "train" and "--max-steps" in args
+        _finish(
+            tmp_path / "checkpoints/tuning/lr32", tuning.TRIALS["lr32"], digest
+        )
+
+    monkeypatch.setattr(series, "invoke", launch)
+    for _ in range(2):
+        tuning.tune(tmp_path, ["lr32"], _PIN, probe_only=True)
+    assert not (tmp_path / "evaluations/tuning").exists()

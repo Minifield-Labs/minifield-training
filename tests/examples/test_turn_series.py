@@ -23,14 +23,16 @@ def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 (dest / "manifest.json").touch()
         elif "--max-steps" not in command:
             root = Path(command[command.index("--output") + 1])
-            name = (
-                "adapter/model.safetensors"
-                if "upper" in command
-                else "selected.json"
-            )
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
+            if "upper" in command:
+                (root / "adapter").mkdir(parents=True)
+                (root / "adapter/model.safetensors").touch()
+                (root / "adapter/config.json").write_bytes(b'{"step": 8}')
+                (root / "events.jsonl").write_bytes(
+                    b'{"epoch_size": 4.0}\n{"selected_step": 8.0}\n'
+                )
+            else:
+                root.mkdir(parents=True, exist_ok=True)
+                (root / "selected.json").touch()
 
     monkeypatch.setattr(series, "invoke", capture)
     series.extend(tmp_path)
@@ -45,9 +47,13 @@ def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     series.extend(tmp_path)
     assert not calls
     (series.paths(tmp_path)["E"] / "selected.json").unlink()
-    (series.paths(tmp_path)["E"] / "checkpoints/step-00000002").mkdir(
-        parents=True
-    )
+    step = series.paths(tmp_path)["E"] / "checkpoints/step-00000002"
+    step.mkdir(parents=True)
+    series.extend(tmp_path)
+    assert len(calls) == 2 and "--max-steps" in calls[0]
+    calls.clear()
+    (series.paths(tmp_path)["E"] / "selected.json").unlink()
+    (step / "manifest.json").touch()
     series.extend(tmp_path, platform="gpu")
     assert calls[0][calls[0].index("--platform") + 1] == "gpu"
     assert len(calls) == 1 and "--max-steps" not in calls[0]

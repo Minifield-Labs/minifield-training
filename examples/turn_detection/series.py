@@ -1,11 +1,14 @@
 """Run the encoder and full-model comparisons as separate processes."""
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+from minifield_training.artifacts import files
 
 
 def _rss_gib(pid: int) -> float:
@@ -90,6 +93,48 @@ def paths(root: Path) -> dict[str, Path]:
     }
 
 
+def has_checkpoint(run: Path) -> bool:
+    """Trainers with a saved step verify it on restore and skip the probe."""
+    return any(
+        path.is_file()
+        for path in (run / "checkpoints").glob("step-*/manifest.json")
+    )
+
+
+def adapter_selection(run: Path) -> tuple[int, int] | None:
+    """Return the selected step and epoch size after adapter reload."""
+    if not (run / "adapter/config.json").is_file():
+        return None
+    files.contained_file(run, "adapter/model.safetensors")
+    step = files.read_json(run, "adapter/config.json")["step"]
+    if not isinstance(step, int) or isinstance(step, bool):
+        raise ValueError("Invalid adapter step")
+    sizes = set()
+    selected = set()
+    with files.contained_file(run, "events.jsonl").open(
+        encoding="utf-8"
+    ) as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if "epoch_size" in event:
+                sizes.add(int(event["epoch_size"]))
+            if "selected_step" in event:
+                selected.add(event["selected_step"])
+    if not selected:
+        return None
+    if selected != {step} or len(sizes) != 1:
+        raise ValueError("Missing epoch size or inconsistent export event")
+    return step, sizes.pop()
+
+
+def _complete(run: Path, mode: str) -> bool:
+    if mode == "full":
+        return (run / "selected.json").is_file()
+    return adapter_selection(run) is not None
+
+
 def extend(root: Path, *, platform: str = "tpu") -> None:
     """Probe two updates and resume each schedule from the saved cursor."""
     data = root / "datasets"
@@ -112,8 +157,7 @@ def extend(root: Path, *, platform: str = "tpu") -> None:
         )
     for run, mode in (("D", "upper"), ("E", "full")):
         dest = paths(root)[run]
-        finish = "adapter/model.safetensors" if run == "D" else "selected.json"
-        if (dest / finish).is_file():
+        if _complete(dest, mode):
             print(f"Existing run {run}: {dest}", flush=True)
             continue
         args = (
@@ -132,10 +176,10 @@ def extend(root: Path, *, platform: str = "tpu") -> None:
             "--platform",
             platform,
         )
-        if not any((dest / "checkpoints").glob("step-*")):
+        if not has_checkpoint(dest):
             invoke("train", *args, "--trace-phases", "--max-steps", "2")
         invoke("train", *args)
-        if not (dest / finish).is_file():
+        if not _complete(dest, mode):
             raise RuntimeError(f"Missing selected checkpoint for {run}")
 
 

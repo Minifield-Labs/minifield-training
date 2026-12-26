@@ -159,6 +159,16 @@ def _encoding(variant: str) -> str:
     return "int4" if variant == "qat-int4" else variant
 
 
+def test_complete(folder: Path, variant: str) -> bool:
+    """Check for a held-out replay and, for BF16, its merge control."""
+    required = ["summary.json", "model/manifest.json", "evaluations/test.npz"]
+    if variant == "bf16":
+        required.append("evaluations/merge.json")
+    return all((folder / name).is_file() for name in required) and isinstance(
+        files.read_json(folder, "summary.json").get("test"), dict
+    )
+
+
 def _metadata(root: Path, variant: str) -> dict[str, object]:
     return {
         "variant": variant,
@@ -207,8 +217,6 @@ def _publish(
         winner.mode, winner.run, model
     )
     if variant == "qat-int4":
-        # Release original unquantized matrices during training. Restore them
-        # for the final merge so export quantizes each dense matrix once.
         prepared = compressed.apply(weights, "int4", skip_lora=True)
         del weights
         factors = qat.fit(

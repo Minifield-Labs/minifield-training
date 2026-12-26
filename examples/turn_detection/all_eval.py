@@ -1,12 +1,10 @@
 """Score one selected full-corpus run outside the locked comparison matrix."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 from typing import Any
 
 from examples.turn_detection import compressed
@@ -21,24 +19,18 @@ from minifield_training.engine import training_run
 type Record = dict[str, Any]
 
 
-def _read(root: Path, key: str) -> Record:
-    return json_io.object_map(
-        json.loads(files.contained_file(root, key).read_bytes())
-    )
-
-
 def _inputs(root: Path, run: str) -> dict[str, str]:
     base = f"checkpoints/full-all/{run}"
-    selected = _read(root, f"{base}/selected.json")
+    selected = files.read_json(root, f"{base}/selected.json")
     step = selected["selected_step"]
     descriptor = f"{base}/checkpoints/step-{step:08d}/manifest.json"
-    recipe = _read(root, f"{base}/run.json")
+    recipe = files.read_json(root, f"{base}/run.json")
     settings = recipe["settings"]
     if (settings["steps"], settings["context"]) != (32, 8):
         raise ValueError("Expected 32 scoring steps with 8 steps of context")
     receipt = f"{base}/evaluations/native-test-receipt.json"
     native = train_full.native_receipt(root / base, step)
-    if _read(root, receipt) != native:
+    if files.read_json(root, receipt) != native:
         raise ValueError("Native test receipt changed")
     keys = [
         receipt,
@@ -55,8 +47,8 @@ def _inputs(root: Path, run: str) -> dict[str, str]:
         for key in keys
     }
     inputs.update({f"{base}/{key}": digest for key, digest in native.items()})
-    checkpoint = _read(root, descriptor)
-    plan = _read(root, "datasets/all/cache.json")
+    checkpoint = files.read_json(root, descriptor)
+    plan = files.read_json(root, "datasets/all/cache.json")
     if (
         recipe["format"] != "minifield.turn-full/1"
         or recipe["settings"]["metric"] != "agreement/macro_f1"
@@ -70,8 +62,8 @@ def _inputs(root: Path, run: str) -> dict[str, str]:
         or plan["training"] != inputs["datasets/all/raw/manifest.json"]
     ):
         raise ValueError("Full training source changed")
-    original = _read(root, "datasets/full/manifest.json")
-    expanded = _read(root, "datasets/all/full/manifest.json")
+    original = files.read_json(root, "datasets/full/manifest.json")
+    expanded = files.read_json(root, "datasets/all/full/manifest.json")
     for split in ("validation/", "test/"):
         held = {k: v for k, v in original.items() if k.startswith(split)}
         supplied = {k: v for k, v in expanded.items() if k.startswith(split)}
@@ -91,16 +83,14 @@ def score(root: Path, run: str, revision: str) -> Record:
     inputs = _inputs(root, run)
     source = root / "checkpoints/full-all" / run
     if output.exists():
-        receipt = _read(output, "receipt.json")
+        receipt = files.read_json(output, "receipt.json")
         if receipt["revision"] != revision or receipt["inputs"] != inputs:
             raise ValueError("Full evaluation inputs changed")
         independent.supplemental_trace(root, variant, "independent")
-        return _read(output, "metrics.json")
+        return files.read_json(output, "metrics.json")
     training_run.require_devices(1, "tpu")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
-        stage = Path(scratch) / run
-        stage.mkdir()
+    with files.staged_directory(output) as stage:
         for ext in ("json", "npz"):
             key = f"checkpoints/full-all/{run}/evaluations/adapted-test.{ext}"
             target = stage / f"test.{ext}"
@@ -109,7 +99,7 @@ def score(root: Path, run: str, revision: str) -> Record:
                 raise ValueError("Full test trace changed during copy")
         loaded = compressed.load_winner("full", source, root / "models/d1-omni")
         result = finalist.measure(root, loaded, stage / "test.npz", stage)
-        metrics = _read(stage, "test.json")
+        metrics = files.read_json(stage, "test.json")
         if any(
             result["replay"]["agreement"][key] != metrics["agreement/" + key]
             for key in ("accuracy", "macro_f1")
@@ -122,18 +112,7 @@ def score(root: Path, run: str, revision: str) -> Record:
             "processed": 12,
         }:
             raise ValueError("Unexpected independent cohort")
-        files.write_json(stage / "metrics.json", result)
-        files.write_json(
-            stage / "receipt.json",
-            {
-                "revision": revision,
-                "inputs": inputs,
-                "files": {
-                    p.name: json_io.digest_file(p) for p in stage.iterdir()
-                },
-            },
-        )
-        stage.rename(output)
+        finalist.write_results(stage, result, inputs, revision=revision)
     return result
 
 

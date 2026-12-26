@@ -1,13 +1,11 @@
 """Freeze one challenger on validation, then score it outside the main suite."""
 
 import argparse
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 from typing import Any
 
 from examples.turn_detection import challenge
@@ -32,20 +30,13 @@ _VARIANTS = ("native", "bf16", "int4", "qat-int4")
 _F1 = "agreement/macro_f1"
 
 
-def _read(root: Path, key: str) -> Record:
-    return json_io.object_map(
-        json.loads(files.contained_file(root, key).read_bytes())
-    )
-
-
 def _inventory(root: Path) -> str:
-    payload = json_io.canonical(_read(root, "manifest.json")).encode()
-    return hashlib.sha256(payload).hexdigest()
+    return json_io.digest(files.read_json(root, "manifest.json"))
 
 
 def _original(root: Path) -> tuple[Path, list[Path], list[Record]]:
     """Bind B through E to the original validation selection descriptors."""
-    matrix = _read(root, "checkpoints/precision/selection.json")
+    matrix = files.read_json(root, "checkpoints/precision/selection.json")
     if matrix["data_sha256"] != _inventory(root / "datasets/full"):
         raise ValueError("Original mel cache changed")
     candidates = matrix["candidates"]
@@ -53,16 +44,16 @@ def _original(root: Path) -> tuple[Path, list[Path], list[Record]]:
         raise ValueError("Original precision selection changed")
     runs = series.paths(root)
     traces = []
-    for name, entry in zip("BCDE", candidates, strict=True):
+    for name, entry in zip(compare_runs.TRAINED, candidates, strict=True):
         step = entry["step"]
         run = runs[name]
         if name == "E":
-            selected = _read(run, "selected.json")["selected_step"]
+            selected = files.read_json(run, "selected.json")["selected_step"]
             descriptor = f"checkpoints/step-{step:08d}/manifest.json"
         else:
             descriptor = "adapter/config.json"
-            selected = _read(run, descriptor)["step"]
-        mode = {"D": "upper", "E": "full"}.get(name, "lora")
+            selected = files.read_json(run, descriptor)["step"]
+        mode = compare_runs.TRAINED[name]
         if (
             selected != step
             or entry["mode"] != mode
@@ -109,7 +100,7 @@ def freeze(
         name: {"sha256": e["sha256"], _F1: e["agreement"]["macro_f1"]}
         for name, e in zip([*"ABCDE", *names], entries, strict=True)
     }
-    baseline = _read(
+    baseline = files.read_json(
         series.paths(root)["B"], "evaluations/base-validation.json"
     )
     if scores["A"][_F1] != baseline[_F1] or any(
@@ -138,7 +129,7 @@ def freeze(
     folder.mkdir(exist_ok=True, parents=True)
     lock = folder / "selection.json"
     if lock.exists():
-        if _read(folder, lock.name) != result:
+        if files.read_json(folder, lock.name) != result:
             raise ValueError("Frozen finalist selection changed")
     elif any(folder.iterdir()) or (root / _PACKED).exists():
         raise ValueError("Missing original finalist selection")
@@ -161,9 +152,7 @@ def _publish(
     root: Path, run: Path, data: Path, variant: str, platform: str
 ) -> None:
     folder = root / _PACKED / variant
-    if (folder / "summary.json").exists() and (
-        variant != "bf16" or (folder / "evaluations/merge.json").exists()
-    ):
+    if precision.test_complete(folder, variant):
         return
     args = (
         "--platform",
@@ -183,9 +172,7 @@ def _publish(
     if (
         variant == "qat-int4"
         and not (folder / "model").exists()
-        and not any(
-            (folder / "training/checkpoints").glob("step-*/manifest.json")
-        )
+        and not series.has_checkpoint(folder / "training")
     ):
         series.invoke("precision", *args, "--max-steps", "2", "--trace-phases")
     series.invoke("precision", *args, "--test")
@@ -193,7 +180,7 @@ def _publish(
 
 def _sources(root: Path, selection: Record, variant: str) -> dict[str, str]:
     name = selection["selected"]
-    receipt = _read(root, f"evaluations/tuning/{name}.json")
+    receipt = files.read_json(root, f"evaluations/tuning/{name}.json")
     if (
         json_io.digest_file(root / f"evaluations/tuning/{name}.json")
         != selection["receipts"][name]
@@ -209,7 +196,7 @@ def _sources(root: Path, selection: Record, variant: str) -> dict[str, str]:
         *baseline_inputs(root),
     ]
     if variant != "native":
-        chosen = _read(root, f"{_PACKED}/selection.json")
+        chosen = files.read_json(root, f"{_PACKED}/selection.json")
         entry = chosen["selected"]
         if (
             chosen["candidates"] != [entry]
@@ -221,8 +208,8 @@ def _sources(root: Path, selection: Record, variant: str) -> dict[str, str]:
         ):
             raise ValueError("Precision run used a different finalist")
         folder = f"{_PACKED}/{variant}"
-        manifest = _read(root, f"{folder}/model/manifest.json")
-        summary = _read(root, f"{folder}/summary.json")
+        manifest = files.read_json(root, f"{folder}/model/manifest.json")
+        summary = files.read_json(root, f"{folder}/summary.json")
         if (
             manifest["metadata"]["variant"] != variant
             or manifest["metadata"]["selection_sha256"]
@@ -250,23 +237,14 @@ def baseline_inputs(root: Path) -> list[str]:
         "teacher-labels/manifest.json",
         "evaluations/comparison/B/metrics.json",
         "evaluations/challenge/B/metrics.json",
+        *independent.COHORT_MANIFESTS,
     ]
-    for cohort in ("independent", "challenge"):
-        for part in ("full", "teacher-labels", "onsets", "raw"):
-            keys.append(f"datasets/{cohort}/{part}/manifest.json")
-    baseline = _read(root, "evaluations/comparison/B/metrics.json")
+    baseline = files.read_json(root, "evaluations/comparison/B/metrics.json")
     _, descriptor, _ = compare_runs.inputs(root, "B")
     compare_runs.verify(
-        root,
-        baseline,
-        {
-            "variant": "B",
-            "model": "models/d1-omni",
-            "descriptor": descriptor.relative_to(root).as_posix(),
-            "sha256": json_io.digest_file(descriptor),
-        },
+        root, baseline, compare_runs.source_identity(root, "B", descriptor)
     )
-    previous = _read(root, "evaluations/challenge/B/metrics.json")
+    previous = files.read_json(root, "evaluations/challenge/B/metrics.json")
     if json_io.digest_file(
         root / "evaluations/challenge/B/test.npz"
     ) != previous["sha256"]["test.npz"] or any(
@@ -314,14 +292,14 @@ def measure(
         "decisions": decisions.measure(model, loaded[0], loaded[2]),
     }
     if variant != "native":
-        summary = _read(root, f"{_PACKED}/{variant}/summary.json")
+        summary = files.read_json(root, f"{_PACKED}/{variant}/summary.json")
         if any(
             summary["test"]["agreement/" + key]
             != result["replay"]["agreement"][key]
             for key in ("macro_f1", "accuracy")
         ):
             raise ValueError("Precision test scores changed")
-    baseline = _read(root, "evaluations/comparison/B/metrics.json")
+    baseline = files.read_json(root, "evaluations/comparison/B/metrics.json")
     if (
         result["decisions"]["suite_sha256"]
         != baseline["decisions"]["suite_sha256"]
@@ -341,9 +319,10 @@ def measure(
         if cohort == "independent":
             if digest != baseline["external_cache_sha256"]:
                 raise ValueError("Independent cache changed")
-            result[cohort] = independent.measure(path)
+            trace = independent.load(path)
+            result[cohort] = independent.measure(trace)
             result["independent_decoded"] = independent.measure(
-                path, decoded=folder / "teacher-labels"
+                trace, decoded=folder / "teacher-labels"
             )
             reference = root / baseline["paths"]["external"]
         else:
@@ -362,48 +341,43 @@ def _score(root: Path, variant: str, combined: Path | None, lock: str) -> None:
         != lock
     ):
         raise ValueError("Finalist selection changed before scoring")
-    selection = _read(folder, "selection.json")
+    selection = files.read_json(folder, "selection.json")
     training_run.require_devices(1, selection["platform"])
-    with tempfile.TemporaryDirectory(dir=folder) as scratch:
-        stage = Path(scratch) / variant
-        stage.mkdir()
+    with files.staged_directory(folder / variant) as stage:
         inputs = _sources(root, selection, variant)
         result = _measure(root, selection, variant, combined, stage)
-        files.write_json(stage / "metrics.json", result)
-        files.write_json(
-            stage / "receipt.json",
-            {
-                "inputs": inputs,
-                "files": {
-                    p.name: json_io.digest_file(p) for p in stage.iterdir()
-                },
-            },
-        )
-        stage.rename(folder / variant)
+        write_results(stage, result, inputs)
+
+
+def write_results(
+    stage: Path,
+    result: Record,
+    inputs: dict[str, str],
+    *,
+    revision: str | None = None,
+) -> None:
+    """Seal the metrics and trace files before publishing a supplemental run."""
+    files.write_json(stage / "metrics.json", result)
+    receipt: Record = {
+        "inputs": inputs,
+        "files": {p.name: json_io.digest_file(p) for p in stage.iterdir()},
+    }
+    if revision is not None:
+        receipt["revision"] = revision
+    files.write_json(stage / "receipt.json", receipt)
 
 
 def _verify(root: Path, selection: Record, variant: str) -> Record:
     folder = root / _REPORT / variant
-    receipt = _read(folder, "receipt.json")
+    receipt = files.read_json(folder, "receipt.json")
     if receipt["inputs"] != _sources(root, selection, variant):
         raise ValueError("Finalist scoring inputs changed")
-    traces = {"independent", "challenge"}
-    if variant == "native":
-        traces.add("test")
-    expected = frozenset(
-        {f"{key}.{ext}" for key in traces for ext in ("npz", "json")}
-        | {"metrics.json"}
-    )
-    files.verify(
-        folder,
-        [files.FileEntry(k, v) for k, v in receipt["files"].items()],
-        expected_paths=expected,
-    )
+    independent.verify_outputs(folder, receipt, native=variant == "native")
     if variant != "native":
         model = root / _PACKED / variant / "model"
-        hashes = _read(model, "manifest.json")["shards"]
+        hashes = files.read_json(model, "manifest.json")["shards"]
         files.verify(model, [files.FileEntry(k, v) for k, v in hashes.items()])
-    return _read(folder, "metrics.json")
+    return files.read_json(folder, "metrics.json")
 
 
 def score(
@@ -412,7 +386,7 @@ def score(
     """Launch one guarded child at a time, rechecking any completed scores."""
     folder = root / _REPORT
     lock = files.contained_file(folder, "selection.json")
-    if _read(folder, lock.name) != selection:
+    if files.read_json(folder, lock.name) != selection:
         raise ValueError("Expected the frozen selection")
     digest = json_io.digest_file(lock)
     run, data = _paths(root, selection["selected"], combined)

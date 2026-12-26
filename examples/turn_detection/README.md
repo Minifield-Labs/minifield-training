@@ -107,13 +107,17 @@ and checkpoint identities when it resumes.
 
 The selected artifacts are `checkpoints/upper/rank-32/adapter/` and
 `checkpoints/full-sft/selected.json`. Keep the full snapshot referenced by
-the latter. This stage uses validation alone and skips completed exports.
+the latter. This stage uses validation alone. A checkpoint manifest lets the launcher
+skip the probe. The launcher skips adapter training for D once the trainer
+records the selected step after reloading the adapter.
 
 The `data-probe` and `data-sample` stages read the same Colab secret to
 prepare [independent recordings](extra_corpora.md) under
 `datasets/independent`. Run them in order. Both use the original 20h
 manifest. The sampler requests 12 additional conversations per source
 with seed 43. Keep these sessions outside training and model selection.
+The probe records source failures by exception type. Unexpected errors
+stop the probe before it writes a new report.
 
 ## Private full fine-tuning on 4 sources
 

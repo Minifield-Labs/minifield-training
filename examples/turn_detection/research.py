@@ -114,19 +114,12 @@ def _compress(root: Path, platform: str) -> None:
         args.extend(("--candidate", mode, runs[key]))
     for variant in precision.VARIANTS:
         dest = output / variant
-        summary = dest / "summary.json"
-        if (
-            summary.exists()
-            and "test" in json.loads(summary.read_bytes())
-            and (
-                variant != "bf16" or (dest / "evaluations/merge.json").exists()
-            )
-        ):
+        if precision.test_complete(dest, variant):
             continue
         if (
             variant == "qat-int4"
             and not (dest / "model").exists()
-            and not any((dest / "training/checkpoints").glob("step-*"))
+            and not series.has_checkpoint(dest / "training")
         ):
             series.invoke(
                 "precision",
@@ -143,7 +136,7 @@ def _compress(root: Path, platform: str) -> None:
 def research(root: Path, runtime: str, *, platform: str = "tpu") -> None:
     """Resume training, precision tests and independent evaluations."""
     first_results(root)
-    if not (series.paths(root)["C"] / "adapter/model.safetensors").exists():
+    if series.adapter_selection(series.paths(root)["C"]) is None:
         series.invoke(
             "train",
             "--platform",

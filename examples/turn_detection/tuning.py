@@ -2,7 +2,6 @@
 
 import argparse
 import dataclasses
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -36,15 +35,17 @@ TRIALS = {
 
 
 def _digest(data: Path) -> str:
-    hashes = train_data.verified_manifest(data)
-    return hashlib.sha256(json_io.canonical(hashes).encode()).hexdigest()
+    return json_io.digest(train_data.verified_manifest(data))
 
 
 def _selected(
-    run: Path, expected: train.Settings, digest: str
+    run: Path,
+    expected: train.Settings,
+    digest: str,
+    selection: tuple[int, int] | None,
 ) -> tuple[Path, Record]:
     """Check the pinned source, export and reload evidence before scoring."""
-    recipe = json.loads(files.contained_file(run, "run.json").read_bytes())
+    recipe = files.read_json(run, "run.json")
     if (
         recipe["format"] != "minifield.turn-lora/1"
         or recipe["source"] != dataclasses.asdict(pretrained.BASE)
@@ -63,21 +64,9 @@ def _selected(
     )
     if any(config.get(k) != v for k, v in recipe.items()):
         raise ValueError("Export differs from training metadata")
-    step = config["step"]
-    if not isinstance(step, int) or isinstance(step, bool):
-        raise ValueError("Invalid adapter step")
-    events = [
-        json.loads(line)
-        for line in files.contained_file(run, "events.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if line.strip()
-    ]
-    sizes = {int(e["epoch_size"]) for e in events if "epoch_size" in e}
-    selected = {e["selected_step"] for e in events if "selected_step" in e}
-    if len(sizes) != 1 or selected != {step}:
-        raise ValueError("Missing epoch size or verified export event")
-    size = sizes.pop()
+    if selection is None or selection[0] != config["step"]:
+        raise ValueError("Missing verified export event")
+    step, size = selection
     if size < 1 or step not in range(size, size * (expected.epochs + 1), size):
         raise ValueError("Selected step must end a validation epoch")
     return files.contained_file(
@@ -98,13 +87,6 @@ def _enroll(
         enrolled = json.loads(path.read_bytes())
         if enrolled != {**request, "revision": enrolled["revision"]}:
             raise ValueError("Trial inputs changed")
-        if (
-            enrolled["revision"] != revision
-            and not (path.parent / "adapter/config.json").exists()
-        ):
-            raise ValueError(
-                "Resume a partial trial from its original revision"
-            )
         return dict(enrolled)
     if verify_only:
         raise ValueError("Missing trial enrollment")
@@ -148,25 +130,10 @@ def _launch(
         "--epochs",
         str(settings.epochs),
     )
-    if (probe_only or settings.rank >= 128) and not any(
-        (run / "checkpoints").glob("step-*/manifest.json")
-    ):
+    if (probe_only or settings.rank >= 128) and not series.has_checkpoint(run):
         series.invoke("train", *args, "--max-steps", "2", "--trace-phases")
     if not probe_only:
         series.invoke("train", *args)
-
-
-def _verified_export_event(run: Path) -> bool:
-    """An interruption can leave a bundle awaiting its first reload."""
-    if not (run / "adapter/config.json").exists():
-        return False
-    events = files.contained_file(run, "events.jsonl")
-    with events.open(encoding="utf-8") as stream:
-        return any(
-            "selected_step" in json.loads(line)
-            for line in stream
-            if line.strip()
-        )
 
 
 def tune(
@@ -197,17 +164,18 @@ def tune(
         files.contained_file(root, f"evaluations/{stage}/summary.json")
     original = root / "datasets/features"
     digest = _digest(original)
-    reference, baseline = _selected(series.paths(root)["B"], _BASE, digest)
+    base = series.paths(root)["B"]
+    reference, baseline = _selected(
+        base, _BASE, digest, series.adapter_selection(base)
+    )
     baseline["validation_sha256"] = json_io.digest_file(reference)
     caches = {False: (original, digest)}
     if any(name.startswith("expanded") for name in names):
         if combined is None or not combined.is_dir():
             raise ValueError("Expanded trials require --combined")
-        combine.build(root, combined)
+        combine.verify(root, combined)
         caches[True] = combined / "features", _digest(combined / "features")
     reports = root / "evaluations/tuning"
-    if not verify_only:
-        reports.mkdir(parents=True, exist_ok=True)
     for name in names:
         data, data_hash = caches[name.startswith("expanded")]
         settings = TRIALS[name]
@@ -226,13 +194,21 @@ def tune(
             revision,
             verify_only=verify_only,
         )
-        if not _verified_export_event(run):
+        selection = series.adapter_selection(run)
+        if selection is None:
+            if request["revision"] != revision:
+                raise ValueError(
+                    "Resume a partial trial from its original revision"
+                )
             if verify_only or path.exists():
                 raise ValueError("Published trial lost its adapter")
             _launch(root, data, run, settings, platform, probe_only)
             if probe_only:
                 continue
-        trace, evidence = _selected(run, settings, data_hash)
+            selection = series.adapter_selection(run)
+        trace, evidence = _selected(run, settings, data_hash, selection)
+        if probe_only and not path.exists():
+            continue
         paired = validation.compare(reference, [trace])
         paired["reference"]["path"] = reference.relative_to(root).as_posix()
         paired["candidates"][0]["path"] = trace.relative_to(root).as_posix()
@@ -243,6 +219,7 @@ def tune(
         elif verify_only:
             raise ValueError("Missing completed validation result")
         else:
+            reports.mkdir(parents=True, exist_ok=True)
             files.write_json(path, result)
         metrics = paired["candidates"][0]
         print(

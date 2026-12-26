@@ -25,7 +25,9 @@ playback flags, human labels and teacher logits.
 The complete directory appears at `evaluations/full-all/<ALL_RUN>` after
 scoring succeeds. It holds `test`, `independent` and `challenge` NPZ and JSON
 pairs, `metrics.json` and a receipt binding the revision, inputs and output
-digests. Repeating the command verifies the receipt and reuses the results.
+digests. It uses the [finalist](finalist.md) receipt format with an extra
+revision field. Repeating the command verifies the receipt and reuses the
+results.
 Use a separate name for a new training run. The original 10-model report
 and tuning results stay untouched.
 
