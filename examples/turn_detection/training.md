@@ -85,6 +85,10 @@ run, element for element.
 
 `events.jsonl` records the visible device count and device kind on each
 invocation alongside the cursor and number of trainable parameters.
+The adapter, QAT and full trainers print each event and append the same
+canonical JSON line to the log. Evaluation events include the evaluation
+name, macro F1 and accuracy for each reference. Detailed metrics stay
+in `evaluations/`.
 
 The adapter belongs only to the turn task. Keep all ordinary d1 decisions
 on the original base with an empty adapter mapping. The CPU fixture scores

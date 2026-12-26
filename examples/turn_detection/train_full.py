@@ -80,23 +80,11 @@ class _Plan:
         self.report(checkpoint=str(path))
 
     def report(self, **values: object) -> None:
-        line = json_io.canonical(values)
-        print(line, flush=True)
-        with (self.output / "events.jsonl").open(
-            "a", encoding="utf-8"
-        ) as stream:
-            stream.write(line + "\n")
+        evaluate.report(self.output, values)
 
     def score(self, params: types.Parameters, name: str, split: str) -> float:
         metrics = self.evaluator.score(self.records[split], params, name)
-        self.report(
-            evaluation=name,
-            **{
-                key: value
-                for key, value in metrics.items()
-                if key.endswith(("/macro_f1", "/accuracy"))
-            },
-        )
+        self.report(**evaluate.summary(name, metrics))
         return metrics[self.metric]
 
 
@@ -223,7 +211,8 @@ def _fit(
     return best
 
 
-def _bind(output: Path, metadata: dict[str, object]) -> str:
+def bind_recipe(output: Path, metadata: dict[str, object]) -> str:
+    """Pin the canonical run description and return its checkpoint identity."""
     output.mkdir(parents=True, exist_ok=True)
     config = output / "run.json"
     encoded = json_io.canonical(metadata)
@@ -327,7 +316,7 @@ def run(
         else train_data.balancing(records["train"])
     )
     metric = "human_student/macro_f1" if select_human else "agreement/macro_f1"
-    identity = _bind(
+    identity = bind_recipe(
         output,
         {
             "format": "minifield.turn-full/1",

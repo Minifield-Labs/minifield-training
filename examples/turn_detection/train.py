@@ -129,26 +129,14 @@ class Run:
 
     def report(self, values: Mapping[str, object]) -> None:
         """Stream a compact log to the notebook and persistent storage."""
-        line = json_io.canonical(values)
-        print(line, flush=True)
-        with (self.output / "events.jsonl").open("a", encoding="utf-8") as file:
-            file.write(line + "\n")
+        evaluate.report(self.output, values)
 
     def score(
         self, name: str, split: str, adapters: types.Parameters
     ) -> dict[str, float]:
         """Persist detailed metrics and emit key results to the console."""
         metrics = self.evaluator.score(self.records[split], adapters, name)
-        self.report(
-            {
-                "evaluation": name,
-                **{
-                    k: v
-                    for k, v in metrics.items()
-                    if k.endswith(("/macro_f1", "/accuracy"))
-                },
-            }
-        )
+        self.report(evaluate.summary(name, metrics))
         return metrics
 
 
@@ -263,14 +251,7 @@ def bind(
         metadata["exposure_sha256"] = json_io.digest(sampling)
     if source is not None:
         metadata["source"] = source
-    encoded = json_io.canonical(metadata)
-    output.mkdir(parents=True, exist_ok=True)
-    description = output / "run.json"
-    if description.exists():
-        if description.read_text(encoding="utf-8") != encoded:
-            raise ValueError("Run settings, source or data changed")
-    else:
-        files.write_json(description, metadata)
+    source_id = train_full.bind_recipe(output, metadata)
     if sampling is not None:
         path = output / "exposure.json"
         if path.exists():
@@ -337,7 +318,7 @@ def bind(
         optimizer_id,
         {
             "run_id": _FORMAT,
-            "source_id": hashlib.sha256(encoded.encode()).hexdigest(),
+            "source_id": source_id,
             "data_sha256": digest,
         },
         metadata,

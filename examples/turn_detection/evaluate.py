@@ -1,6 +1,6 @@
 """Sequence-level comparisons and replayable logits for the same sessions."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import dataclasses
 from pathlib import Path
 
@@ -11,10 +11,28 @@ from examples.turn_detection import train_data
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.batching import dense
+from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 type Forward = train_model.Forward
 OPEN_STATES = (1, 3, 5, 6)
+
+
+def report(output: Path, values: Mapping[str, object]) -> None:
+    """Write the same canonical training event to the console and run log."""
+    line = json_io.canonical(values)
+    print(line, flush=True)
+    with (output / "events.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(line + "\n")
+
+
+def summary(name: str, metrics: Mapping[str, float]) -> dict[str, object]:
+    """Select macro F1 and accuracy for each available reference."""
+    event: dict[str, object] = {"evaluation": name}
+    for key, value in metrics.items():
+        if key.endswith(("/macro_f1", "/accuracy")):
+            event[key] = value
+    return event
 
 
 def compare(

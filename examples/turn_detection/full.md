@@ -45,6 +45,8 @@ roughly 4 GB of weights plus optimizer statistics. The writer groups
 complete tensors into 512 MiB shards and publishes a directory only
 after writing its SHA-256 manifest. Resume checks the data and model
 identities, prompt, class weights, optimizer version, seed and schedule.
+The full trainer and [adapter trainer](training.md) each hash their own
+canonical `run.json` as UTF-8 without a trailing newline.
 An interruption between saves replays the pending updates.
 
 `selected.json` records the best validation step, its path relative to
