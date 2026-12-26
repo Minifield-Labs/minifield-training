@@ -223,6 +223,7 @@ def test_selected_checkpoint(
     else:
         loader.assert_called_once_with(mode, run)
     assert result["decisions"]["code"] == code
+    assert result["replay"]["agreement"]["steps"] == 7
     expected = np.zeros((7, 8), np.float32)
     expected[::2, code] = 2
     with np.load(run / "evaluations/adapted-test.npz") as trace:

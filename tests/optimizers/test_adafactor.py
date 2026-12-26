@@ -28,7 +28,7 @@ def test_rounding_uses_independent_blocks() -> None:
 
 
 def test_factored_update_matches_first_step() -> None:
-    """Compare stacked matrices and a bias to the scalar Adafactor rule."""
+    """Check the first update and a second asymmetric factored moment."""
     matrix = jnp.zeros((2, 16, 32), dtype=jnp.bfloat16)
     bias = jnp.zeros((2,), dtype=jnp.bfloat16)
     state = adafactor.initialize({"matrix": matrix, "bias": bias})
@@ -53,6 +53,21 @@ def test_factored_update_matches_first_step() -> None:
     np.testing.assert_array_equal(
         after.params["bias"].astype(float), [0.125, -0.125]
     )
+    ramp = np.arange(1024).reshape(2, 16, 32) % 13 - 6
+    second = adafactor.advance(
+        after,
+        {"matrix": jnp.asarray(ramp, jnp.float32), "bias": jnp.zeros(2)},
+        1,
+        jnp.float32(0.125),
+        9,
+    )
+    fraction = 2**-0.8
+    prior = np.array([1, 4])[:, None, None]
+    dense = prior + fraction * (ramp**2 - prior)
+    for moments, axis in ((second.rows, 2), (second.columns, 1)):
+        np.testing.assert_allclose(
+            moments["matrix"], dense.mean(axis), rtol=2e-7
+        )
 
 
 def test_nonfinite_gradient_aborts() -> None:

@@ -79,8 +79,17 @@ def test_stacked_merge_and_qat(placement: str, count: int) -> None:
         cfg, jax.random.key(14), rank=2, placement=placement
     ) | audio.init_lora(flat, jax.random.key(15), rank=2)
     adapters = {k: v + 0.1 for k, v in adapters.items()}
+    layer = "3.conv.out_proj" if placement == "conv" else "2.self_attn.q_proj"
+    stem = "model.language_model.layers." + layer
+    x = jnp.arange(1, 9, dtype=jnp.float32)
+    adapters[stem + ".lora_A"] = jnp.stack((x, jnp.ones_like(x)))
+    adapters[stem + ".lora_B"] = jnp.stack((jnp.ones_like(x), 2 * x), axis=1)
     merged = compressed.merge(weights, adapters, 4.0, placement)
-    packed = text.pack(cfg, compressed.merge(flat, adapters, 4.0, placement))
+    ungrouped = compressed.merge(flat, adapters, 4.0, placement)
+    np.testing.assert_array_equal(
+        ungrouped[stem + ".weight"], 4 * x[:, None] + 3 * x
+    )
+    packed = text.pack(cfg, ungrouped)
     for key in packed:
         np.testing.assert_array_equal(merged[key], packed[key])
     prepared = compressed.apply(

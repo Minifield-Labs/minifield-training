@@ -13,14 +13,13 @@ def test_e4m3fn_bits() -> None:
     finite = np.arange(256, dtype=np.uint8)
     finite = finite[(finite & 127) != 127]
     values = finite.view(jnp.float8_e4m3fn).astype(np.float32)
-    x = np.concatenate((values, [0.0009765625, 1.0625])).astype(np.float32)
+    ties = np.array([2**-10, 1.0625, 1.1875], np.float32)
+    x = np.concatenate((values, ties, values[:127]))
     matrix = np.stack([x, -x])
-    matrix[:, 127] = 448
-    matrix[:, -1] = -448
     code, scale = weight_codes.encode(jnp.asarray(matrix), "fp8")
     expected = matrix.astype(jnp.float8_e4m3fn)
     np.testing.assert_array_equal(code, expected.view(np.uint8))
-    np.testing.assert_array_equal(scale, np.ones((2, 2)))
+    np.testing.assert_array_equal(scale, np.ones((2, 3)))
     y = weight_codes.decode(code, scale, "fp8")
     np.testing.assert_array_equal(
         y.astype(jnp.float32), expected.astype(np.float32)
