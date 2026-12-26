@@ -215,9 +215,11 @@ def test_probe_skips_exported_trial(
 ) -> None:
     """A short run can export during the probe. Leave reporting to training."""
     digest = _setup(tmp_path)
+    calls: list[str] = []
 
     def launch(module: str, *args: str | Path) -> None:
-        assert module == "train" and "--max-steps" in args
+        calls.append(module)
+        assert "--max-steps" in args
         _finish(
             tmp_path / "checkpoints/tuning/lr32", tuning.TRIALS["lr32"], digest
         )
@@ -225,4 +227,5 @@ def test_probe_skips_exported_trial(
     monkeypatch.setattr(series, "invoke", launch)
     for _ in range(2):
         tuning.tune(tmp_path, ["lr32"], _PIN, probe_only=True)
+        assert calls == ["train"]
     assert not (tmp_path / "evaluations/tuning").exists()

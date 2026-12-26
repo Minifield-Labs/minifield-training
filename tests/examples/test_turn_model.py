@@ -15,13 +15,20 @@ def test_prediction_cannot_see_later_audio_or_teacher() -> None:
         "input_ids": jnp.asarray([[0, 1, 0]]),
     }
     before = train_model.forward(cfg, layout, base, {}, batch)
-    batch["input_ids"] = jnp.asarray([[0, 1, 1]])
-    batch["audio"] = batch["audio"].at[0, 2, :, 0].set(10)
-    batch["logits"] = jnp.full((1, 3, 8), jnp.nan)
-    after = train_model.forward(cfg, layout, base, {}, batch)
     assert before.shape == (1, 3, 8)
-    np.testing.assert_allclose(before[:, :-1], after[:, :-1], atol=1e-6)
-    assert not np.allclose(before[:, -1], after[:, -1])
+    assert np.isfinite(before).all()
+    for change in (
+        {"audio": batch["audio"].at[0, 2, :, 0].set(10)},
+        {"input_ids": jnp.asarray([[0, 1, 1]])},
+    ):
+        after = train_model.forward(cfg, layout, base, {}, batch | change)
+        assert np.isfinite(after).all()
+        np.testing.assert_allclose(before[:, :-1], after[:, :-1], atol=1e-6)
+        assert not np.allclose(before[:, -1], after[:, -1])
+    batch["logits"] = jnp.full((1, 3, 8), jnp.nan)
+    np.testing.assert_array_equal(
+        train_model.forward(cfg, layout, base, {}, batch), before
+    )
 
 
 def test_event_scoring_resets_at_session_boundaries() -> None:

@@ -49,7 +49,7 @@ def test_selection_requires_equal_validation_timelines(tmp_path: Path) -> None:
     sessions, offsets, teacher, labels, playback = evaluate.timeline(records)
     candidates = []
     expected = []
-    for mode, f1 in (("lora", 0.0), ("upper", 0.0), ("full", 1.0)):
+    for mode, f1 in (("lora", 0.0), ("full", 1.0), ("upper", 0.0)):
         run = tmp_path / mode
         candidates.append((mode, run))
         expected.append(artifacts.candidate(run, mode, 5, f1))
@@ -70,7 +70,7 @@ def test_selection_requires_equal_validation_timelines(tmp_path: Path) -> None:
     winner = precision.select(candidates, records, output, "a")
     assert files.read_json(output, "selection.json") == {
         "candidates": expected,
-        "selected": expected[2],
+        "selected": expected[1],
         "data_sha256": "a",
     }
     delta = merge_check.compare(

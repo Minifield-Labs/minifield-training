@@ -15,9 +15,11 @@ def _fixture(root: Path) -> tuple[Path, Path]:
     raw = root / "raw"
     (raw / "test").mkdir(parents=True)
     playing = np.asarray([True, True, False, False, False])
+    pcm = np.zeros(5 * 5120 + 240, np.float32)
+    pcm[0] = 1
     np.savez(
         raw / "test/a.npz",
-        pcm=np.zeros(5 * 5120 + 240, np.float32),
+        pcm=pcm,
         playing=playing,
         labels=np.full(5, 7),
     )
@@ -90,20 +92,17 @@ def test_review_rejects_misalignment(tmp_path: Path) -> None:
     """The held-out playback history and CSV timestamps must both match."""
     directory, trace = _fixture(tmp_path)
     sheet = directory / "review/labels.csv"
-    sheet.write_text(
-        sheet.read_text(encoding="utf-8").replace(",320,", ",321,"),
-        encoding="utf-8",
-    )
+    original = sheet.read_bytes()
+    sheet.write_bytes(original.replace(b",320,", b",321,"))
     with pytest.raises(ValueError, match="timeline changed"):
         adjudicate.score(
             directory, trace, reviewer="fixture", source="synthetic"
         )
-    np.savez(
-        trace,
-        sessions=np.array(["a"]),
-        offsets=np.array([0, 5]),
-        playing=np.zeros(5, np.bool_),
-    )
+    sheet.write_bytes(original)
+    with np.load(trace, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    arrays["playing"][0] = False
+    np.savez(trace, **arrays)
     with pytest.raises(ValueError, match="trace does not match"):
         adjudicate.score(
             directory, trace, reviewer="fixture", source="synthetic"
@@ -118,13 +117,21 @@ def test_reverse_cache_supplies_second_channel(tmp_path: Path) -> None:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest["sessions"]["a"]["playing_steps"]["a--1"] = 0
     path.write_text(json.dumps(manifest), encoding="utf-8")
+    pcm = np.zeros(5 * 5120 + 240, np.float32)
+    pcm[1] = -1
     np.savez(
         raw / "test/a--1.npz",
-        pcm=np.zeros(5 * 5120 + 240, np.float32),
+        pcm=pcm,
         playing=np.zeros(5, np.bool_),
     )
     directory = tmp_path / "both"
     adjudicate.packet(raw, directory)
-    with wave.open(str(directory / "review/clip-0002.wav"), "rb") as clip:
-        assert clip.getnchannels() == 2
-        assert clip.getnframes() == 5 * 5120 + 240
+    for name, expected in (
+        ("0001", [0, 32767, -32767, 0]),
+        ("0002", [32767, 0, 0, -32767]),
+    ):
+        path = directory / f"review/clip-{name}.wav"
+        with wave.open(str(path), "rb") as clip:
+            assert clip.getnchannels() == 2
+            assert clip.getnframes() == len(pcm)
+            assert np.frombuffer(clip.readframes(2), "<i2").tolist() == expected
