@@ -1,7 +1,7 @@
 """Extract paired teacher and full-mel training targets in one TPU pass."""
 
 import argparse
-from concurrent import futures
+import contextlib
 import dataclasses
 import errno
 import json
@@ -22,6 +22,7 @@ from examples.turn_detection import full_blocks
 from examples.turn_detection import prelabel
 from examples.turn_detection import prepare
 from minifield_training.artifacts import files
+from minifield_training.batching import stream
 from minifield_training.core import json_io
 
 type Record = dict[str, Any]
@@ -323,12 +324,9 @@ def _produce(
     steps = pairs = 0
     total = len(sample["sessions"])
     started = time.monotonic()
-    with futures.ThreadPoolExecutor(max_workers=1) as worker:
-        pending = worker.submit(load, jobs[0])
-        for i, (index, key, record) in enumerate(jobs):
-            session = pending.result()
-            if i + 1 < len(jobs):
-                pending = worker.submit(load, jobs[i + 1])
+    with contextlib.closing(stream.read_ahead(jobs, load)) as sessions:
+        for i, session in sessions:
+            index, key, record = jobs[i]
             receipts[key] = cache.extract(session, record, engine, store)
             del session
             steps += record["steps"]

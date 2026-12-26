@@ -26,7 +26,9 @@ must match exactly.
 
 The worker schedules only missing streams from the requested number of
 recordings. Resuming a half-finished pair counts as 1 new recording. One
-CPU thread reads, hashes and decodes at most 1 perspective ahead. Inference,
+CPU thread reads, hashes and decodes at most 1 perspective ahead.
+Cache extraction and block training use the same `stream.read_ahead`
+iterator. Both release the current buffer before advancing. Inference,
 teacher resets, mel extraction and writes stay on the main thread in
 recording order. A failed read surfaces when its turn arrives, preserving
 the previous receipt.

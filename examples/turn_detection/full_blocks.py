@@ -1,7 +1,7 @@
 """Replay deterministic, bounded blocks of full-model speech windows."""
 
 from collections.abc import Iterator
-from concurrent import futures
+import contextlib
 import dataclasses
 import hashlib
 import io
@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from examples.turn_detection import train_data
 from minifield_training.artifacts import files
 from minifield_training.batching import contracts
+from minifield_training.batching import stream
 from minifield_training.core import json_io
 
 _FORMAT = "minifield.turn-blocks/1"
@@ -215,12 +216,10 @@ class Training:
         if not schedule or start >= stop:
             return
         tail: list[Window] = []
-        with futures.ThreadPoolExecutor(max_workers=1) as worker:
-            pending = worker.submit(self._load, schedule[0][1])
-            for i, (index, _, span) in enumerate(schedule):
-                rows = pending.result()
-                if i + 1 < len(schedule):
-                    pending = worker.submit(self._load, schedule[i + 1][1])
+        blocks = stream.read_ahead(schedule, lambda group: self._load(group[1]))
+        with contextlib.closing(blocks):
+            for i, rows in blocks:
+                index, _, span = schedule[i]
                 rng = np.random.default_rng([seed, index, 1])
                 order = rng.permutation(len(rows))
                 current = tail + [rows[j] for j in order[span]]

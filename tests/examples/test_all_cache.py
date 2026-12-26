@@ -1,5 +1,6 @@
 """Offline tests for direct mel extraction and paired cache recovery."""
 
+from concurrent import futures
 import errno
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
+import weakref
 import zipfile
 
 import jax.numpy as jnp
@@ -24,6 +26,7 @@ from examples.turn_detection import prepare
 from examples.turn_detection import series
 from examples.turn_detection import train_data
 from minifield_training.artifacts import files
+from minifield_training.batching import stream
 from minifield_training.core import json_io
 from minifield_training.models.d1_omni import audio
 
@@ -194,11 +197,16 @@ def test_interrupted_holdout_copy(
         patch.setattr(shutil, "copyfile", interrupt)
         with pytest.raises(InterruptedError):
             all_cache.stage(tmp_path, _RUNTIME)
+    assert not list((folder / "full").rglob("*.npz"))
+    for kind in ("teacher-labels", "full"):
+        assert not (folder / kind / "manifest.json").exists()
     leftover = folder / "abandoned"
     leftover.mkdir()
     (leftover / "held.npz").write_bytes(b"partial")
     all_cache.stage(tmp_path, _RUNTIME, 1)
     assert engine.calls == 2
+    key = "full/validation/validation0.npz"
+    assert (folder / key).read_bytes() == (folder.parent / key).read_bytes()
 
 
 def test_limit_recovery_and_holdouts(
@@ -293,13 +301,23 @@ def test_one_read_ahead(
     setup_cache(tmp_path, monkeypatch)
     loaded = threading.Event()
     reads: list[str] = []
+    live: list[weakref.ReferenceType[prepare.Session]] = []
+    submitted: list[str] = []
+    submit = futures.ThreadPoolExecutor.submit
     parent = threading.current_thread()
     read = prelabel.stream
     infer = prepare.infer
 
+    def track(worker: Any, load: Any, job: all_cache.Job) -> Any:
+        submitted.append(job[1])
+        return submit(worker, load, job)
+
     def observe(raw: Path, key: str, *args: Any) -> prepare.Session:
         assert threading.current_thread() is not parent
+        if len(live) >= 2:
+            assert live[-2]() is None
         result = read(raw, key, *args)
+        live.append(weakref.ref(result))
         reads.append(key)
         if key == "train/a--1.npz":
             loaded.set()
@@ -307,14 +325,35 @@ def test_one_read_ahead(
 
     def wait(engine: Any, session: prepare.Session) -> prepare.Arrays:
         assert threading.current_thread() is parent
-        assert loaded.wait(5)
-        assert reads == ["train/a.npz", "train/a--1.npz"]
+        if session.key == "train/a.npz":
+            assert loaded.wait(5)
+            assert submitted == reads == ["train/a.npz", "train/a--1.npz"]
         return infer(engine, session)
 
+    monkeypatch.setattr(futures.ThreadPoolExecutor, "submit", track)
     monkeypatch.setattr(prelabel, "stream", observe)
     monkeypatch.setattr(prepare, "infer", wait)
-    all_cache.stage(tmp_path, _RUNTIME, 1)
-    assert reads == ["train/a.npz", "train/a--1.npz"]
+    all_cache.stage(tmp_path, _RUNTIME, 2)
+    assert (
+        submitted
+        == reads
+        == ["train/a.npz", "train/a--1.npz", "train/b.npz", "train/b--1.npz"]
+    )
+
+
+def test_read_ahead_close() -> None:
+    """An early stop joins the worker without loading a third item."""
+    reads: list[int] = []
+
+    def load(index: int) -> threading.Thread:
+        reads.append(index)
+        return threading.current_thread()
+
+    pending = stream.read_ahead(range(4), load)
+    _, worker = next(pending)
+    pending.close()
+    assert not worker.is_alive()
+    assert reads == [0, 1]
 
 
 def test_failed_prefetch_partial_pair(
