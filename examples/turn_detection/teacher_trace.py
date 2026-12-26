@@ -1,8 +1,9 @@
 """Bind decoded reference states to an existing chronological test trace."""
 
+from collections.abc import Mapping
 import io
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -35,28 +36,43 @@ class Timeline(NamedTuple):
             raise ValueError(f"Invalid {kind} trace timeline")
 
 
-def predictions(
-    path: Path | io.BytesIO, kind: str
-) -> tuple[Timeline, NDArray[np.bool_], NDArray[np.int32], NDArray[np.float32]]:
-    """Read shared trace fields before applying split-specific label rules."""
-    with np.load(path, allow_pickle=False) as trace:
-        timeline = Timeline(
-            trace["sessions"], trace["offsets"], trace["teacher_logits"]
-        )
-        playing = np.asarray(trace["playing"])
-        labels = np.asarray(trace["labels"])
-        student = trace["student_logits"]
+class Predictions(NamedTuple):
+    """Student and teacher predictions on the same recorded playback."""
+
+    timeline: Timeline
+    playing: NDArray[np.bool_]
+    student: NDArray[np.float32]
+
+
+type Labeled = tuple[Predictions, NDArray[np.int32]]
+
+
+def predictions(data: Mapping[str, NDArray[Any]], kind: str) -> Predictions:
+    """Read the shared fields, including traces without labels."""
+    timeline = Timeline(
+        data["sessions"], data["offsets"], data["teacher_logits"]
+    )
     timeline.validate(kind)
+    playing = data["playing"]
+    student = data["student_logits"]
     if (
         playing.shape != (len(timeline.teacher_logits),)
         or playing.dtype != np.bool_
-        or labels.dtype.kind != "i"
-        or labels.shape != playing.shape
         or student.shape != timeline.teacher_logits.shape
         or not np.isfinite(student).all()
     ):
         raise ValueError(f"Invalid {kind} trace")
-    return timeline, playing, labels, student
+    return Predictions(timeline, playing, student)
+
+
+def labeled(path: Path | io.BytesIO, kind: str) -> Labeled:
+    """Require signed labels aligned with each prediction."""
+    with np.load(path, allow_pickle=False) as data:
+        trace = predictions(data, kind)
+        labels = np.asarray(data["labels"])
+    if labels.dtype.kind != "i" or labels.shape != trace.playing.shape:
+        raise ValueError(f"Invalid {kind} trace")
+    return trace, labels
 
 
 def decoded(

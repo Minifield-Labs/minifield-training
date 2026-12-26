@@ -3,10 +3,12 @@
 import json
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from tokenizers import Tokenizer  # type: ignore[import-untyped]
 from tokenizers import models
+from tokenizers import normalizers
 from tokenizers import pre_tokenizers
 
 from examples.turn_detection import decisions
@@ -70,8 +72,10 @@ def test_decoded_replay(tmp_path: Path) -> None:
         np.savez(file, logits=logits, decoded=np.array([1, 5, 7], np.int32))
         hashes[key] = json_io.digest_file(file)
     (targets / "manifest.json").write_text(json.dumps(hashes), encoding="utf-8")
-    assert replay.trace(path)["actions"]["early_responses"] == 0
-    result = replay.trace(path, decoded=targets)
+    trace = replay.load(path)
+    path.unlink()
+    assert replay.trace(trace)["actions"]["early_responses"] == 0
+    result = replay.trace(trace, decoded=targets)
     assert result["actions"]["early_responses"] == 1
     assert result["actions"]["respond/missed"] == 1
     assert result["actions"]["respond/one_step_early"] == 1
@@ -160,9 +164,25 @@ def test_decisions(tmp_path: Path) -> None:
     vocab = {name: i for i, name in enumerate(["[UNK]", *"ABCDEF"])}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.normalizer = normalizers.Sequence(
+        [
+            normalizers.Replace(rows[0][1], "C B"),
+            normalizers.Replace(rows[1][1], "D C F"),
+        ]
+    )
     tokenizer.save(str(tmp_path / "tokenizer.json"))
     cfg, _, weights = train_model.tiny()
+    weights = {k: jnp.zeros_like(v) for k, v in weights.items()}
+    weights["model.language_model.embedding_norm.weight"] = jnp.ones(cfg.hidden)
+    table = jnp.eye(cfg.vocab, cfg.hidden)
+    weights["model.language_model.embed_tokens.weight"] = table.at[0].set(
+        table[1]
+    )
     result = decisions.measure(tmp_path, cfg, weights)
+    assert result["predicted"] == ["weather", "worker"] + ["talk"] * 46
+    assert result["correct"] == 6
     assert result["count"] == 48
-    assert result["suite_sha256"] == decisions.suite_digest()
+    assert result["suite_sha256"] == (
+        "7bcfc952ed6885e8e958e740c2a68280ccdb93ba9b3cc4ddcd207f63b5842e85"
+    )
     assert result["expected"] == [r for r, _ in rows]

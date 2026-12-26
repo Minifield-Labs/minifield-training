@@ -97,10 +97,19 @@ def test_reject_mismatch(tmp_path: Path, change: str) -> None:
         validation.compare(reference, [trial])
 
 
-def test_reject_test_before_open(tmp_path: Path) -> None:
-    """A missing test path must never be opened or hashed."""
+def test_reject_test_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even a well-formed held-out trace must stay unread."""
+    read = Path.read_bytes
+
+    def guarded(path: Path) -> bytes:
+        assert path != test
+        return read(path)
+
     validation_path = _write(tmp_path / "base-validation.npz", _REFERENCE)
-    test = tmp_path / "adapted-test.npz"
+    test = _write(tmp_path / "adapted-test.npz", _CANDIDATE)
+    monkeypatch.setattr(Path, "read_bytes", guarded)
     for left, right in ((validation_path, test), (test, validation_path)):
         with pytest.raises(ValueError, match="Expected a validation"):
             validation.compare(left, [right])

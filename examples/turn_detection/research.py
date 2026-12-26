@@ -19,7 +19,7 @@ def first_results(root: Path, *, decoded: bool = False) -> None:
     target = root / "evaluations" / "replay"
     target.mkdir(exist_ok=True, parents=True)
     for run, name in (("A", "base-test"), ("B", "adapted-test")):
-        trace = folder / f"{name}.npz"
+        trace = replay.load(folder / f"{name}.npz")
         report = replay.trace(trace)
         files.write_json(target / f"{run}.json", report)
         print(run, report["actions"], flush=True)

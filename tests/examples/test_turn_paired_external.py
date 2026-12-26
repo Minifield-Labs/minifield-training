@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from examples.turn_detection import compare_runs
-from examples.turn_detection import independent
 from examples.turn_detection import paired_external
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
@@ -182,15 +181,25 @@ def test_reject_timeline_and_bytes(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="teacher_logits"):
         paired_external.compare(tmp_path, "E", "finalist-native")
     path = tmp_path / "evaluations/tuning/finalist/native/independent.npz"
-    path.write_bytes(b"tampered")
+    control = tmp_path / "evaluations/comparison/E/external.npz"
+    path.write_bytes(control.read_bytes())
     with pytest.raises(ValueError, match="SHA-256"):
         paired_external.compare(tmp_path, "E", "finalist-native")
 
 
-def test_reject_changed_finalist_inputs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("change", ["selection", "independent", "challenge"])
+def test_reject_changed_finalist_inputs(tmp_path: Path, change: str) -> None:
     """Bind the frozen selection and both cohort inventories to the receipt."""
     fixtures(tmp_path)
-    selection = tmp_path / "evaluations/tuning/finalist/selection.json"
-    files.write_json(selection, {"selected": "another"})
-    with pytest.raises(ValueError, match="SHA-256"):
-        independent.finalist_trace(tmp_path, "finalist-native", "challenge")
+    folder = tmp_path / "evaluations/tuning/finalist"
+    if change == "selection":
+        files.write_json(folder / "selection.json", {"selected": "another"})
+        reason = "SHA-256 mismatch: .*selection"
+    else:
+        path = folder / "native/receipt.json"
+        receipt = json.loads(path.read_bytes())
+        del receipt["inputs"][f"datasets/{change}/full/manifest.json"]
+        files.write_json(path, receipt)
+        reason = "Missing finalist scoring inputs"
+    with pytest.raises(ValueError, match=reason):
+        paired_external.compare(tmp_path, "E", "finalist-native")

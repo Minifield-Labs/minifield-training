@@ -41,7 +41,7 @@ def _load(path: Path) -> _Trace:
     ):
         raise ValueError("Expected a validation trace")
     payload = path.read_bytes()
-    timeline, playing, labels, student = teacher_trace.predictions(
+    (timeline, playing, student), labels = teacher_trace.labeled(
         io.BytesIO(payload), "validation"
     )
     sessions, offsets, teacher = timeline

@@ -18,6 +18,7 @@ from examples.turn_detection import independent
 from examples.turn_detection import precision
 from examples.turn_detection import replay
 from examples.turn_detection import series
+from examples.turn_detection import teacher_trace
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
@@ -43,19 +44,18 @@ def _rate(value: float) -> str:
     return f"{value:.4f}"
 
 
-def _timeline(path: Path) -> str:
+def _timeline(snapshot: teacher_trace.Labeled) -> str:
+    (timeline, playing, _), labels = snapshot
     digest = hashlib.sha256()
-    with np.load(path, allow_pickle=False) as data:
-        for key in (
-            "sessions",
-            "offsets",
-            "playing",
-            "teacher_logits",
-            "labels",
-        ):
-            x = np.asarray(data[key])
-            digest.update(str((key, x.shape, x.dtype.str)).encode())
-            digest.update(x.tobytes())
+    for key, x in (
+        ("sessions", timeline.sessions),
+        ("offsets", timeline.offsets),
+        ("playing", playing),
+        ("teacher_logits", timeline.teacher_logits),
+        ("labels", labels),
+    ):
+        digest.update(str((key, x.shape, x.dtype.str)).encode())
+        digest.update(x.tobytes())
     return digest.hexdigest()
 
 
@@ -116,12 +116,14 @@ def _observations(root: Path) -> dict[str, Data]:
             root, result, compare_runs.source_identity(root, name, descriptor)
         )
         _routes(result["decisions"])
-        if replay.trace(test) != result["replay"]:
+        held_out = teacher_trace.labeled(test, "test")
+        if replay.trace(held_out[0]) != result["replay"]:
             raise ValueError(f"Test scores differ from trace for {name}")
         result["replay_decoded"] = replay.trace(
-            test, decoded=root / "teacher-labels"
+            held_out[0], decoded=root / "teacher-labels"
         )
-        trace = independent.load(external)
+        snapshot = teacher_trace.labeled(external, "external")
+        trace = independent.load(snapshot)
         _annotations(trace, onsets)
         if (
             independent.measure(trace, decoded=decoded)
@@ -138,8 +140,8 @@ def _observations(root: Path) -> dict[str, Data]:
             raise ValueError("Need both annotation classes")
         identities.add(
             (
-                _timeline(test),
-                _timeline(external),
+                _timeline(held_out),
+                _timeline(snapshot),
                 result["external_cache_sha256"],
             )
         )

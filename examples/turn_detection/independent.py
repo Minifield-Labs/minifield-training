@@ -105,13 +105,6 @@ def verify_outputs(
     )
 
 
-def finalist_trace(root: Path, name: str, cohort: str) -> Path:
-    """Read only a named tuning finalist."""
-    if name not in FINALISTS:
-        raise ValueError("Unknown finalist")
-    return supplemental_trace(root, name, cohort)
-
-
 @dataclasses.dataclass(frozen=True)
 class Trace:
     """Validated predictions from one external test inventory."""
@@ -140,11 +133,11 @@ def require_same(left: Trace, right: Trace) -> None:
             raise ValueError(f"Different external timeline: {key}")
 
 
-def load(path: Path) -> Trace:
+def load(path: Path | teacher_trace.Labeled) -> Trace:
     """Read aligned external predictions grouped by source and recording."""
-    timeline, playing, labels, student = teacher_trace.predictions(
-        path, "external"
-    )
+    if isinstance(path, Path):
+        path = teacher_trace.labeled(path, "external")
+    (timeline, playing, student), labels = path
     sessions, offsets, teacher = timeline
     if not np.isin(labels, (-1, 3, 4)).all() or np.any(
         (labels != -1) & ~playing

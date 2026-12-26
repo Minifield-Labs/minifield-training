@@ -114,40 +114,26 @@ def compare(
     return result
 
 
+def load(path: Path) -> teacher_trace.Predictions:
+    """Read one held-out trace for raw and decoded replay."""
+    with np.load(path, allow_pickle=False) as data:
+        return teacher_trace.predictions(data, "replay")
+
+
 def trace(
-    path: Path, *, decoded: Path | None = None
+    path: Path | teacher_trace.Predictions, *, decoded: Path | None = None
 ) -> dict[str, dict[str, float]]:
     """Compare a student with the raw or decoded held-out teacher stream."""
-    with np.load(path, allow_pickle=False) as data:
-        offsets = np.asarray(data["offsets"])
-        sessions = data["sessions"]
-        playing = data["playing"]
-        teacher = data["teacher_logits"]
-        student = data["student_logits"]
-        if (
-            offsets.shape != (len(sessions) + 1,)
-            or len(set(sessions.tolist())) != len(sessions)
-            or not np.issubdtype(offsets.dtype, np.signedinteger)
-            or playing.ndim != 1
-            or playing.dtype != np.bool_
-            or offsets[0] != 0
-            or offsets[-1] != len(playing)
-            or np.any(np.diff(offsets) <= 0)
-            or teacher.shape != (len(playing), 8)
-            or student.shape != teacher.shape
-            or not np.isfinite(teacher).all()
-            or not np.isfinite(student).all()
-        ):
-            raise ValueError("Invalid replay trace")
-        starts = np.zeros(len(playing), dtype=np.bool_)
-        starts[offsets[:-1]] = True
-        target = (
-            teacher.argmax(-1).astype(np.int32)
-            if decoded is None
-            else teacher_trace.decoded(path, decoded, evaluation_only=False)
-        )
-        output = student.argmax(-1).astype(np.int32)
-        return {
-            "agreement": evaluate.compare(target, output, playing, starts),
-            "actions": compare(target, output, playing, starts),
-        }
+    timeline, playing, student = load(path) if isinstance(path, Path) else path
+    starts = np.zeros(len(playing), dtype=np.bool_)
+    starts[timeline.offsets[:-1]] = True
+    target = (
+        timeline.teacher_logits.argmax(-1).astype(np.int32)
+        if decoded is None
+        else teacher_trace.decoded(timeline, decoded, evaluation_only=False)
+    )
+    output = student.argmax(-1).astype(np.int32)
+    return {
+        "agreement": evaluate.compare(target, output, playing, starts),
+        "actions": compare(target, output, playing, starts),
+    }

@@ -23,7 +23,8 @@ type Counts = independent.Counts
 type Values = NDArray[np.float64]
 
 
-def _path(root: Path, name: str) -> Path:
+def verified_path(root: Path, name: str) -> Path:
+    """Resolve the independent trace after verifying its scoring inputs."""
     if name.startswith(("finalist-", "full-all-")):
         return independent.supplemental_trace(root, name, "independent")
     _, descriptor, _ = compare_runs.inputs(root, name)
@@ -125,7 +126,7 @@ def _summarize(before: Counts, after: Counts, draws: Counts) -> Report:
 
 def compare(root: Path, before: str, after: str) -> Report:
     """Compare the same two student streams against each reference."""
-    paths = [_path(root, name) for name in (before, after)]
+    paths = [verified_path(root, name) for name in (before, after)]
     left, right = map(independent.load, paths)
     independent.require_same(left, right)
     targets = root / "datasets/independent/teacher-labels"

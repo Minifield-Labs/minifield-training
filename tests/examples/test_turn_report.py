@@ -348,19 +348,19 @@ def test_complete_report(experiment: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "reason"),
     (
-        "partial",
-        "routes",
-        "labels",
-        "trace",
-        "cache",
-        "selection",
-        "decoded",
-        "decoded_sha",
+        ("partial", r"qat-int4/metrics\.json"),
+        ("routes", "Mismatched decision suite"),
+        ("labels", "External scores or sources differ for qat-int4"),
+        ("trace", "Comparison trace changed: .*qat-int4/external"),
+        ("cache", "Comparison timelines or external caches differ"),
+        ("selection", "Invalid precision selection"),
+        ("decoded", "Decoded comparison differs for qat-int4"),
+        ("decoded_sha", "Decoded evaluation inputs changed"),
     ),
 )
-def test_reject_incomplete(experiment: Path, failure: str) -> None:
+def test_reject_incomplete(experiment: Path, failure: str, reason: str) -> None:
     """Fail before publishing when one observation is missing or mispaired."""
     folder = experiment / "evaluations/comparison"
     path = folder / "qat-int4/metrics.json"
@@ -369,9 +369,11 @@ def test_reject_incomplete(experiment: Path, failure: str) -> None:
         path.unlink()
     elif failure == "selection":
         selection = experiment / "checkpoints/precision/selection.json"
-        _save(selection, {"candidates": [], "selected": {}})
+        choices = json.loads(selection.read_bytes())
+        choices["selected"] = choices["candidates"][1]
+        _save(selection, choices)
     elif failure == "trace":
-        (path.parent / "external.npz").write_bytes(b"broken")
+        _trace(path.parent / "external.npz", False)
     else:
         if failure == "routes":
             data["decisions"]["expected"].reverse()
@@ -384,8 +386,10 @@ def test_reject_incomplete(experiment: Path, failure: str) -> None:
         else:
             data["independent"]["corpora"]["turn"]["annotated"]["steps"] = 4
         _save(path, data)
-    with pytest.raises((ValueError, FileNotFoundError)):
+    error = FileNotFoundError if failure == "partial" else ValueError
+    with pytest.raises(error, match=reason):
         report.publish(experiment)
+    assert not (folder / "held-out.json").exists()
     assert not (folder / "summary.json").exists()
     assert not (folder / "report.md").exists()
 

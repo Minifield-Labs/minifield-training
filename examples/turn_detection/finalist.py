@@ -286,9 +286,12 @@ def measure(
 ) -> Record:
     """Use the same decision suite, human cues and B timelines for all runs."""
     model = root / "models/d1-omni"
+    snapshot = replay.load(test)
     result: Record = {
-        "replay": replay.trace(test),
-        "replay_decoded": replay.trace(test, decoded=root / "teacher-labels"),
+        "replay": replay.trace(snapshot),
+        "replay_decoded": replay.trace(
+            snapshot, decoded=root / "teacher-labels"
+        ),
         "decisions": decisions.measure(model, loaded[0], loaded[2]),
     }
     if variant != "native":

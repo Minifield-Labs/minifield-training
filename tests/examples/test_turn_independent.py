@@ -89,25 +89,28 @@ def test_near_empty_annotations(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "reason"),
     (
-        {"sessions": ["train"] * 6},
-        {"sessions": ["turn-" + str(i) * 24 for i in range(6)]},
-        {"labels": np.full(24, 3)},
-        {"labels": np.zeros(24)},
-        {"playing": np.zeros(24, bool)},
-        {"playing": np.ones(24, int)},
-        {"offsets": np.arange(7, dtype=float) * 4},
-        {"offsets": [0, 3, 8, 12, 16, 20, 24]},
-        {"teacher_logits": np.full((24, 8), np.nan)},
+        ({"sessions": [f"train{i}" for i in range(6)]}, "external recording"),
+        ({"sessions": [f"turn-{i:024x}" for i in range(6)]}, "perspectives"),
+        ({"sessions": ["train"] * 6}, "timeline"),
+        ({"labels": np.full(24, 3)}, "outside the turn corpus"),
+        ({"labels": [0] + [-1] * 23}, "Invalid external trace"),
+        ({"labels": np.full(24, -1.0)}, "Invalid external trace"),
+        ({"playing": np.zeros(24, bool)}, "Invalid external trace"),
+        ({"playing": np.ones(24, int)}, "Invalid external trace"),
+        ({"offsets": np.arange(7, dtype=float) * 4}, "timeline"),
+        ({"offsets": [0, 3, 8, 12, 16, 20, 24]}, "perspectives"),
+        ({"teacher_logits": np.full((24, 8), np.nan)}, "timeline"),
     ),
 )
 def test_reject_contamination(
-    tmp_path: Path, change: dict[str, object]
+    tmp_path: Path, change: dict[str, object], reason: str
 ) -> None:
     """Reject ordinary runs, invalid pairs, false labels and malformed data."""
-    with pytest.raises(ValueError):
-        independent.measure(_example(tmp_path / "test.npz", **change))
+    path = _example(tmp_path / "test.npz", **change)
+    with pytest.raises(ValueError, match=reason):
+        independent.measure(path)
 
 
 def _targets(path: Path, targets: Path, *, issue: str = "") -> None:
@@ -166,8 +169,9 @@ def test_reuse_validated_trace(tmp_path: Path) -> None:
     decoded = independent.measure(trace, decoded=targets)
     assert raw["corpora"]["turn"]["annotated"]["paired"]["teacher"] == 0.5
     assert decoded["corpora"]["turn"]["annotated"]["paired"]["teacher"] == 0.25
-    (targets / "test" / ("turn-" + "a" * 24 + ".npz")).write_bytes(b"tamper")
-    with pytest.raises(ValueError):
+    target = targets / "test" / ("turn-" + "a" * 24 + ".npz")
+    np.savez(target, logits=np.eye(8)[[3, 0, 4, 1]], decoded=[1, 0, 0, 0])
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
         independent.measure(trace, decoded=targets)
 
 
@@ -184,12 +188,13 @@ def test_decoded_full_inventory(tmp_path: Path) -> None:
         np.savez(targets / key, dummy=np.arange(1))
         hashes[key] = json_io.digest_file(targets / key)
     files.write_json(manifest, hashes)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="required split"):
         teacher_trace.decoded(path, targets, evaluation_only=True)
     actual = teacher_trace.decoded(path, targets, evaluation_only=False)
     np.testing.assert_array_equal(actual, np.repeat(np.arange(6), 4))
-    (targets / "test" / ("turn-" + "a" * 24 + ".npz")).write_bytes(b"tamper")
-    with pytest.raises(ValueError):
+    target = targets / "test" / ("turn-" + "a" * 24 + ".npz")
+    np.savez(target, logits=np.eye(8)[[3, 0, 4, 1]], decoded=[1, 0, 0, 0])
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
         teacher_trace.decoded(path, targets, evaluation_only=False)
 
 

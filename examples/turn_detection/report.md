@@ -24,8 +24,9 @@ descriptor and trace digest per variant and the teacher manifest digest.
 
 The reader verifies descriptor and trace hashes, compares the timelines
 and external cache identity across all 10 runs, and recomputes replay and
-paired external measurements from each trace. The onset check and both
-external scores use one validated snapshot per model.
+paired external measurements from each trace. For each model it loads
+1 test trace and 1 external trace. The timeline checks, onset check and both teacher comparisons use
+the same arrays.
 The reader checks all 48 transcript routes in prompt order, selected steps
 against epoch logs and validation scores, and precision summaries against
 model manifests and selection digests. It does not reload the model shards or

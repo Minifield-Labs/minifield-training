@@ -35,6 +35,13 @@ active playback. Silence waits and third-party speech is ignored. The
 recorded playback timeline remains fixed. Compare both streams at identical
 320 ms offsets. This replay never speaks, starts work or writes to a device.
 
+For both references, call `snapshot = replay.load(path)` once and pass
+`snapshot` to each `replay.trace` call. Each trace needs unique Unicode
+session names and at least 1 step per session. Standalone replay accepts
+older traces without human labels. [Validation](validation.md),
+[external scoring](independent.md) and the [comparison report](report.md)
+require 1 signed integer label per step.
+
 The default reference is the teacher's highest raw logit at each step.
 Pass `decoded=root / "teacher-labels"` to `replay.trace` to measure the
 same student against the teacher's final state after temporal decoding.

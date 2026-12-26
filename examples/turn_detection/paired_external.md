@@ -20,6 +20,9 @@ pair to `evaluations/paired-external/{before}-to-{after}.json`. It checks
 saved trace hashes and requires identical sessions, offsets, playback flags,
 teacher logits and labels. Both references use the same student predictions.
 The decoded reference comes from checksummed per-session targets.
+`verified_path(root, name)` checks each independent trace against its run.
+For finalists, the scoring receipt must bind the selected adapter and the
+manifests for both external cohorts.
 
 Each row reports after minus before against teacher argmax or decoded states.
 Use [human annotations](independent.md) separately for independent evidence.
