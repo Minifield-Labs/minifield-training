@@ -151,7 +151,7 @@ def test_bf16_merge_resolution() -> None:
 def test_replay_uses_stored_weights(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Replay exported values and reject a substituted selection."""
+    """INT8 rounds a 1/512 difference to zero at unit row maximum."""
     cfg, layout, base = train_model.tiny(mode="full")
     data = train_data.tiny(1, mode="full")
     files.write_json(tmp_path / "selection.json", {"selected": "fixture"})
@@ -160,17 +160,32 @@ def test_replay_uses_stored_weights(
         "selection_sha256": json_io.digest_file(tmp_path / "selection.json"),
         "format": "minifield.turn-precision/1",
     }
+    key = "model.language_model.embed_tokens.weight"
+    first, second = layout.choices[:2]
+    table = np.array(base[key])
+    table[[first, second]] = 0
+    table[[first, second], 0] = 1
+    table[second, 1] = 1 / 512
+    base[key] = jnp.asarray(table)
     compressed.save(tmp_path / "int8/model", base, "int8", source)
     shapes = jax.eval_shape(lambda: base)
     monkeypatch.setattr(
         train_model, "full_template", lambda _: (cfg, layout, shapes)
     )
     _, _, restored = precision.load_export(tmp_path, tmp_path, "int8")
-    assert any(not np.array_equal(v, base[k]) for k, v in restored.items())
+    assert np.asarray(restored[key])[second, 1] == 0.0
     metrics = precision.score(
         cfg, layout, restored, data["validation"], tmp_path, "validation"
     )
     assert metrics["agreement/steps"] == 7.0
+    with np.load(tmp_path / "validation.npz") as trace:
+        logits = np.asarray(trace["student_logits"])
+        np.testing.assert_array_equal(logits[:, 0], logits[:, 1])
+        assert np.any(logits[:, 0])
+    precision.score(cfg, layout, base, data["validation"], tmp_path, "base")
+    with np.load(tmp_path / "base.npz") as trace:
+        control = np.asarray(trace["student_logits"])
+        assert np.any(control[:, 0] != control[:, 1])
     files.write_json(tmp_path / "selection.json", {"selected": "changed"})
     with pytest.raises(ValueError, match="selection"):
         precision.load_export(tmp_path, tmp_path, "int8")

@@ -12,7 +12,6 @@ from examples.turn_detection import finalist
 from examples.turn_detection import independent
 from examples.turn_detection import paired_external
 from examples.turn_detection import replay
-from examples.turn_detection import train_full
 from minifield_training.core import json_io
 from minifield_training.engine import training_run
 from tests.examples import test_turn_cue_timing as cue_test
@@ -57,7 +56,7 @@ def _prepare(
         },
     )
     key = "checkpoints/step-00000042"
-    artifacts.write(
+    selection = artifacts.write(
         run / "selected.json",
         {
             "identity": identity,
@@ -65,11 +64,11 @@ def _prepare(
             "checkpoint": key,
         },
     )
-    artifacts.write(
+    checkpoint = artifacts.write(
         run / key / "manifest.json", {"identity": identity, "step": 42}
     )
     artifacts.write(run / "evaluations/validation-00000042.json", {})
-    artifacts.write(
+    scores = artifacts.write(
         run / "evaluations/adapted-test.json",
         {
             "agreement/" + k: v
@@ -79,7 +78,13 @@ def _prepare(
     shutil.copyfile(trace, run / "evaluations/adapted-test.npz")
     artifacts.write(
         run / "evaluations/native-test-receipt.json",
-        train_full.native_receipt(run, 42),
+        {
+            "run.json": identity,
+            "selected.json": selection,
+            "checkpoints/step-00000042/manifest.json": checkpoint,
+            "evaluations/adapted-test.json": scores,
+            "evaluations/adapted-test.npz": json_io.digest_file(trace),
+        },
     )
     return run
 
@@ -156,15 +161,18 @@ def test_reject_window(tmp_path: Path, steps: int, context: int) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "evaluations/adapted-test.npz",
-        "evaluations/adapted-test.json",
+        "run.json",
+        "selected.json",
         "checkpoints/step-00000042/manifest.json",
+        "evaluations/adapted-test.json",
+        "evaluations/adapted-test.npz",
     ],
 )
 def test_reject_native_swap(tmp_path: Path, path: str) -> None:
-    """An edited test artifact or selected checkpoint invalidates the pair."""
+    """Even a trailing newline changes the bytes bound by the receipt."""
     trace = cue_test.sample(tmp_path, "challenge")
     run = _prepare(tmp_path, trace)
-    (run / path).write_bytes(b"changed")
-    with pytest.raises(ValueError, match="Native test receipt"):
+    with (run / path).open("ab") as stream:
+        stream.write(b"\n")
+    with pytest.raises(ValueError, match="^Native test receipt changed$"):
         all_eval.score(tmp_path, "run_1", _REVISION)
