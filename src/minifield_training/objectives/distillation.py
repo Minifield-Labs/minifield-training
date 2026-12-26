@@ -32,7 +32,6 @@ def categorical_kl(
     def log_probs(logits: jax.Array) -> jax.Array:
         scaled = logits.astype(jnp.float32) / temperature
         if allowed is not None:
-            # Finite even for rows with no allowed choices.
             scaled = jnp.where(allowed, scaled, -1e30)
         return jax.nn.log_softmax(scaled, axis=-1)
 

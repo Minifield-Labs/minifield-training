@@ -113,8 +113,6 @@ def advance(
     count = jnp.asarray(step, jnp.int32)
     output = State({}, {}, {})
     checks = []
-    # Leave large workspaces until smaller gradients have been released.
-    # Draw keys by canonical name order regardless of the dispatch order.
     ordered = enumerate(sorted(current.params))
     for index, name in sorted(
         ordered, key=lambda pair: gradients[pair[1]].size

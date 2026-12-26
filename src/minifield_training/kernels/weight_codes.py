@@ -11,13 +11,11 @@ _LIMIT = {"int4": 7, "int8": 127, "fp8": 448}
 
 def _fp8(x: jax.Array) -> jax.Array:
     """Round finite, saturated FP32 to E4M3FN with nearest-even ties."""
-    # Explicit bit layout also works on accelerators without native FP8.
     bits = jax.lax.bitcast_convert_type(x, jnp.uint32)
     sign = (bits >> 24) & 128
     exponent = jnp.maximum(((bits >> 23) & 255).astype(jnp.int32) - 127, -6)
     quantum = jax.lax.bitcast_convert_type((exponent + 124) << 23, jnp.float32)
     mantissa = jnp.rint(jnp.abs(x) / quantum).astype(jnp.int32)
-    # The implicit leading bit advances the exponent, including subnormals.
     encoded = (exponent + 6) * 8 + mantissa
     return sign.astype(jnp.uint8) | encoded.astype(jnp.uint8)
 

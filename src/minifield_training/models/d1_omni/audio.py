@@ -20,8 +20,6 @@ _WINDOW = 32
 _EPS = 1e-5
 # JAX 0.7.2 exposes checkpoint through a renamed import.
 _checkpoint = jax.checkpoint  # type: ignore[attr-defined]
-# Each attention layer adds 31 left tokens and each short conv adds 2.
-# One more token covers the downsampler's seven frames to the left.
 LEFT_TOKENS = (
     1 + len(_ATTENTION) * (_WINDOW - 1) + (_LAYERS - len(_ATTENTION)) * 2
 )
@@ -186,8 +184,6 @@ def downsample(
         if op in ("conv_in", "lin_mid", "lin_end"):
             hidden = jax.nn.silu(hidden)
         if start is not None:
-            # Mask every biased stage. Padding the input alone leaks bias
-            # through later strides at the left edge of the recording.
             scale //= 2 if spatial else 1
             valid = start[:, None] * scale + jnp.arange(hidden.shape[-1]) >= 0
             hidden = jnp.where(valid[:, None, None, :], hidden, 0)
@@ -278,8 +274,6 @@ def _scan_lower(
     def group(
         x: jax.Array, layers: list[types.Parameters]
     ) -> tuple[jax.Array, None]:
-        # Only the operator kind depends on the index. The three kinds
-        # repeat in this order for layers 0 through 14.
         for index, block in enumerate(layers):
             x = _layer(block, x, mask, positions, index)
         return x, None

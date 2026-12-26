@@ -142,7 +142,6 @@ def test_encoder_training_windows(full: bool) -> None:
     complete = (
         mel[0].T.reshape(69, 32, 128) if full else lower.reshape(69, 4, -1)
     )
-    # Poison negative times to check masking of every biased stride.
     windows = jnp.stack(
         [
             jnp.pad(

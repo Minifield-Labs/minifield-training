@@ -430,7 +430,6 @@ def test_stage_boundaries(
     if stage != "cpu-smoke":
         settings = settings.replace('STAGE = "cpu-smoke"', f'STAGE = "{stage}"')
     variables: dict[str, Any] = {}
-    # The notebook wrapper is executable Python. Intercept all external calls.
     # pylint: disable-next=exec-used
     exec(compile(settings, "settings", "exec"), variables)
     assert variables["STAGE"] == stage

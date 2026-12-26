@@ -11,7 +11,6 @@ from minifield_training.kernels import types
 from minifield_training.models.d1_omni import audio
 from minifield_training.models.d1_omni import text
 
-# Cross both the encoder's 32-token and the decoder's 256-token windows.
 _STEPS = 44
 type Reference = dict[str, npt.NDArray[np.float32]]
 
@@ -36,7 +35,6 @@ def reference(
         encoder, _ = body.audio_encoder(mel, torch.tensor([mel.shape[-1]]))
         projected = body.audio_projector(encoder)
         stream = body.language_model
-        # Construct one row explicitly, independent of the training batch.
         tokens = list(layout.prefix)
         for step in range(_STEPS):
             tokens.extend([layout.playback[step % 2], 0, 0, 0, 0, layout.slot])

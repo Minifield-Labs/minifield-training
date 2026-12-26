@@ -12,7 +12,6 @@ from tokenizers import Tokenizer  # type: ignore[import-untyped]
 from minifield_training.kernels import types
 from minifield_training.models.d1_omni import text
 
-# Keep this task independent of the eight classes and teacher predictions.
 ROUTES = ("talk", "weather", "clock", "calculator", "history", "worker")
 _QUESTION = (
     "What should Muse do for the latest spoken request at home? Use the "
@@ -30,7 +29,6 @@ _QUESTION = (
     "web research, complex work, multiple lookups or explicit background tasks "
     "to the agent.\n\nReply with the option code only."
 )
-# Pairs contain the current transcript first, followed by any visible turns.
 _CASES = {
     "talk": (
         ("Hello, good morning.",),
