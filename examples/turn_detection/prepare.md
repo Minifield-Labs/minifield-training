@@ -53,9 +53,11 @@ Missing labels use -1. The trainer reads the result via `train_data.read`.
 The smoke settings select one session per split and up to 16 steps per
 session. Remove both limits for the full corpus and choose fresh output
 directories. Rerun the same command after an interruption. A single writer
-publishes each complete session by renaming a staged file, then writes
-`manifest.json` with a SHA-256 for each output. Interrupted sessions restart
-at step 0. A completed manifest must match every file before reuse.
+publishes each complete session with `artifacts.files.staged_file`, then
+writes `manifest.json` with a SHA-256 for each output. Interrupted sessions
+restart at step 0. A completed manifest must match every file before reuse.
+Evaluation uses the same helper for NPZ traces. It publishes the trace
+first and the JSON metrics separately.
 
 The session identity binds the raw bytes, split, perspective, teacher
 identity and step count. Original, expansion, provisional and full-corpus

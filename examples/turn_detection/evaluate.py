@@ -140,15 +140,16 @@ class Evaluator:
         starts = np.zeros(playing.size, dtype=np.bool_)
         starts[offsets[:-1]] = True
         self.directory.mkdir(parents=True, exist_ok=True)
-        np.savez(
-            self.directory / f"{name}.npz",
-            sessions=np.asarray(sessions),
-            offsets=offsets,
-            playing=playing,
-            labels=labels,
-            teacher_logits=teacher,
-            student_logits=scores,
-        )
+        with files.staged_file(self.directory / f"{name}.npz") as staged:
+            np.savez(
+                staged,
+                sessions=np.asarray(sessions),
+                offsets=offsets,
+                playing=playing,
+                labels=labels,
+                teacher_logits=teacher,
+                student_logits=scores,
+            )
         proposed = scores.argmax(-1).astype(np.int32)
         target = teacher.argmax(-1).astype(np.int32)
         metrics = {}

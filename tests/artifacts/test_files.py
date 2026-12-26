@@ -58,23 +58,23 @@ def test_symlinks_are_rejected_at_every_artifact_level(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     payload = outside / "value"
-    payload.write_bytes(b"source")
+    payload.write_bytes(b'{"source":1}')
     root = tmp_path / "artifact"
     root.mkdir()
     (root / "file-link").symlink_to(payload)
     (root / "directory-link").symlink_to(outside, target_is_directory=True)
     root_link = tmp_path / "root-link"
-    root_link.symlink_to(root, target_is_directory=True)
-    for base, name in (
-        (root, "file-link"),
-        (root, "directory-link/value"),
-        (root_link, "file-link"),
+    root_link.symlink_to(outside, target_is_directory=True)
+    for base, name, message in (
+        (root, "file-link", "Symlink artifact path"),
+        (root, "directory-link/value", "Symlink artifact path"),
+        (root_link, "value", "Invalid artifact directory"),
     ):
-        with pytest.raises(ValueError, match="[Ss]ymlink|directory"):
+        with pytest.raises(ValueError, match=message):
             files.verify(
                 base, [files.FileEntry(name, json_io.digest_file(payload))]
             )
-        with pytest.raises(ValueError, match="[Ss]ymlink|directory"):
+        with pytest.raises(ValueError, match=message):
             files.read_json(base, name)
     with pytest.raises(ValueError, match="Missing"):
         files.contained_file(root, "missing")

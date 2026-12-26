@@ -5,7 +5,6 @@ from collections.abc import Callable
 import dataclasses
 import hashlib
 import io
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -54,8 +53,7 @@ def session_keys(
     splits = train_data.cache_splits(
         evaluation_only=evaluation_only, train_only=train_only
     )
-    manifest = files.contained_file(raw, "manifest.json")
-    index = json.loads(manifest.read_text(encoding="utf-8"))
+    index = files.read_json(raw, "manifest.json")
     if index.get("evaluation_only", False) != evaluation_only:
         raise ValueError("Recording cache has a different evaluation policy")
     if index.get("training_only", False) is not train_only:
@@ -270,12 +268,10 @@ def load_session(path: Path, identity: str) -> Arrays:
 def save_session(path: Path, identity: str, arrays: Arrays) -> None:
     """Stage one session next to its destination for atomic publication."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
-        staged = Path(staging) / path.name
+    with files.staged_file(path) as staged:
         np.savez(
             staged, identity=np.asarray(identity), allow_pickle=False, **arrays
         )
-        staged.replace(path)
 
 
 def run(

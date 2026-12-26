@@ -131,6 +131,14 @@ def test_staged_handoff(tmp_path: Path) -> None:
         prepare.run(raw, targets, "pin", engine=engine, steps=2)
 
 
+def test_failed_session_write(tmp_path: Path) -> None:
+    """A rejected array leaves no partial session for a restart to reuse."""
+    path = tmp_path / "train/session.npz"
+    with pytest.raises(ValueError, match="Object arrays cannot be saved"):
+        prepare.save_session(path, "pin", {"audio": np.array([None])})
+    assert not list(path.parent.iterdir())
+
+
 def test_partial_resume(tmp_path: Path) -> None:
     """Only the interrupted session must replay, with no partial manifest."""
     raw = _raw(tmp_path)

@@ -105,9 +105,16 @@ def read_json(root: Path, name: str) -> dict[str, Any]:
     return json_io.object_map(json.loads(path.read_bytes()))
 
 
-def write_json(path: Path, value: object) -> None:
-    """Publish a complete canonical JSON file with a same-volume rename."""
+@contextlib.contextmanager
+def staged_file(path: Path) -> Iterator[Path]:
+    """Replace a file on successful exit using a same-volume rename."""
     with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
         staged = Path(temporary) / path.name
-        staged.write_text(json_io.canonical(value), encoding="utf-8")
+        yield staged
         staged.replace(path)
+
+
+def write_json(path: Path, value: object) -> None:
+    """Publish a complete canonical JSON file with a same-volume rename."""
+    with staged_file(path) as staged:
+        staged.write_text(json_io.canonical(value), encoding="utf-8")
