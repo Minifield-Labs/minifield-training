@@ -1,6 +1,6 @@
 """Low-rank updates for dense projections in [output, input] layout."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 
 import jax
 import jax.numpy as jnp
@@ -10,15 +10,23 @@ from minifield_training.kernels import types
 
 
 def init(
-    shapes: Mapping[str, tuple[int, ...]], key: jax.Array, rank: int = 32
+    shapes: Mapping[str, tuple[int, ...]],
+    key: jax.Array,
+    rank: int = 32,
+    *,
+    selected: Set[str] | None = None,
 ) -> types.Parameters:
-    """Initialize FP32 A with uniform fan-in scaling and B at zero."""
+    """Initialize selected FP32 factors using the full sorted seed order."""
     if rank < 1:
         raise ValueError("LoRA rank must be positive")
+    if selected is not None and (unknown := selected - shapes.keys()):
+        raise ValueError(f"Unknown LoRA targets: {sorted(unknown)}")
     adapters: types.Parameters = {}
     for index, name in enumerate(sorted(shapes)):
         if not name.endswith(".weight") or len(shapes[name]) != 2:
             raise ValueError(f"Expected a matrix ending in .weight: {name}")
+        if selected is not None and name not in selected:
+            continue
         output, width = shapes[name]
         stem = name.removesuffix(".weight")
         bound = width**-0.5

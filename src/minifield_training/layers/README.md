@@ -96,9 +96,12 @@ including FFN biases. MagicBox owns dimensions and distinct layer parameters.
 
 ## Low-rank adapters
 
-`lora.init(shapes, key, rank=32)` accepts the selected projection names
-ending in `.weight` and their `[out, in]` dimensions. It returns FP32
-`.lora_A` and `.lora_B` leaves with shapes `[rank, in]` and `[out, rank]`.
+`lora.init(shapes, key, rank=32)` accepts projection names ending in
+`.weight` and their `[out, in]` dimensions. Pass a set of names via
+`selected` to allocate only those factors. Seeds follow the sorted keys
+of `shapes` across selections. Unknown names raise `ValueError`.
+It returns FP32 `.lora_A` and `.lora_B` leaves with shapes `[rank, in]`
+and `[out, rank]`.
 A starts uniform within ±1/sqrt(in). B starts at zero.
 `lora.project(x, weights, adapters, name, alpha=64.0)` adds
 `alpha / rank * (x @ A.T) @ B.T` to the base projection in activation

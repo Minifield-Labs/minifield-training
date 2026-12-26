@@ -116,8 +116,9 @@ task. Other tasks can still use the original weights.
 
 `text.init_lora(cfg, key, rank, placement="all")` accepts `"attention"`
 for Q/K/V/O across full and sliding attention or `"conv"` for convolution
-input and output projections. For a fixed seed and rank, each shared
-matrix starts with the same factors across placements. Use
+input and output projections. Only selected projections allocate factors.
+For a fixed seed and rank, each shared matrix starts with the same
+factors across placements. Use
 `text.lora_shapes(cfg, placement=...)` for the selected matrix shapes.
 The turn trainer adapts both audio projector matrices for all 3 placements.
 

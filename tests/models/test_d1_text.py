@@ -2,6 +2,7 @@
 
 import dataclasses
 import math
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -151,7 +152,6 @@ def test_bf16_options_keep_sub_ulp_difference() -> None:
         name: jnp.zeros(shape, jnp.bfloat16)
         for name, shape in text.shapes(cfg).items()
     }
-    # Zero branches leave the four equal residual channels unchanged.
     base[_ROOT + "embedding_norm.weight"] = jnp.ones(4, jnp.bfloat16)
     base[_ROOT + "embed_tokens.weight"] = jnp.array(
         [[1, 0, 0, 0], [1, 1 / 1024, 0, 0]], jnp.bfloat16
@@ -172,8 +172,13 @@ def test_every_projection_receives_gradients(
     base = _fixture()
     hidden = text.embed(base, jnp.arange(5)[None])
     key = jax.random.key(1)
-    adapters = text.init_lora(_TINY, key, rank=2, placement=placement)
     original = text.init_lora(_TINY, key, rank=2)
+    with (
+        mock.patch.object(jax.random, "uniform", wraps=jax.random.uniform) as a,
+        mock.patch.object(jnp, "zeros", wraps=jnp.zeros) as b,
+    ):
+        adapters = text.init_lora(_TINY, key, rank=2, placement=placement)
+    assert a.call_count == b.call_count == count // 2
     for name, value in adapters.items():
         np.testing.assert_array_equal(value, original[name])
 
@@ -204,7 +209,6 @@ def test_packed_release_matches_flat_gradients() -> None:
     """Compare all 24 layers and both adapter factors at tiny channel sizes."""
     cfg = dataclasses.replace(_TINY, layers=text.Config().layers)
     base = _fixture(cfg)
-    # Keep 48 random residual branches at the same scale as the input.
     for name in base:
         if ".post_" in name:
             base[name] = base[name] * (0.24 / math.sqrt(2 * len(cfg.layers)))
@@ -213,7 +217,6 @@ def test_packed_release_matches_flat_gradients() -> None:
         v.size for v in base.values()
     )
     adapters = text.init_lora(cfg, jax.random.key(81), rank=2)
-    # Nonzero B makes both factors observable on the first backward pass.
     adapters = {k: v + 0.01 for k, v in adapters.items()}
     tokens = jnp.arange(5)[None]
 
@@ -249,8 +252,6 @@ def test_packed_release_matches_flat_gradients() -> None:
         score(packed, {}), score(base, {}), rtol=3e-5, atol=4e-6
     )
 
-    # Also stress the scan with 48 full-strength residual branches. Track
-    # the error over all gradients, including values near cancellation.
     stress = _fixture(cfg)
     expected, reference = evaluate(stress, adapters)
     actual, logits = evaluate(text.pack(cfg, stress), adapters)

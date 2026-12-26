@@ -133,16 +133,13 @@ def init_lora(
     cfg: Config, key: jax.Array, rank: int = 32, *, placement: str = "all"
 ) -> types.Parameters:
     """Keep each shared matrix's seed fixed across placement ablations."""
-    targets = lora_shapes(cfg, placement=placement)
+    targets = lora_shapes(cfg)
     if placement == "all":
         return lora.init(targets, key, rank)
-    # lora.init folds the sorted matrix index into the seed.
-    factors = lora.init(lora_shapes(cfg), key, rank)
-    return {
-        name: value
-        for name, value in factors.items()
-        if name.rsplit(".", 1)[0] + ".weight" in targets
+    selected = {
+        name for name in targets if lora_target(name, placement=placement)
     }
+    return lora.init(targets, key, rank, selected=selected)
 
 
 def embed(base: Mapping[str, jax.Array], ids: jax.Array) -> jax.Array:
@@ -329,8 +326,6 @@ def logits(
             "Expected [batch, slots] positions and [codes] choices"
         )
     hidden = embeddings
-    # Recompute each layer on the backward pass instead of retaining every
-    # attention matrix and intermediate projection across the full stack.
     remat = jax.checkpoint(  # type: ignore[attr-defined]
         _block, static_argnums=(3, 4)
     )
@@ -353,7 +348,6 @@ def logits(
     normalized = normalization.rms_norm(
         selected, base[_PREFIX + "embedding_norm.weight"], _EPS
     )
-    # Promote before the dot so nearby option scores stay distinct.
     return linear.full_linear(
         normalized.astype(jnp.float32), embed(base, choices)
     )

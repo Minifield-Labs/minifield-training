@@ -27,6 +27,26 @@ def test_initial_adapters_match_the_base() -> None:
         lora.init({"map.weight": (3, 3)}, jax.random.key(0), 0)
 
 
+def test_selection_preserves_inventory_seed() -> None:
+    """The second sorted projection keeps index 1 when selected alone."""
+    shapes = {"z.weight": (3, 4), "a.weight": (2, 3)}
+    key = jax.random.key(4)
+    params = lora.init(shapes, key, 2, selected={"z.weight"})
+    expected = jax.random.uniform(
+        jax.random.fold_in(key, 1),
+        (2, 4),
+        dtype=jnp.float32,
+        minval=-0.5,
+        maxval=0.5,
+    )
+    assert set(params) == {"z.lora_A", "z.lora_B"}
+    np.testing.assert_array_equal(params["z.lora_A"], expected)
+    np.testing.assert_array_equal(params["z.lora_B"], np.zeros((3, 2)))
+    assert not lora.init(shapes, key, selected=set())
+    with pytest.raises(ValueError, match="missing"):
+        lora.init(shapes, key, selected={"z.weight", "missing.weight"})
+
+
 def test_projected_gradients() -> None:
     """Compare against a rank-two update with explicit matrix products."""
     x = jnp.array([[2.0, 3.0]])
