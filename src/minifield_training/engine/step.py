@@ -453,13 +453,8 @@ class JitStep:
         """
         # jax.jit returns a wrapper with lower(); the LogicalStep alias can't
         # express that attribute.
-        args = (full_state, microbatches, jnp.asarray(active))
-        if isinstance(self.update, functools.partial):
-            compiled = cast(jax.stages.Wrapped, self.update.func)
-            return compiled.lower(
-                *self.update.args, *args, **self.update.keywords
-            )
-        return cast(jax.stages.Wrapped, self.update).lower(*args)
+        jitted = cast(jax.stages.Wrapped, self.update)
+        return jitted.lower(full_state, microbatches, jnp.asarray(active))
 
 
 def make_jit_step(
@@ -495,43 +490,6 @@ type AdapterLoss = Callable[
     [types.Parameters, types.Parameters, types.DeviceBatch],
     tuple[jax.Array, jax.Array],
 ]
-
-
-def make_adapter_step(
-    base: types.Parameters,
-    loss_terms: AdapterLoss,
-    inventory: core_parameters.FullParameterInventory,
-    config: adamw.AdamWConfig,
-    *,
-    mesh: jax.sharding.Mesh | None = None,
-    transaction: Transaction = adamw.make_transaction,
-) -> JitStep:
-    """Pass frozen weights as dynamic inputs outside the adapter state.
-
-    Bind after JIT so XLA doesn't embed a multi-GB constant in the program.
-    Only adapter parameters appear in the inventory, gradients and checkpoints.
-    """
-
-    def update(
-        frozen: types.Parameters,
-        current: state.State,
-        batches: types.DeviceBatch,
-        active: jax.Array,
-    ) -> adamw.CommitResult:
-        logical = make_step(
-            functools.partial(loss_terms, frozen),
-            inventory,
-            config,
-            mesh=mesh,
-            transaction=transaction,
-        )
-        return logical(current, batches, active)
-
-    return JitStep(
-        functools.partial(jax.jit(update, donate_argnums=(1,)), base),
-        _adapter_gradient(base, loss_terms, inventory, mesh),
-        mesh,
-    )
 
 
 def _adapter_gradient(

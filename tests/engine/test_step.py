@@ -361,7 +361,12 @@ def test_jit_step_commits_analytical_update_from_donated_state(
     # Commit the state as the runner does, so outputs reuse one executable.
     initial = jax.device_put(initial, jax.devices()[0])
     update = step.make_jit_step(_terms, inventory, config)
-    first = update(initial, _batch(), np.asarray([True, True]))
+    batch = _batch()
+    active = jnp.asarray([True, True])
+    caplog.clear()
+    with jax.log_compiles(), caplog.at_level(logging.WARNING):
+        first = update(initial, batch, active)
+    assert "Finished XLA compilation" in caplog.text
     # Residuals 3, 5, 7 and 9 give mean loss 41 and mean gradient 35. The
     # first Adam step moves the unclipped weight by the learning rate.
     assert bool(first.committed)
@@ -373,12 +378,14 @@ def test_jit_step_commits_analytical_update_from_donated_state(
     assert initial["params"]["weight"].is_deleted()
     poisoned = _batch()
     poisoned["x"] = poisoned["x"].at[1].set(jnp.nan)
+    active = jnp.asarray([True, False])
+    caplog.clear()
     with jax.log_compiles(), caplog.at_level(logging.WARNING):
-        second = update(first.state, poisoned, np.asarray([True, False]))
+        second = update(first.state, poisoned, active)
     assert bool(second.committed)
     np.testing.assert_allclose(second.loss, 2.9**2, rtol=1e-6)
     assert int(second.state["step"]) == 2
-    assert "Finished XLA compilation of jit(step)" not in caplog.text
+    assert "Finished XLA compilation" not in caplog.text
 
 
 def test_jit_step_rejection_returns_exact_incoming_values() -> None:
@@ -419,12 +426,15 @@ def test_ahead_of_time_compile_serves_the_first_update(
     inventory, config, initial = _setup()
     initial = jax.device_put(initial, jax.devices()[0])
     update = step.make_jit_step(_terms, inventory, config)
+    batch = _batch()
+    active = jnp.asarray([True, True])
     if ahead_of_time:
-        update.lower(initial, _batch(), np.asarray([True, True])).compile()
+        update.lower(initial, batch, active).compile()
+    caplog.clear()
     with jax.log_compiles(), caplog.at_level(logging.WARNING):
-        result = update(initial, _batch(), np.asarray([True, True]))
+        result = update(initial, batch, active)
     assert bool(result.committed)
-    compiled_at_update = "Finished XLA compilation of jit(step)" in caplog.text
+    compiled_at_update = "Finished XLA compilation" in caplog.text
     assert compiled_at_update is not ahead_of_time
 
 
@@ -433,6 +443,7 @@ def _adapter_terms(
     trainable: dict[str, jax.Array],
     batch: dict[str, jax.Array],
 ) -> tuple[jax.Array, jax.Array]:
+    assert fixed["frozen"].dtype == jnp.bfloat16
     return _terms(trainable | fixed, batch)
 
 
@@ -444,7 +455,7 @@ def test_adapter_step_keeps_dynamic_base_outside_state() -> None:
     initial = adamw.initialize_state({"weight": jnp.float32(2)}, inventory)
     base = {"frozen": jnp.asarray([1], dtype=jnp.bfloat16)}
 
-    update = step.make_adapter_step(
+    update = step.make_streaming_adapter_step(
         base, _adapter_terms, inventory, adamw.AdamWConfig(0.1, clip_norm=100)
     )
     batch, active = _batch(), np.asarray([True, True])
@@ -453,13 +464,15 @@ def test_adapter_step_keeps_dynamic_base_outside_state() -> None:
     )
     assert set(gradient) == {"weight"}
     np.testing.assert_allclose(gradient["weight"], 6)
-    lowered = update.lower(initial, batch, active)
-    assert lowered.in_avals[0][0]["frozen"].dtype == jnp.bfloat16
+    base["frozen"] = jnp.asarray([3], dtype=jnp.bfloat16)
     result = update(initial, batch, active)
     assert bool(result.committed)
-    assert set(result.state["m"]) == {"weight"}
-    np.testing.assert_allclose(result.state["m"]["weight"], 3.5, rtol=1e-6)
-    np.testing.assert_array_equal(base["frozen"], [1])
+    for group in ("params", "m", "v"):
+        assert set(result.state[group]) == {"weight"}
+    np.testing.assert_allclose(result.loss, 69.0, rtol=1e-6)
+    np.testing.assert_allclose(result.state["m"]["weight"], 4.5, rtol=1e-6)
+    np.testing.assert_allclose(result.state["v"]["weight"], 101.25, rtol=1e-6)
+    np.testing.assert_array_equal(base["frozen"], [3])
 
 
 def test_split_adapter_schedule_matches_scanned_update() -> None:
@@ -473,8 +486,11 @@ def test_split_adapter_schedule_matches_scanned_update() -> None:
     transaction = functools.partial(
         optax_adamw.make_transaction, schedule=schedule.WarmupCosine(2, 4)
     )
-    fused = step.make_adapter_step(
-        base, _adapter_terms, inventory, config, transaction=transaction
+    scanned = step.make_jit_step(
+        functools.partial(_adapter_terms, base),
+        inventory,
+        config,
+        transaction=transaction,
     )
     split = step.make_streaming_adapter_step(
         base, _adapter_terms, inventory, config, transaction=transaction
@@ -485,7 +501,7 @@ def test_split_adapter_schedule_matches_scanned_update() -> None:
         ((True, True), (True, False), (False, False))
     ):
         active = np.asarray(flags)
-        one = fused(left, _batch(), active)
+        one = scanned(left, _batch(), active)
         two = split(right, _batch(), active)
         assert bool(one.committed) == bool(two.committed) == (number < 2)
         left, right = one.state, two.state

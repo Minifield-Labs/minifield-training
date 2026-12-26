@@ -145,16 +145,15 @@ transactional `adamw.make_transaction`. `RunConfig(...,
 keep_checkpoints=2)` deletes all but the newest checkpoints after each save
 (`None` keeps every one), so long runs stay within a bounded output size.
 
-`step.make_adapter_step(base, loss_terms, inventory, config, ...)` supplies
-`loss_terms(base, adapters, batch)` with frozen weights as explicit JIT
-arguments. The donated state, inventory, moments, gradients and checkpoint
-contain only the adapters. Replicate base weights on the data mesh before
-construction and bind their immutable identity into the checkpoint cursor.
-`tests/engine/test_step.py` exercises dynamic BF16 inputs, analytical gradients,
-AOT lowering and a committed update with FP32 adapter masters.
+`step.make_streaming_adapter_step(base, loss_terms, inventory, config, ...)`
+returns a `StreamingStep`. Its physical gradient passes frozen weights to
+`loss_terms(base, adapters, batch)` as dynamic JIT inputs. XLA compiles
+the gradient, sums, normalization and donated transaction separately.
+Only adapters enter the inventory, optimizer state, gradients and
+checkpoints. Replicate the base on the data mesh before construction
+and bind its immutable identity into the checkpoint cursor.
 
-`step.make_streaming_adapter_step` accepts the same arguments as
-`make_adapter_step` and returns a `StreamingStep`. The frozen weights remain
-dynamic inputs to the physical gradient. XLA compiles the gradient, sums,
-normalization and donated transaction separately. Both paths use the
-caller-supplied transaction and preserve the adapter checkpoint layout.
+Pass `transaction=` to select the optimizer commit. The turn trainer uses
+scheduled Optax AdamW. `tests/engine/test_step.py` checks dynamic BF16
+inputs, analytical gradients, FP32 adapter moments, scheduled update
+parity with the scanned step and rejection of an inactive batch.
