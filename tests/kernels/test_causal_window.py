@@ -11,24 +11,28 @@ from minifield_training.kernels import rotary
 
 def test_window_preserves_inclusive_boundary_and_key_mask() -> None:
     """Equal scores yield a moving mean and exact per-key derivatives."""
-    query = jnp.zeros((1, 4, 2, 1))
-    key = jnp.zeros((1, 4, 1, 1))
-    mask = jnp.array([[1, 0, 1, 1]])
+    query = jnp.zeros((3, 4, 2, 1))
+    key = jnp.zeros((3, 4, 1, 1))
+    mask = jnp.array([[1, 0, 1, 1], [1, 0, 0, 1], [0, 0, 0, 0]])
 
     def mean(values: jax.Array) -> jax.Array:
         return attention.causal_attention(
             query,
             key,
-            values.reshape(1, 4, 1, 1),
+            values[..., None, None],
             mask,
             backend="dense",
             window=2,
-        )[0, :, 1, 0]
+        )[:, :, 1, 0]
 
-    values = jnp.array([3.0, 1000.0, 1.0, 9.0])
-    np.testing.assert_array_equal(jax.jit(mean)(values), [3, 3, 1, 5])
+    values = jnp.array([[3.0, 1000.0, 1.0, 9.0]] * 3)
+    np.testing.assert_array_equal(
+        jax.jit(mean)(values), [[3, 3, 1, 5], [3, 3, 0, 9], [0, 0, 0, 0]]
+    )
     gradient = jax.grad(lambda x: mean(x).sum())(values)
-    np.testing.assert_array_equal(gradient, [2, 0, 1.5, 0.5])
+    np.testing.assert_array_equal(
+        gradient, [[2, 0, 1.5, 0.5], [2, 0, 0, 1], [0, 0, 0, 0]]
+    )
     with pytest.raises(ValueError, match="positive"):
         attention.dense_causal_attention(query, key, key, mask, window=0)
     with pytest.raises(ValueError, match="dense"):

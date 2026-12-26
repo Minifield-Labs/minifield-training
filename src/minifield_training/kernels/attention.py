@@ -226,7 +226,11 @@ def dense_causal_attention(
             raise ValueError("Attention window must be positive")
         valid &= positions[:, None] - positions[None, :] < window
     valid &= attention_mask[:, None, None, :].astype(bool)
-    return _dense_attention(query, key, value, valid)
+    output = _dense_attention(query, key, value, valid)
+    if window is not None:
+        has_key = jnp.any(valid[:, 0], axis=-1)
+        output = jnp.where(has_key[..., None, None], output, 0)
+    return output
 
 
 def dense_prefix_causal_attention(

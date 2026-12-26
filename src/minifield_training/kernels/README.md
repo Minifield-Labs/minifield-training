@@ -169,6 +169,7 @@ memory are unmeasured.
 `dense_causal_attention(..., window=32)` and
 `causal_attention(..., backend="dense", window=32)` admit the current
 token and up to 31 preceding positions. Masked keys stay excluded.
+A window with no active key returns zero and contributes zero gradients.
 `window=None` keeps the original full history. Other backends reject a
 specified window. The d1-Omni text and audio stacks use dense windows.
 
