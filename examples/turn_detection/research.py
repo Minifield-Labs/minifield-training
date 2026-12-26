@@ -3,10 +3,11 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import tempfile
 
 from examples.turn_detection import challenge
+from examples.turn_detection import compare_runs
+from examples.turn_detection import expand_cache
 from examples.turn_detection import precision
 from examples.turn_detection import replay
 from examples.turn_detection import series
@@ -39,104 +40,15 @@ def _teachers(root: Path, runtime: str, *, supplemental: bool = False) -> None:
         raise ValueError("Need independent sessions from each source")
     if supplemental and not manifest.get("challenge"):
         raise ValueError("Missing challenge sampling record")
-    pin = (root / "teacher-manifest.sha256").read_text(encoding="utf-8").strip()
-    if not all(re.fullmatch("[0-9a-f]{64}", s) for s in (pin, runtime)):
-        raise ValueError("Invalid manifest or runtime digest")
-    common = (
-        "--raw",
-        extra / "raw",
-        "--targets",
-        extra / "teacher-labels",
-        "--manifest-sha256",
-        pin,
-        "--runtime-sha256",
-        runtime,
-        "--evaluation-only",
-    )
-    model = root / "models/d1-omni"
-    if not (extra / "teacher-labels/manifest.json").exists():
-        series.invoke(
-            "prepare",
-            "teacher",
-            "--runtime",
-            root / f"models/tpu_teacher-{runtime[:12]}.zip",
-            "--model",
-            root / "models/teacher",
-            *common,
-        )
-    if not (extra / "features/manifest.json").exists():
-        series.invoke(
-            "prepare",
-            "features",
-            "--model",
-            model,
-            "--features",
-            extra / "features",
-            "--use-onsets",
-            *common,
-        )
-    if not (extra / "full/manifest.json").exists():
-        series.invoke(
-            "upper_cache",
-            "--model",
-            model,
-            "--raw",
-            extra / "raw",
-            "--features",
-            extra / "features",
-            "--upper",
-            extra / "upper",
-            "--full",
-            extra / "full",
-            "--evaluation-only",
-        )
-
-
-def _compress(root: Path, platform: str) -> None:
-    runs = series.paths(root)
-    output = root / "checkpoints/precision"
-    args: list[str | Path] = [
-        "--model",
-        root / "models/d1-omni",
-        "--data",
-        root / "datasets/full",
-        "--output",
-        output,
-        "--platform",
-        platform,
-    ]
-    for key, mode in (
-        ("B", "lora"),
-        ("C", "lora"),
-        ("D", "upper"),
-        ("E", "full"),
-    ):
-        args.extend(("--candidate", mode, runs[key]))
-    for variant in precision.VARIANTS:
-        dest = output / variant
-        if precision.test_complete(dest, variant):
-            continue
-        if (
-            variant == "qat-int4"
-            and not (dest / "model").exists()
-            and not series.has_checkpoint(dest / "training")
-        ):
-            series.invoke(
-                "precision",
-                *args,
-                "--variant",
-                variant,
-                "--max-steps",
-                "2",
-                "--trace-phases",
-            )
-        series.invoke("precision", *args, "--variant", variant, "--test")
+    pin = expand_cache.manifest_pin(root / "teacher-manifest.sha256", runtime)
+    expand_cache.prepare_cohort(root, extra, pin, runtime, train_only=False)
 
 
 def research(root: Path, runtime: str, *, platform: str = "tpu") -> None:
     """Resume training, precision tests and independent evaluations."""
     first_results(root)
-    if series.adapter_selection(series.paths(root)["C"]) is None:
+    runs = series.paths(root)
+    if series.adapter_selection(runs["C"]) is None:
         series.invoke(
             "train",
             "--platform",
@@ -148,12 +60,21 @@ def research(root: Path, runtime: str, *, platform: str = "tpu") -> None:
             "--rank",
             "64",
             "--output",
-            series.paths(root)["C"],
+            runs["C"],
         )
     series.extend(root, platform=platform)
-    _compress(root, platform)
+    candidates = [(mode, runs[k]) for k, mode in compare_runs.TRAINED.items()]
+    for variant in precision.VARIANTS:
+        precision.run_test(
+            root / "models/d1-omni",
+            root / "datasets/full",
+            root / "checkpoints/precision",
+            candidates,
+            variant,
+            platform=platform,
+        )
     _teachers(root, runtime)
-    for name in (*"ABCDE", *precision.VARIANTS):
+    for name in compare_runs.VARIANTS:
         series.invoke(
             "compare_runs",
             "--root",
@@ -175,7 +96,7 @@ def supplemental_test(
     if not (root / "evaluations/comparison/summary.json").is_file():
         raise ValueError("Publish the main comparison first")
     _teachers(root, runtime, supplemental=True)
-    for name in (*"ABCDE", *precision.VARIANTS):
+    for name in compare_runs.VARIANTS:
         series.invoke(
             "challenge",
             "--root",

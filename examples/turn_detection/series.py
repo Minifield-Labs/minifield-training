@@ -135,26 +135,36 @@ def _complete(run: Path, mode: str) -> bool:
     return adapter_selection(run) is not None
 
 
+def convert_inputs(model: Path, data: Path, *split: str) -> None:
+    """Resume conversion for both training inputs or just the external mels."""
+    if "--evaluation-only" in split:
+        if (data / "full/manifest.json").exists():
+            return
+    elif all(
+        (data / mode / "manifest.json").is_file() for mode in ("upper", "full")
+    ):
+        return
+    invoke(
+        "upper_cache",
+        "--model",
+        model,
+        "--raw",
+        data / "raw",
+        "--features",
+        data / "features",
+        "--upper",
+        data / "upper",
+        "--full",
+        data / "full",
+        *split,
+    )
+
+
 def extend(root: Path, *, platform: str = "tpu") -> None:
     """Probe two updates and resume each schedule from the saved cursor."""
     data = root / "datasets"
     model = root / "models/d1-omni"
-    if not all(
-        (data / mode / "manifest.json").is_file() for mode in ("upper", "full")
-    ):
-        invoke(
-            "upper_cache",
-            "--model",
-            model,
-            "--raw",
-            data / "raw",
-            "--features",
-            data / "features",
-            "--upper",
-            data / "upper",
-            "--full",
-            data / "full",
-        )
+    convert_inputs(model, data)
     for run, mode in (("D", "upper"), ("E", "full")):
         dest = paths(root)[run]
         if _complete(dest, mode):

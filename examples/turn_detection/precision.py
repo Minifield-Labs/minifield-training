@@ -169,6 +169,41 @@ def test_complete(folder: Path, variant: str) -> bool:
     )
 
 
+def run_test(
+    model: Path,
+    data: Path,
+    output: Path,
+    candidates: Sequence[tuple[str, Path]],
+    variant: str,
+    *,
+    platform: str,
+) -> None:
+    """Replay ordered candidates, probing a new QAT run in a separate child."""
+    folder = output / variant
+    if test_complete(folder, variant):
+        return
+    args: list[str | Path] = [
+        "--model",
+        model,
+        "--data",
+        data,
+        "--output",
+        output,
+        "--platform",
+        platform,
+    ]
+    for mode, run in candidates:
+        args.extend(("--candidate", mode, run))
+    args.extend(("--variant", variant))
+    if (
+        variant == "qat-int4"
+        and not (folder / "model").exists()
+        and not series.has_checkpoint(folder / "training")
+    ):
+        series.invoke("precision", *args, "--max-steps", "2", "--trace-phases")
+    series.invoke("precision", *args, "--test")
+
+
 def _metadata(root: Path, variant: str) -> dict[str, object]:
     return {
         "variant": variant,

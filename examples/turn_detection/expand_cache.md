@@ -31,7 +31,8 @@ the training split.
 
 Repeat the command after a runtime restart. Completed stages with their
 manifests stay on Drive. A missing teacher parity report reruns the teacher
-loader. Both the original and expansion inventories are checked again
+loader. A missing upper or full manifest reruns the paired conversion.
+Both the original and expansion inventories are checked again
 when rebuilding or reusing scratch. Both the driver and the combined
 cache builder reject a symlink destination or any overlap between the
 resolved experiment and scratch directories.

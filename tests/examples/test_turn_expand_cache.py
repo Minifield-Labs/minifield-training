@@ -71,7 +71,7 @@ def test_expand_cache(
                 == root / f"models/tpu_teacher-{_RUNTIME[:12]}.zip"
             )
             assert args[args.index("--model") + 1] == root / "models/teacher"
-            (labels / "train").mkdir(parents=True)
+            (labels / "train").mkdir(parents=True, exist_ok=True)
             files.write_json(labels / "parity.json", {})
             np.savez(
                 labels / "train/new.npz",
@@ -93,10 +93,15 @@ def test_expand_cache(
     calls.clear()
     expand_cache.stage(root, _RUNTIME, output)
     assert calls == ["combine"]
-    (extra / "full/manifest.json").unlink()
-    calls.clear()
-    expand_cache.stage(root, _RUNTIME, output)
-    assert calls == ["upper", "combine"]
+    for missing, expected in (
+        ("full/manifest.json", "upper"),
+        ("upper/manifest.json", "upper"),
+        ("teacher-labels/parity.json", "teacher-labels"),
+    ):
+        (extra / missing).unlink()
+        calls.clear()
+        expand_cache.stage(root, _RUNTIME, output)
+        assert calls == [expected, "combine"]
     assert list(
         json.loads((root / "teacher-labels/manifest.json").read_bytes())
     ) == ["train/original.npz"]

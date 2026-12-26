@@ -18,15 +18,19 @@ def teacher_identity(pin: str, runtime: str) -> str:
     return json_io.canonical([pin, runtime, "tpu-v1"])
 
 
-def teacher_pin(root: Path, runtime: str) -> str:
-    """Match the requested runtime to the original training cache."""
-    pin = (
-        files.contained_file(root, "teacher-manifest.sha256")
-        .read_text(encoding="utf-8")
-        .strip()
-    )
+def manifest_pin(path: Path, runtime: str) -> str:
+    """Check both teacher digests before constructing any launch arguments."""
+    pin = path.read_text(encoding="utf-8").strip()
     if not all(re.fullmatch("[0-9a-f]{64}", s) for s in (pin, runtime)):
         raise ValueError("Invalid manifest or runtime digest")
+    return pin
+
+
+def teacher_pin(root: Path, runtime: str) -> str:
+    """Match the requested runtime to the original training cache."""
+    pin = manifest_pin(
+        files.contained_file(root, "teacher-manifest.sha256"), runtime
+    )
     labels = root / "teacher-labels"
     manifest = files.read_json(labels, "manifest.json")
     key = next((k for k in sorted(manifest) if k.startswith("train/")), None)
@@ -67,19 +71,13 @@ def _counts(labels: Path, steps: int) -> None:
     )
 
 
-def stage(root: Path, runtime: str, output: Path) -> None:
-    """Resume expansion only, then verify and combine both cache modes."""
-    extra = root / "datasets/expansion"
-    source, _ = expansion.scratch_paths(root, output)
-    for name in ("teacher-labels", "features", "upper", "full"):
-        folder = extra / name
-        if folder.resolve() != source / "datasets/expansion" / name or any(
-            (folder / leaf).is_symlink()
-            for leaf in ("train", "manifest.json", "parity.json")
-        ):
-            raise ValueError("Unsafe expansion cache path")
-    pin = teacher_pin(root, runtime)
-    sample = expansion.verify(root)
+def prepare_cohort(
+    root: Path, extra: Path, pin: str, runtime: str, *, train_only: bool
+) -> None:
+    """Prepare a separate training expansion or an annotated test cohort."""
+    split = "--train-only" if train_only else "--evaluation-only"
+    onsets = () if train_only else ("--use-onsets",)
+    present = Path.is_file if train_only else Path.exists
     raw = extra / "raw"
     labels = extra / "teacher-labels"
     features = extra / "features"
@@ -93,11 +91,10 @@ def stage(root: Path, runtime: str, output: Path) -> None:
         pin,
         "--runtime-sha256",
         runtime,
-        "--train-only",
+        split,
     )
-    if (
-        not (labels / "manifest.json").is_file()
-        or not (labels / "parity.json").is_file()
+    if not present(labels / "manifest.json") or (
+        train_only and not (labels / "parity.json").is_file()
     ):
         series.invoke(
             "prepare",
@@ -108,7 +105,7 @@ def stage(root: Path, runtime: str, output: Path) -> None:
             root / "models/teacher",
             *common,
         )
-    if not (features / "manifest.json").is_file():
+    if not present(features / "manifest.json"):
         series.invoke(
             "prepare",
             "features",
@@ -116,27 +113,28 @@ def stage(root: Path, runtime: str, output: Path) -> None:
             model,
             "--features",
             features,
+            *onsets,
             *common,
         )
-    if not all(
-        (extra / name / "manifest.json").is_file() for name in ("upper", "full")
-    ):
-        series.invoke(
-            "upper_cache",
-            "--model",
-            model,
-            "--raw",
-            raw,
-            "--features",
-            features,
-            "--upper",
-            extra / "upper",
-            "--full",
-            extra / "full",
-            "--train-only",
-        )
+    series.convert_inputs(model, extra, split)
+
+
+def stage(root: Path, runtime: str, output: Path) -> None:
+    """Resume expansion only, then verify and combine both cache modes."""
+    extra = root / "datasets/expansion"
+    source, _ = expansion.scratch_paths(root, output)
+    for name in ("teacher-labels", "features", "upper", "full"):
+        folder = extra / name
+        if folder.resolve() != source / "datasets/expansion" / name or any(
+            (folder / leaf).is_symlink()
+            for leaf in ("train", "manifest.json", "parity.json")
+        ):
+            raise ValueError("Unsafe expansion cache path")
+    pin = teacher_pin(root, runtime)
+    sample = expansion.verify(root)
+    prepare_cohort(root, extra, pin, runtime, train_only=True)
     series.invoke("combine", "--root", root, "--output", output)
-    _counts(labels, sample["steps"])
+    _counts(extra / "teacher-labels", sample["steps"])
 
 
 def main() -> None:

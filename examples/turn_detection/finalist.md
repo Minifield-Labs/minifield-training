@@ -45,7 +45,9 @@ A validation-only precision summary resumes with held-out scoring.
 BF16 also requires the merge check before the stage skips scoring.
 Add `--qat` for INT4 quantization-aware training in the same invocation or
 on a later pass. The first 2 QAT updates form a traced probe. A new process
-resumes the same schedule. The launcher sets a 35 GiB host RSS limit per
+resumes the same schedule. As in the main precision study, a saved QAT
+checkpoint manifest or model directory skips the probe. The launcher
+sets a 35 GiB host RSS limit per
 child on Linux and accepts a tighter `TURN_MAX_RSS_GIB`.
 
 - `checkpoints/tuning/finalist/precision/` contains the [packed

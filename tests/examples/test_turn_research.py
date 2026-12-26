@@ -12,6 +12,10 @@ import pytest
 from examples.turn_detection import challenge
 from examples.turn_detection import research
 from examples.turn_detection import series
+from tests.examples import test_turn_series as series_test
+
+_PACKED = ("bf16", "fp8", "int8", "int4", "qat-int4")
+_MODELS = (*"ABCDE", *_PACKED)
 
 
 def test_launcher_import_leaves_accelerator_free() -> None:
@@ -21,6 +25,30 @@ def test_launcher_import_leaves_accelerator_free() -> None:
         env={**os.environ, "JAX_PLATFORMS": "unavailable_for_launcher"},
         check=True,
     )
+
+
+def _cohort(root: Path, cohort: str) -> Path:
+    raw = root / "datasets" / cohort / "raw"
+    raw.mkdir(parents=True)
+    manifest: dict[str, object] = {"evaluation_only": True}
+    if cohort == "challenge":
+        manifest.update(source_counts={"turn": 24}, challenge={"seed": 43})
+    else:
+        manifest.update(source_counts={"turn": 12, "processed": 12, "v2": 12})
+    (raw / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "teacher-manifest.sha256").write_text("a" * 64, encoding="utf-8")
+    return raw
+
+
+def _check_preparation(calls: list[tuple[str, ...]], raw: Path) -> None:
+    teacher, features, convert = calls
+    assert teacher[:2] == ("prepare", "teacher")
+    assert features[:2] == ("prepare", "features")
+    assert convert[0] == "upper_cache"
+    assert ["--use-onsets" in c for c in calls] == [False, True, False]
+    for call in calls:
+        assert "--evaluation-only" in call and "--train-only" not in call
+        assert call[call.index("--raw") + 1] == str(raw)
 
 
 def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -37,31 +65,8 @@ def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             offsets=[0, 8],
             playing=np.ones(8, dtype=bool),
         )
-    extra = tmp_path / "datasets/independent/raw"
-    extra.mkdir(parents=True)
-    (extra / "manifest.json").write_text(
-        json.dumps(
-            {
-                "evaluation_only": True,
-                "source_counts": {"turn": 12, "processed": 12, "v2": 12},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "teacher-manifest.sha256").write_text(
-        "a" * 64, encoding="utf-8"
-    )
-    calls: list[tuple[str, ...]] = []
-
-    def record(*args: str | Path) -> None:
-        calls.append(tuple(map(str, args)))
-
-    monkeypatch.setattr(series, "invoke", record)
-    monkeypatch.setattr(
-        series,
-        "extend",
-        lambda root, platform: record("D+E", root, "--platform", platform),
-    )
+    raw = _cohort(tmp_path, "independent")
+    calls = series_test.capture_runs(tmp_path, monkeypatch)
     partial = (
         tmp_path
         / "checkpoints/precision/qat-int4/training/checkpoints/step-00000002"
@@ -70,25 +75,61 @@ def test_research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (runs["C"] / "adapter").mkdir(parents=True)
     (runs["C"] / "adapter/model.safetensors").touch()
     research.research(tmp_path, "b" * 64, platform="gpu")
-    for call in calls:
-        if call[0] in ("train", "D+E", "precision", "compare_runs"):
-            assert call[call.index("--platform") + 1] == "gpu"
-    assert calls[0][0] == "train" and "64" in calls[0]
-    assert calls[1][0] == "D+E"
-    variants = ("bf16", "fp8", "int8", "int4", "qat-int4")
-    assert [
-        c[-2] for c in calls if c[0] == "precision" and c[-1] == "--test"
-    ] == list(variants)
-    assert calls[6][-4:] == ("qat-int4", "--max-steps", "2", "--trace-phases")
-    assert all("--evaluation-only" in c for c in calls[8:11])
-    assert [c[-2] for c in calls[11:] if c[-1] == "--external"] == [
-        *"ABCDE",
-        *variants,
+    training = [c for c in calls if c[0] == "train"]
+    assert "64" in training[0]
+    assert [Path(c[c.index("--data") + 1]) for c in training] == [
+        tmp_path / "datasets" / name
+        for name in ("features", "upper", "upper", "full", "full")
     ]
-    assert "--use-onsets" in calls[9]
+    packed = [c for c in calls if c[0] == "precision"]
+    assert [c[-2] for c in packed if c[-1] == "--test"] == list(_PACKED)
+    assert packed[-2][-4:] == ("qat-int4", "--max-steps", "2", "--trace-phases")
+    for call in packed:
+        assert (
+            Path(call[call.index("--data") + 1]) == tmp_path / "datasets/full"
+        )
+        assert [
+            (call[i + 1], Path(call[i + 2]))
+            for i, arg in enumerate(call)
+            if arg == "--candidate"
+        ] == [
+            ("lora", runs["B"]),
+            ("lora", runs["C"]),
+            ("upper", runs["D"]),
+            ("full", runs["E"]),
+        ]
+    for call in training + packed:
+        assert "--extra" not in call
+        assert not any(
+            {"independent", "challenge"} & set(Path(arg).parts) for arg in call
+        )
+    for call in calls:
+        if call[0] in ("train", "precision", "compare_runs"):
+            assert call[call.index("--platform") + 1] == "gpu"
+    start = next(i for i, call in enumerate(calls) if call[0] == "prepare")
+    _check_preparation(calls[start : start + 3], raw)
+    assert [(c[0], *c[-2:]) for c in calls[start + 3 : -1]] == [
+        ("compare_runs", name, "--external") for name in _MODELS
+    ]
     assert calls[-1] == ("report", "--root", str(tmp_path))
     saved = tmp_path / "evaluations/replay/A.json"
     assert json.loads(saved.read_bytes())["actions"]["action_accuracy"] == 1.0
+
+    (partial / "manifest.json").touch()
+    for name in ("teacher-labels", "features", "full"):
+        folder = raw.parent / name
+        folder.mkdir()
+        (folder / "manifest.json").touch()
+    calls.clear()
+    research.research(tmp_path, "b" * 64)
+    assert [c[0] for c in calls] == [
+        *(["precision"] * len(_PACKED)),
+        *(["compare_runs"] * len(_MODELS)),
+        "report",
+    ]
+    assert [c[-2:] for c in calls[: len(_PACKED)]] == [
+        (name, "--test") for name in _PACKED
+    ]
 
 
 def test_supplement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,40 +141,22 @@ def test_supplement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     main.write_text("[]", encoding="utf-8")
     dest = tmp_path / "evaluations/challenge"
     dest.mkdir()
-    data = tmp_path / "datasets/challenge/raw"
-    data.mkdir(parents=True)
-    (data / "manifest.json").write_text(
-        json.dumps(
-            dict(
-                evaluation_only=True,
-                source_counts={"turn": 24},
-                challenge={"seed": 43},
-            )
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "teacher-manifest.sha256").write_text(
-        "a" * 64, encoding="utf-8"
-    )
-    calls: list[tuple[str, ...]] = []
-
-    def record(*args: str | Path) -> None:
-        calls.append(tuple(map(str, args)))
-
-    monkeypatch.setattr(series, "invoke", record)
+    raw = _cohort(tmp_path, "challenge")
+    calls = series_test.capture_runs(tmp_path, monkeypatch)
     monkeypatch.setattr(challenge, "summary", lambda root: ["summary"])
     research.supplemental_test(tmp_path, "b" * 64, platform="gpu")
-    assert all(c[c.index("--platform") + 1] == "gpu" for c in calls[3:])
-    assert [c[0] for c in calls[:3]] == ["prepare", "prepare", "upper_cache"]
-    assert all("--evaluation-only" in c for c in calls[:3])
-    assert all(str(data) in c for c in calls[:3])
-    assert [c[-1] for c in calls[3:] if c[0] == "challenge"] == [
-        *"ABCDE",
-        "bf16",
-        "fp8",
-        "int8",
-        "int4",
-        "qat-int4",
+    _check_preparation(calls[:3], raw)
+    assert calls[3:] == [
+        (
+            "challenge",
+            "--root",
+            str(tmp_path),
+            "--platform",
+            "gpu",
+            "--variant",
+            name,
+        )
+        for name in _MODELS
     ]
     assert json.loads((dest / "summary.json").read_bytes()) == ["summary"]
     assert "summary" in (dest / "report.md").read_text(encoding="utf-8")

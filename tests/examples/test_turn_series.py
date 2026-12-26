@@ -9,22 +9,24 @@ import pytest
 from examples.turn_detection import series
 
 
-def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the first process for a new run stops at update two."""
+def capture_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, ...]]:
+    """Record child arguments and simulate publication after training."""
     calls: list[tuple[str, ...]] = []
 
     def capture(*args: str | Path) -> None:
         command = tuple(map(str, args))
         calls.append(command)
-        if command[0] == "upper_cache":
+        if command[0] == "upper_cache" and "--evaluation-only" not in command:
             for mode in ("upper", "full"):
                 dest = tmp_path / "datasets" / mode
                 dest.mkdir(parents=True)
                 (dest / "manifest.json").touch()
-        elif "--max-steps" not in command:
+        elif command[0] == "train" and "--max-steps" not in command:
             root = Path(command[command.index("--output") + 1])
-            if "upper" in command:
-                (root / "adapter").mkdir(parents=True)
+            if "full" not in command:
+                (root / "adapter").mkdir(parents=True, exist_ok=True)
                 (root / "adapter/model.safetensors").touch()
                 (root / "adapter/config.json").write_bytes(b'{"step": 8}')
                 (root / "events.jsonl").write_bytes(
@@ -35,8 +37,17 @@ def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 (root / "selected.json").touch()
 
     monkeypatch.setattr(series, "invoke", capture)
+    return calls
+
+
+def test_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the first process for a new run stops at update two."""
+    calls = capture_runs(tmp_path, monkeypatch)
     series.extend(tmp_path)
     assert len(calls) == 5 and calls[0][0] == "upper_cache"
+    assert (
+        "--evaluation-only" not in calls[0] and "--train-only" not in calls[0]
+    )
     assert all("--test" not in c for c in calls)
     assert all(c[c.index("--platform") + 1] == "tpu" for c in calls[1:])
     for i, mode in ((1, "upper"), (3, "full")):

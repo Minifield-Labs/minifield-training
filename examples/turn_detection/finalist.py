@@ -148,36 +148,6 @@ def _paths(root: Path, name: str, combined: Path | None) -> tuple[Path, Path]:
     return root / "checkpoints/tuning" / name, data
 
 
-def _publish(
-    root: Path, run: Path, data: Path, variant: str, platform: str
-) -> None:
-    folder = root / _PACKED / variant
-    if precision.test_complete(folder, variant):
-        return
-    args = (
-        "--platform",
-        platform,
-        "--model",
-        root / "models/d1-omni",
-        "--output",
-        root / _PACKED,
-        "--candidate",
-        "lora",
-        run,
-        "--data",
-        data / "full",
-        "--variant",
-        variant,
-    )
-    if (
-        variant == "qat-int4"
-        and not (folder / "model").exists()
-        and not series.has_checkpoint(folder / "training")
-    ):
-        series.invoke("precision", *args, "--max-steps", "2", "--trace-phases")
-    series.invoke("precision", *args, "--test")
-
-
 def _sources(root: Path, selection: Record, variant: str) -> dict[str, str]:
     name = selection["selected"]
     receipt = files.read_json(root, f"evaluations/tuning/{name}.json")
@@ -396,7 +366,14 @@ def score(
     for variant in (_VARIANTS if qat else _VARIANTS[:-1]):
         if not (folder / variant).exists():
             if variant != "native":
-                _publish(root, run, data, variant, selection["platform"])
+                precision.run_test(
+                    root / "models/d1-omni",
+                    data / "full",
+                    root / _PACKED,
+                    [("lora", run)],
+                    variant,
+                    platform=selection["platform"],
+                )
             extra = ("--combined", combined) if combined is not None else ()
             series.invoke(
                 "finalist",

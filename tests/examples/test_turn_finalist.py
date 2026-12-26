@@ -17,20 +17,14 @@ from examples.turn_detection import series
 from examples.turn_detection import teacher_trace
 from examples.turn_detection import train_data
 from examples.turn_detection import tuning
-from minifield_training.artifacts import files
 from minifield_training.core import json_io
 from minifield_training.engine import training_run
+from tests.examples import turn_artifacts as artifacts
 
 _REVISION = "a" * 40
 _TRIALS = ["lr32", "expanded32"]
 _PACKED = "checkpoints/tuning/finalist/precision"
 _REPORT = "evaluations/tuning/finalist"
-
-
-def _write(path: Path, data: object) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    files.write_json(path, data)
-    return json_io.digest_file(path)
 
 
 def _trace(path: Path, *, shift: int = 0, change: bool = False) -> None:
@@ -57,35 +51,21 @@ def _fixture(
         assert args[0] == root
 
     monkeypatch.setattr(tuning, "tune", verify)
-    original = _write(
+    original = artifacts.write(
         root / "datasets/full/manifest.json", {"cohort": "original"}
     )
-    _write(scratch / "full/manifest.json", {"cohort": "expanded"})
+    artifacts.write(scratch / "full/manifest.json", {"cohort": "expanded"})
     runs = series.paths(root)
     _trace(runs["B"] / "evaluations/base-validation.npz", shift=1)
-    _write(
+    artifacts.write(
         runs["B"] / "evaluations/base-validation.json",
         {"agreement/macro_f1": 0},
     )
     candidates = []
     for name, run in runs.items():
-        if name == "E":
-            _write(run / "selected.json", {"selected_step": 2})
-            descriptor = run / "checkpoints/step-00000002/manifest.json"
-        else:
-            descriptor = run / "adapter/config.json"
-        candidates.append(
-            {
-                "mode": {"E": "full", "D": "upper"}.get(name, "lora"),
-                "step": 2,
-                "agreement/macro_f1": 1.0,
-                "checkpoint_sha256": _write(
-                    descriptor, {"step": 2, "name": name}
-                ),
-            }
-        )
+        candidates.append(artifacts.candidate(run, name, 2, 1.0))
         _trace(run / "evaluations/validation-00000002.npz")
-    _write(
+    artifacts.write(
         root / "checkpoints/precision/selection.json",
         {
             "candidates": candidates,
@@ -95,12 +75,12 @@ def _fixture(
     )
     for name in _TRIALS:
         run = root / "checkpoints/tuning" / name
-        sha = _write(run / "adapter/config.json", {"step": 3})
+        sha = artifacts.write(run / "adapter/config.json", {"step": 3})
         _trace(
             run / "evaluations/validation-00000003.npz",
             shift=int(name == "lr32"),
         )
-        _write(
+        artifacts.write(
             root / f"evaluations/tuning/{name}.json",
             {"export": {"selected_step": 3, "adapter_sha256": sha}},
         )
@@ -135,7 +115,7 @@ def _baseline(root: Path) -> None:
     }
     for trace in keys.values():
         _trace(trace)
-    _write(
+    artifacts.write(
         root / "evaluations/comparison/B/metrics.json",
         {
             "source": {
@@ -152,16 +132,16 @@ def _baseline(root: Path) -> None:
             "external_cache_sha256": "cache",
         },
     )
-    _write(root / "teacher-labels/manifest.json", {})
+    artifacts.write(root / "teacher-labels/manifest.json", {})
     manifests = {}
     for cohort in ("independent", "challenge"):
         for part in ("full", "onsets", "teacher-labels", "raw"):
-            manifests[part] = _write(
+            manifests[part] = artifacts.write(
                 root / f"datasets/{cohort}/{part}/manifest.json", {}
             )
     path = root / "evaluations/challenge/B/test.npz"
     _trace(path)
-    _write(
+    artifacts.write(
         path.parent / "metrics.json",
         {
             "inputs": {"manifests": manifests},
@@ -179,7 +159,7 @@ def _export(root: Path, name: str, cache: Path) -> None:
         "agreement/macro_f1": 1.0,
         "checkpoint_sha256": json_io.digest_file(run / "adapter/config.json"),
     }
-    selection = _write(
+    selection = artifacts.write(
         output / "selection.json",
         {
             "selected": entry,
@@ -188,24 +168,10 @@ def _export(root: Path, name: str, cache: Path) -> None:
         },
     )
     folder = output / name
-    shard = _write(folder / "model/weights", {})
-    digest = _write(
-        folder / "model/manifest.json",
-        {
-            "metadata": {"variant": name, "selection_sha256": selection},
-            "shards": {"weights": shard},
-        },
-    )
-    _write(
-        folder / "summary.json",
-        {
-            "manifest_sha256": digest,
-            "test": {"agreement/macro_f1": 1.0, "agreement/accuracy": 1.0},
-        },
-    )
+    artifacts.packed_summary(output, name, selection)
     _trace(folder / "evaluations/test.npz")
     if name == "bf16":
-        _write(folder / "evaluations/merge.json", {})
+        artifacts.write(folder / "evaluations/merge.json", {})
 
 
 def test_guarded_children_and_additive_qat(
@@ -220,6 +186,8 @@ def test_guarded_children_and_additive_qat(
 
     def launch(module: str, *args: str | Path) -> None:
         if module == "precision":
+            assert args.count("--candidate") == 1
+            assert args[args.index("--platform") + 1] == "tpu"
             assert (
                 args[args.index("--candidate") + 2]
                 == root / "checkpoints/tuning/expanded32"
@@ -242,12 +210,12 @@ def test_guarded_children_and_additive_qat(
     def fake_native(*args: Any, cache: Path) -> tuple[None, None, None]:
         assert cache == scratch / "features"
         _trace(args[-1])
-        _write(args[-1].with_suffix(".json"), {})
+        artifacts.write(args[-1].with_suffix(".json"), {})
         return None, None, None
 
     def fake_score(*args: Any) -> None:
         _trace(args[-2] / f"{args[-1]}.npz")
-        _write(args[-2] / f"{args[-1]}.json", {})
+        artifacts.write(args[-2] / f"{args[-1]}.json", {})
 
     monkeypatch.setattr(series, "invoke", launch)
     monkeypatch.setattr(training_run, "require_devices", lambda *a: None)
@@ -270,8 +238,10 @@ def test_guarded_children_and_additive_qat(
     )
     monkeypatch.setenv("TURN_MAX_RSS_GIB", "35")
     for variant in ("bf16", "int4"):
-        _write(root / _PACKED / variant / "summary.json", {"validation": {}})
-    _write(root / _PACKED / "bf16/evaluations/merge.json", {})
+        artifacts.write(
+            root / _PACKED / variant / "summary.json", {"validation": {}}
+        )
+    artifacts.write(root / _PACKED / "bf16/evaluations/merge.json", {})
     finalist.score(root, choice, scratch, qat=False)
     assert requests == ["bf16", "int4"]
     finalist.score(root, choice, scratch, qat=True)
