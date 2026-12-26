@@ -14,6 +14,7 @@ from examples.turn_detection import train_data
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
+from minifield_training.engine import training_run
 
 _KINDS = (
     "Floor-taking Competitive Interruption",
@@ -40,7 +41,6 @@ def _sample(data: Path, patch: pytest.MonkeyPatch) -> Path:
     raw = scores[[3, 4, 4, 0]]
     student = scores[[3, 3, 0, 4]]
     for i, stem in enumerate(sessions):
-        # Both directions contribute, only two conversations have continuers.
         rare = i % 24 < 2
         labels[stem] = np.array([3, 3, 4, 4 if rare else -1], np.int32)
         cues[stem] = {
@@ -108,6 +108,31 @@ def test_challenge_subtypes(
         challenge.measure(path, tmp_path)
 
 
+@pytest.mark.parametrize("step", [-1, 4, 1, None, False])
+def test_local_cue_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: int | None
+) -> None:
+    """Reject out-of-session, repeated and missing steps on the scored copy."""
+    trace = _sample(tmp_path, monkeypatch)
+    path = tmp_path / "onsets/labels.json"
+    rows = json.loads(path.read_bytes())
+    rows["turn-" + "0" * 24]["events"][0]["step"] = step
+    files.write_json(path, rows)
+    with pytest.raises(ValueError, match="timing mismatch|annotation coverage"):
+        challenge.measure(trace, tmp_path)
+
+
+def test_wrong_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Matching stratum counts alone can't identify the sampled pairs."""
+    trace = _sample(tmp_path, monkeypatch)
+    path = tmp_path / "raw/manifest.json"
+    rows = json.loads(path.read_bytes())["sessions"]
+    rows["turn-" + "a" * 24] = rows.pop("turn-" + "0" * 24)
+    files.write_json(path, {"sessions": rows})
+    with pytest.raises(ValueError, match="inventory"):
+        challenge.measure(trace, tmp_path)
+
+
 def test_challenge_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,14 +151,33 @@ def test_challenge_resume(
         files.write_json(directory / "test.json", {})
 
     monkeypatch.setattr(precision, "score", fake)
-    report = challenge.run(tmp_path, "A")
+    devices: list[tuple[int, str]] = []
+    monkeypatch.setattr(
+        training_run, "require_devices", lambda *a: devices.append(a)
+    )
+    report = challenge.run(tmp_path, "A", platform="gpu")
     monkeypatch.setattr(precision, "score", lambda *a: pytest.fail("Rescored"))
-    assert challenge.run(tmp_path, "A") == report
+    assert challenge.run(tmp_path, "A", platform="gpu") == report
+    assert devices == [(1, "gpu")]
     folder = tmp_path / "evaluations/challenge/A"
     assert json.loads((folder / "metrics.json").read_bytes()) == report
     blocks = challenge.summary(tmp_path)
     assert all(len(block) <= 450 for block in blocks)
     assert "148 cues in 24 conversations" in "\n".join(blocks)
+    with monkeypatch.context() as patch:
+        patch.setattr(challenge, "VARIANTS", ("A", "B"))
+        other = json.loads((folder / "metrics.json").read_bytes())
+        other["groups"]["Pooled"]["teacher_hits"] += 1
+        patch.setattr(
+            challenge, "_read", lambda _, name: report if name == "A" else other
+        )
+        patch.setattr(
+            challenge,
+            "measure",
+            lambda path, _: report if path.parent.name == "A" else other,
+        )
+        with pytest.raises(ValueError, match="reference differs"):
+            challenge.summary(tmp_path)
     (folder / "test.npz").write_bytes(b"changed")
     with pytest.raises(ValueError, match="trace changed"):
         challenge.run(tmp_path, "A")

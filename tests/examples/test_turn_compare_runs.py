@@ -15,6 +15,7 @@ from examples.turn_detection import train_data
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
+from minifield_training.engine import training_run
 
 
 def _trace(path: Path) -> None:
@@ -55,7 +56,11 @@ def test_incremental_comparison(
     monkeypatch.setattr(compressed, "load_winner", lambda *a: loaded)
     monkeypatch.setattr(precision, "load_export", lambda *a: loaded)
     monkeypatch.setattr(decisions, "measure", lambda *a: {"correct": 43})
-    result = compare_runs.compare(tmp_path, variant)
+    devices: list[tuple[int, str]] = []
+    monkeypatch.setattr(
+        training_run, "require_devices", lambda *a: devices.append(a)
+    )
+    result = compare_runs.compare(tmp_path, variant, platform="gpu")
     assert result["independent"] is None
     assert result["replay"]["actions"]["respond/matched"] == 1
     assert result["paths"]["test"] == path.relative_to(tmp_path).as_posix()
@@ -80,7 +85,9 @@ def test_incremental_comparison(
     monkeypatch.setattr(
         precision, "score", lambda *a: _trace(folder / "external.npz")
     )
-    result = compare_runs.compare(tmp_path, variant, external=True)
+    result = compare_runs.compare(
+        tmp_path, variant, external=True, platform="gpu"
+    )
     assert result["independent"]["corpora"]["turn"]["annotated"]["steps"] == 2
     decoded = result["independent_decoded"]["corpora"]["turn"]
     assert decoded["annotated"]["paired"]["teacher"] == 0
@@ -88,13 +95,20 @@ def test_incremental_comparison(
     assert result["decoded_trace_sha256"] == result["sha256"]["external"]
     assert json.loads((folder / "metrics.json").read_bytes()) == result
     monkeypatch.setattr(precision, "score", lambda *a: pytest.fail("Rescored"))
-    assert compare_runs.compare(tmp_path, variant, external=True) == result
+    assert (
+        compare_runs.compare(tmp_path, variant, external=True, platform="gpu")
+        == result
+    )
     legacy = {k: v for k, v in result.items() if "decoded" not in k}
     files.write_json(folder / "metrics.json", legacy)
-    assert compare_runs.compare(tmp_path, variant, external=True) == result
+    assert (
+        compare_runs.compare(tmp_path, variant, external=True, platform="gpu")
+        == result
+    )
     path.write_bytes(b"changed")
     with pytest.raises(ValueError, match="trace changed"):
-        compare_runs.compare(tmp_path, variant)
+        compare_runs.compare(tmp_path, variant, platform="gpu")
+    assert devices == [(1, "gpu"), (1, "gpu")]
 
 
 @pytest.mark.parametrize("variant", ["C", "D", "E"])

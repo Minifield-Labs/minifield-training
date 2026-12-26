@@ -2,7 +2,6 @@
 
 import argparse
 import functools
-import json
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,8 @@ from minifield_training.kernels import types
 from minifield_training.models.d1_omni import audio
 from minifield_training.models.d1_omni import text
 
-_MODES = {"A": "base", "B": "lora", "C": "lora", "D": "upper", "E": "full"}
+TRAINED = {"B": "lora", "C": "lora", "D": "upper", "E": "full"}
+VARIANTS = ("A", *TRAINED, *precision.VARIANTS)
 _CACHE = {"lora": "features", "upper": "upper", "full": "full"}
 type Loaded = tuple[text.Config, train_model.Template, types.Parameters]
 type Report = dict[str, Any]
@@ -36,7 +36,7 @@ def inputs(root: Path, variant: str) -> tuple[Path, Path, Path]:
     if variant in precision.VARIANTS:
         run = root / "checkpoints/precision" / variant
         return run, run / "model/manifest.json", run / "evaluations/test.npz"
-    if variant not in _MODES:
+    if variant not in VARIANTS:
         raise ValueError("Unknown comparison variant")
     run = runs["B" if variant == "A" else variant]
     descriptor = {"A": "run.json", "E": "selected.json"}.get(
@@ -56,7 +56,7 @@ def native(
     cache: Path | None = None,
 ) -> Loaded:
     """Recover test predictions using the training forward and cache."""
-    recipe = json.loads(files.contained_file(run, "run.json").read_bytes())
+    recipe = files.read_json(run, "run.json")
     settings = recipe["settings"]
     steps, context = settings["steps"], settings["context"]
     data, digest = train_data.read(
@@ -97,12 +97,23 @@ def native(
     return cfg, layout, compressed.merge(base, params, alpha, placement)
 
 
-def _load(variant: str, run: Path, model: Path) -> Loaded:
+def source_identity(root: Path, variant: str, descriptor: Path) -> Report:
+    """Bind a comparison to its selected checkpoint descriptor."""
+    return {
+        "variant": variant,
+        "descriptor": descriptor.relative_to(root).as_posix(),
+        "sha256": json_io.digest_file(descriptor),
+        "model": "models/d1-omni",
+    }
+
+
+def load(variant: str, run: Path, model: Path) -> Loaded:
+    """Load the same merged or reconstructed weights for both cohorts."""
     if variant in precision.VARIANTS:
         return precision.load_export(run.parent, model, variant)
     if variant == "A":
         return train_model.load(model, mode="full")
-    return compressed.load_winner(_MODES[variant], run, model)
+    return compressed.load_winner(TRAINED[variant], run, model)
 
 
 def verify(root: Path, result: Report, source: Report) -> None:
@@ -124,32 +135,38 @@ def verify(root: Path, result: Report, source: Report) -> None:
             raise ValueError(f"Comparison trace changed: {path}")
 
 
-def compare(root: Path, variant: str, *, external: bool = False) -> Report:
+def compare(
+    root: Path,
+    variant: str,
+    *,
+    external: bool = False,
+    platform: str | None = None,
+) -> Report:
     """Reuse finished comparisons and optionally add external mel replay."""
     model = root / "models/d1-omni"
     run, descriptor, test = inputs(root, variant)
     directory = root / "evaluations/comparison" / variant
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / "metrics.json"
-    source = {
-        "variant": variant,
-        "descriptor": descriptor.relative_to(root).as_posix(),
-        "sha256": json_io.digest_file(descriptor),
-        "model": model.relative_to(root).as_posix(),
-    }
+    identity = source_identity(root, variant, descriptor)
     weights: Loaded | None = None
+    result: Report | None = None
     if output.exists():
-        result: Report = json.loads(output.read_bytes())
-        verify(root, result, source)
-    else:
+        result = files.read_json(directory, "metrics.json")
+        verify(root, result, identity)
+    if platform is not None and (
+        result is None or (external and result["independent"] is None)
+    ):
+        training_run.require_devices(1, platform)
+    if result is None:
         if variant in ("C", "D", "E") and not test.exists():
-            weights = native(root, run, _MODES[variant], model, test)
+            weights = native(root, run, TRAINED[variant], model, test)
         replayed = replay.trace(test)
         if weights is None:
-            weights = _load(variant, run, model)
+            weights = load(variant, run, model)
         result = {
             "variant": variant,
-            "source": source,
+            "source": identity,
             "paths": {"test": test.relative_to(root).as_posix()},
             "sha256": {"test": json_io.digest_file(test)},
             "replay": replayed,
@@ -158,6 +175,7 @@ def compare(root: Path, variant: str, *, external: bool = False) -> Report:
             "independent_decoded": None,
         }
         files.write_json(output, result)
+    trace = None
     if external and result["independent"] is None:
         records, digest = train_data.read(
             root / "datasets/independent/full",
@@ -167,19 +185,21 @@ def compare(root: Path, variant: str, *, external: bool = False) -> Report:
             evaluation_only=True,
         )
         if weights is None:
-            weights = _load(variant, run, model)
+            weights = load(variant, run, model)
         precision.score(*weights, records["test"], directory, "external")
         path = directory / "external.npz"
-        result["independent"] = independent.measure(path)
+        del records
+        trace = independent.load(path)
+        result["independent"] = independent.measure(trace)
         result["paths"]["external"] = path.relative_to(root).as_posix()
         result["sha256"]["external"] = json_io.digest_file(path)
         result["external_cache_sha256"] = digest
         files.write_json(output, result)
     if external and result.get("independent_decoded") is None:
         targets = root / "datasets/independent/teacher-labels"
-        trace = files.contained_file(root, result["paths"]["external"])
+        path = files.contained_file(root, result["paths"]["external"])
         result["independent_decoded"] = independent.measure(
-            trace, decoded=targets
+            trace if trace is not None else path, decoded=targets
         )
         result["decoded_manifest_sha256"] = json_io.digest_file(
             targets / "manifest.json"
@@ -194,13 +214,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--platform", choices=("tpu", "gpu"), default="tpu")
-    parser.add_argument(
-        "--variant", choices=(*_MODES, *precision.VARIANTS), required=True
-    )
+    parser.add_argument("--variant", choices=VARIANTS, required=True)
     parser.add_argument("--external", action="store_true")
     args = parser.parse_args()
-    training_run.require_devices(1, args.platform)
-    result = compare(args.root, args.variant, external=args.external)
+    result = compare(
+        args.root, args.variant, external=args.external, platform=args.platform
+    )
     print(
         args.variant,
         result["replay"]["agreement"]["macro_f1"],

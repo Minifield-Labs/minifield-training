@@ -25,6 +25,9 @@ depend on the original rank-32 test run. Precision variants depend on
 their matching test runs under `checkpoints/precision/`.
 
 Read `evaluations/comparison/<variant>/metrics.json` for each result.
+The challenge uses the same checkpoint loader and source descriptor.
+The report, finalist and paired replay check that descriptor against the
+selected model before comparing traces.
 
 - `replay` holds [agreement and simulated actions](evaluation.md).
 - `decisions` contains expected and predicted routes in prompt order plus
@@ -50,7 +53,9 @@ human labels stay fixed. Both reports use [the same schema](independent.md).
 The decoded result records the teacher manifest and external trace digests
 in `decoded_manifest_sha256` and `decoded_trace_sha256`. Repeating an older
 raw-only comparison with `--external` adds those measurements from the
-saved trace without running the student again.
+saved trace without running the student again. The command requests a
+device only for new predictions or routing. It verifies cached inputs
+and trace digests before reusing any result.
 
 The [finalist stage](finalist.md) uses `compare_runs.native(..., cache=path)`
 to score a separate adapter against its original or expanded feature

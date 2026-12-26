@@ -24,7 +24,10 @@ The original teacher logits must match the decoded cache per recording.
 
 Each completed run atomically publishes `test.npz`, `test.json` and
 `metrics.json` in `evaluations/challenge/<variant>/`. Repeating the command
-verifies hashes and reuses the completed run. `challenge.summary(root)`
+verifies hashes and reuses the completed run without requesting a device.
+Each cue must belong to its own perspective and every labelled step must
+have exactly 1 cue. Summary tables require the same denominator, recording
+count and teacher hit totals across all variants. `challenge.summary(root)`
 recomputes the cue scores for all 10 variants. The notebook's research
 wrapper writes its display blocks to `evaluations/challenge/summary.json`
 and `evaluations/challenge/report.md`.
@@ -37,7 +40,9 @@ class 4 (backchannels), and all qualifying cues. Missing support gives
 zero counts and null rates.
 
 The paired comparisons use the same [conversation bootstrap](independent.md)
-draws for all outcomes and models. Each draw samples 12 conversations
+draws for all outcomes and models. Scoring reads the trace once, checks
+the recording pairs and decoded targets, then draws directly from the
+challenge strata. Each draw samples 12 conversations
 with replacement within each of the 2 selection strata and keeps their
 microphone perspectives together. Displayed intervals estimate student
 accuracy minus each reference in proportions. With fewer than 3 contributing
