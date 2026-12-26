@@ -9,10 +9,17 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from examples.turn_detection import cue_inventory
 from examples.turn_detection import evaluate
 from examples.turn_detection import teacher_trace
 from minifield_training.artifacts import files
+from minifield_training.evaluation import bootstrap
 
+COHORT_MANIFESTS = tuple(
+    f"datasets/{source}/{part}/manifest.json"
+    for source in ("independent", "challenge")
+    for part in ("full", "teacher-labels", "onsets", "raw")
+)
 FINALISTS = (
     "finalist-native",
     "finalist-bf16",
@@ -20,8 +27,8 @@ FINALISTS = (
     "finalist-qat-int4",
 )
 FULL = re.compile(r"full-all-([A-Za-z0-9][A-Za-z0-9_-]{0,63})")
-_DRAWS = 2000
-_SEED = 43
+DRAWS = 2000
+SEED = 43
 _NAMES = ("take_turn", "acknowledge", "other")
 _SESSION = re.compile(r"(turn|processed|v2)-([0-9a-f]{24})(--1)?")
 type Counts = NDArray[np.int64]
@@ -43,18 +50,12 @@ def supplemental_trace(root: Path, name: str, cohort: str) -> Path:
     folder = (
         f"evaluations/full-all/{match[1]}" if match else f"{base}/{variant}"
     )
-    receipt = json.loads(
-        files.contained_file(root, folder + "/receipt.json").read_bytes()
-    )
+    receipt = files.read_json(root, folder + "/receipt.json")
     selection = base + "/selection.json"
     inputs = files.verify(
         root, (files.FileEntry(k, v) for k, v in receipt["inputs"].items())
     )
-    required = {
-        f"datasets/{source}/{part}/manifest.json"
-        for source in ("independent", "challenge")
-        for part in ("raw", "onsets", "teacher-labels", "full")
-    }
+    required = set(COHORT_MANIFESTS)
     if match:
         run = f"checkpoints/full-all/{match[1]}"
         selected = f"{run}/selected.json"
@@ -79,21 +80,29 @@ def supplemental_trace(root: Path, name: str, cohort: str) -> Path:
             raise ValueError("Missing selected adapter identity")
     if not required <= inputs.keys():
         raise ValueError("Missing finalist scoring inputs")
-    traces = {"independent", "challenge"}
-    if match or variant == "native":
-        traces.add("test")
-    elif (
+    native = bool(match) or variant == "native"
+    if not native and (
         f"checkpoints/tuning/finalist/precision/{variant}/model/manifest.json"
         not in inputs
     ):
         raise ValueError("Missing finalist precision identity")
+    published = verify_outputs(root / folder, receipt, native=native)
+    return published[f"{cohort}.npz"]
+
+
+def verify_outputs(
+    folder: Path, receipt: Report, *, native: bool
+) -> dict[str, Path]:
+    """Check the exact output inventory shared by scoring and diagnostics."""
+    traces = {"independent", "challenge"}
+    if native:
+        traces.add("test")
     expected = {f"{key}.{ext}" for key in traces for ext in ("npz", "json")}
-    published = files.verify(
-        root / folder,
+    return files.verify(
+        folder,
         (files.FileEntry(k, v) for k, v in receipt["files"].items()),
         expected_paths=frozenset(expected | {"metrics.json"}),
     )
-    return published[f"{cohort}.npz"]
 
 
 def finalist_trace(root: Path, name: str, cohort: str) -> Path:
@@ -116,6 +125,13 @@ class Trace:
     offsets: Counts
     teacher_logits: NDArray[np.float32]
 
+    @property
+    def timeline(self) -> teacher_trace.Timeline:
+        """Reuse the exact teacher inputs that produced the raw scores."""
+        return teacher_trace.Timeline(
+            self.sessions, self.offsets, self.teacher_logits
+        )
+
 
 def require_same(left: Trace, right: Trace) -> None:
     """Require identical input timelines before pairing two students."""
@@ -126,36 +142,12 @@ def require_same(left: Trace, right: Trace) -> None:
 
 def load(path: Path) -> Trace:
     """Read aligned external predictions grouped by source and recording."""
-    with np.load(path, allow_pickle=False) as data:
-        sessions, offsets = np.asarray(data["sessions"]), np.asarray(
-            data["offsets"]
-        )
-        teacher, student = np.asarray(data["teacher_logits"]), np.asarray(
-            data["student_logits"]
-        )
-        playing, labels = np.asarray(data["playing"]), np.asarray(
-            data["labels"]
-        )
-    if (
-        sessions.ndim != 1
-        or sessions.dtype.kind != "U"
-        or not sessions.size
-        or len(set(sessions.tolist())) != sessions.size
-        or offsets.shape != (sessions.size + 1,)
-        or offsets.dtype.kind != "i"
-        or offsets[0] != 0
-        or offsets[-1] != playing.size
-        or np.any(offsets[1:] <= offsets[:-1])
-        or playing.ndim != 1
-        or playing.dtype != np.bool_
-        or labels.dtype.kind != "i"
-        or labels.shape != playing.shape
-        or not np.isin(labels, (-1, 3, 4)).all()
-        or np.any((labels != -1) & ~playing)
-        or teacher.shape != (playing.size, 8)
-        or student.shape != teacher.shape
-        or not np.isfinite(teacher).all()
-        or not np.isfinite(student).all()
+    timeline, playing, labels, student = teacher_trace.predictions(
+        path, "external"
+    )
+    sessions, offsets, teacher = timeline
+    if not np.isin(labels, (-1, 3, 4)).all() or np.any(
+        (labels != -1) & ~playing
     ):
         raise ValueError("Invalid external trace")
     groups: dict[str, dict[str, list[slice]]] = {}
@@ -187,6 +179,29 @@ def load(path: Path) -> Trace:
     )
 
 
+def cue_steps(labels: Codes, events: list[Report]) -> dict[int, str]:
+    """Match each labelled step to exactly one cue within this session."""
+    selected: dict[int, str] = {}
+    for event in events:
+        step = event["step"]
+        if step is None:
+            continue
+        kind = event["kind"]
+        if (
+            not isinstance(step, int)
+            or isinstance(step, bool)
+            or not 0 <= step < len(labels)
+            or step in selected
+            or kind not in cue_inventory.TARGETS
+            or labels[step] != cue_inventory.TARGETS[kind]
+        ):
+            raise ValueError("Cue subtype or timing mismatch")
+        selected[step] = kind
+    if len(selected) != np.count_nonzero(labels >= 0):
+        raise ValueError("Missing annotation coverage")
+    return selected
+
+
 def _bounds(values: NDArray[np.float64]) -> list[float] | None:
     finite = values[np.isfinite(values)]
     if finite.size < 2:
@@ -209,8 +224,6 @@ def _agreement_intervals(counts: Counts, draws: Counts) -> Report:
 
 
 def _event_counts(reference: Codes, teacher: Codes, student: Codes) -> Counts:
-    # [reference class, teacher choice, student choice]. Keep off-task
-    # choices in the denominator even when both models choose another state.
     valid = reference >= 0
     t = np.where(np.isin(teacher[valid], (3, 4)), teacher[valid] - 3, 2)
     s = np.where(np.isin(student[valid], (3, 4)), student[valid] - 3, 2)
@@ -219,7 +232,9 @@ def _event_counts(reference: Codes, teacher: Codes, student: Codes) -> Counts:
     ).reshape((2, 3, 3))
 
 
-def paired(counts: Counts, draws: Counts) -> Report:
+def paired(
+    counts: Counts, draws: Counts, *, min_conversations: int = 2
+) -> Report:
     """Resample teacher, student and joint hits by conversation."""
     totals = counts.sum(axis=0)
     n, t, s, joint = map(int, totals)
@@ -242,7 +257,7 @@ def paired(counts: Counts, draws: Counts) -> Report:
         summary[name] = correct / n if n else None
         summary[name + "_ci95"] = (
             _bounds(replicates[valid] / sampled[valid, 0])
-            if summary["conversations"] >= 2
+            if summary["conversations"] >= min_conversations
             else None
         )
     return summary
@@ -294,9 +309,7 @@ def _corpus(trace: Trace, recordings: dict[str, list[slice]]) -> Report:
     playing = trace.playing[indices]
     teacher, student = trace.teacher[indices], trace.student[indices]
     n = len(recordings)
-    draws = np.random.default_rng(_SEED).multinomial(
-        n, np.full(n, 1 / n), size=_DRAWS
-    )
+    draws = bootstrap.cluster_draws(["all"] * n, draws=DRAWS, seed=SEED)
     groups = np.repeat(np.asarray(boundaries), sizes)
     counts = np.bincount(
         64 * groups + 8 * teacher + student, minlength=64 * n
@@ -319,21 +332,23 @@ def _corpus(trace: Trace, recordings: dict[str, list[slice]]) -> Report:
     }
 
 
-def measure(path: Path, *, decoded: Path | None = None) -> Report:
+def bootstrap_policy() -> Report:
+    """Identify the shared recording-level sampling protocol."""
+    return {"unit": "conversation", "draws": DRAWS, "seed": SEED, "level": 0.95}
+
+
+def measure(path: Path | Trace, *, decoded: Path | None = None) -> Report:
     """Compare both models on matched test steps and resample whole pairs."""
-    trace = load(path)
+    trace = path if isinstance(path, Trace) else load(path)
     if decoded is not None:
         trace = dataclasses.replace(
             trace,
-            teacher=teacher_trace.decoded(path, decoded, evaluation_only=True),
+            teacher=teacher_trace.decoded(
+                trace.timeline, decoded, evaluation_only=True
+            ),
         )
     return {
-        "bootstrap": {
-            "unit": "conversation",
-            "draws": _DRAWS,
-            "seed": _SEED,
-            "level": 0.95,
-        },
+        "bootstrap": bootstrap_policy(),
         "corpora": {
             name: _corpus(trace, rows)
             for name, rows in sorted(trace.groups.items())

@@ -1,7 +1,6 @@
 """Secondary paired analysis of frozen external traces on CPU."""
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +14,8 @@ from examples.turn_detection import teacher_trace
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
+from minifield_training.evaluation import bootstrap
 
-_SEED = 43
-_DRAWS = 2000
 _EVENTS = ("stop", "respond")
 _RATES = ("early_responses", "unmatched_stops", "stopped_on_ack")
 type Report = dict[str, Any]
@@ -30,23 +28,14 @@ def _path(root: Path, name: str) -> Path:
         return independent.supplemental_trace(root, name, "independent")
     _, descriptor, _ = compare_runs.inputs(root, name)
     folder = f"evaluations/comparison/{name}"
-    result = json.loads(
-        files.contained_file(root, folder + "/metrics.json").read_bytes()
-    )
+    result = files.read_json(root, folder + "/metrics.json")
     if (
         result["paths"]["external"] != folder + "/external.npz"
         or result.get("independent_decoded") is None
     ):
         raise ValueError("Incomplete external comparison")
     compare_runs.verify(
-        root,
-        result,
-        {
-            "variant": name,
-            "model": "models/d1-omni",
-            "descriptor": descriptor.relative_to(root).as_posix(),
-            "sha256": json_io.digest_file(descriptor),
-        },
+        root, result, compare_runs.source_identity(root, name, descriptor)
     )
     return root / folder / "external.npz"
 
@@ -54,7 +43,6 @@ def _path(root: Path, name: str) -> Path:
 def _counts(
     trace: independent.Trace, target: independent.Codes, spans: list[slice]
 ) -> Counts:
-    # Keep both microphone perspectives together and reset at their seam.
     ix = np.concatenate([np.arange(s.start, s.stop) for s in spans])
     starts = np.zeros(len(ix), bool)
     starts[[0, len(ix) // 2]] = True
@@ -62,7 +50,6 @@ def _counts(
     actions = replay.compare(ref, pred, trace.playing[ix], starts)
     matrix = np.bincount(8 * ref + pred, minlength=64).reshape(8, 8)
     rows = np.stack((matrix.sum(1), matrix.sum(0), matrix.diagonal()), 1)
-    # For each F1 row store reference, predicted and matched counts.
     extra = []
     for event in _EVENTS:
         hits = actions[event + "/matched"]
@@ -97,23 +84,24 @@ def _scores(counts: Counts) -> tuple[Counts, Values]:
 
 
 def _summarize(before: Counts, after: Counts, draws: Counts) -> Report:
-    # Row zero pools all recordings. Next come individual recordings,
-    # then the same resampled clusters for both models.
-    n = len(before)
-    weights = np.vstack((np.ones(n, int), np.eye(n, dtype=int), draws))
-    support, left = _scores(np.einsum("ij,jkl->ikl", weights, before))
-    _, right = _scores(np.einsum("ij,jkl->ikl", weights, after))
+    support, left = _scores(before.sum(0, keepdims=True))
+    _, right = _scores(after.sum(0, keepdims=True))
+    by_recording = _scores(after)[1] - _scores(before)[1]
+
+    def resample(counts: Counts) -> Values:
+        return _scores(np.einsum("ij,jkl->ikl", draws, counts))[1]
+
+    by_draw = resample(after) - resample(before)
     names = ["macro_f1", *train_model.STATES]
     for key in _EVENTS:
         names.extend([key + "_exact", key + "_within_one"])
     names.extend(k + "_per_hour" for k in _RATES)
     result: Report = {}
     for i, name in enumerate(names):
-        delta = right[:, i] - left[:, i]
-        individual = delta[1 : n + 1]
+        individual = by_recording[:, i]
         if name.endswith("_per_hour"):
             individual = -individual
-        sampled = delta[n + 1 :]
+        sampled = by_draw[:, i]
         valid = sampled[np.isfinite(sampled)]
         contributors = int(np.isfinite(individual).sum())
         result[name] = {
@@ -124,7 +112,7 @@ def _summarize(before: Counts, after: Counts, draws: Counts) -> Report:
             "losses": int((individual < 0).sum()),
             "before": float(left[0, i]) if contributors else None,
             "after": float(right[0, i]) if contributors else None,
-            "delta": float(delta[0]) if contributors else None,
+            "delta": float(right[0, i] - left[0, i]) if contributors else None,
             "supported_draws": len(valid),
             "ci95": (
                 np.quantile(valid, [0.025, 0.975]).tolist()
@@ -141,25 +129,27 @@ def compare(root: Path, before: str, after: str) -> Report:
     left, right = map(independent.load, paths)
     independent.require_same(left, right)
     targets = root / "datasets/independent/teacher-labels"
-    decoded = teacher_trace.decoded(paths[0], targets, evaluation_only=True)
+    decoded = teacher_trace.decoded(
+        left.timeline, targets, evaluation_only=True
+    )
     sizes = {k: len(rows) for k, rows in left.groups.items()}
     if sizes != {"processed": 12, "turn": 12, "v2": 12}:
         raise ValueError("Expected 12 recordings per external corpus")
-    rng = np.random.default_rng(_SEED)
-    pairs: list[list[slice]] = []
-    blocks = []
-    for source in sorted(sizes):
-        rows = left.groups[source]
-        pairs.extend(rows[key] for key in sorted(rows))
-        n = sizes[source]
-        blocks.append(rng.multinomial(n, np.full(n, 1 / n), size=_DRAWS))
-    draws = np.hstack(blocks)
+    pairs = []
+    strata = []
+    for source, rows in sorted(left.groups.items()):
+        for key in sorted(rows):
+            pairs.append(rows[key])
+            strata.append(source)
+    draws = bootstrap.cluster_draws(
+        strata, draws=independent.DRAWS, seed=independent.SEED
+    )
     result: Report = {
         "before": before,
         "after": after,
         "sources": sizes,
-        "draws": _DRAWS,
-        "seed": _SEED,
+        "draws": independent.DRAWS,
+        "seed": independent.SEED,
         "sha256": {
             p.relative_to(root).as_posix(): json_io.digest_file(p)
             for p in [*paths, targets / "manifest.json"]

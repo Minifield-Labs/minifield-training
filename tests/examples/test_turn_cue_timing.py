@@ -144,8 +144,6 @@ def test_paired_deadlines(tmp_path: Path, cohort: str) -> None:
         assert row["teacher_only"][3] == 8
         assert row["student_only"][3] == 0
         assert row["ci95_at_3"] == [-0.5, -0.5]
-        # Each 7-frame stream gives 6/7 expected student hits over its
-        # 2 cues versus 7/7 for the raw teacher and 6/7 for decoded.
         expected = -3 / 7 if name == "raw" else -0.5
         assert row["adjusted_delta_at_3"] == pytest.approx(expected)
         assert row["adjusted_ci95_at_3"] == pytest.approx([expected] * 2)

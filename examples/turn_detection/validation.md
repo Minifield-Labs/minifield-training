@@ -12,7 +12,10 @@ python -m examples.turn_detection.validation \
 ```
 
 Only regular `validation-NNNNNNNN.npz` or `base-validation.npz` files
-are accepted. The reader checks session IDs and order, boundaries,
+are accepted. The reader shares the [external trace](independent.md)
+shape and finiteness checks. Validation requires floating-point logits
+and allows labels outside the external cue classes.
+The reader checks session IDs and order, boundaries,
 playback, labels and exact teacher logits across runs. It records a
 timeline digest and each trace's SHA-256. It opens only the named traces.
 

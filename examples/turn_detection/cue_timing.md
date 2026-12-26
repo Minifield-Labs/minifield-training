@@ -85,6 +85,8 @@ teacher. `student_only` and `teacher_only` count discordant correct calls.
 `ci95_at_3` gives the 2.5th and 97.5th percentiles of 2,000 paired
 conversation bootstrap draws with seed 43. Draws keep both perspectives
 together and preserve challenge sampling quotas by recording stratum.
+The [shared sampler](independent.md) processes challenge strata in sorted
+order and uses a single stratum for the independent sample.
 Empty draws drop out. Intervals require at least 3 contributing
 conversations. Speakers can recur across recordings.
 

@@ -25,8 +25,6 @@ from minifield_training.models.d1_omni import pretrained
 
 type Data = dict[str, Any]
 type Rows = list[list[str]]
-_TRAINED = {"B": "lora", "C": "lora", "D": "upper", "E": "full"}
-_VARIANTS = ("A", *_TRAINED, *precision.VARIANTS)
 _CORPORA = ("turn", "processed", "v2")
 _SUMMARY = "evaluations/comparison"
 _F1 = "agreement/macro_f1"
@@ -79,19 +77,17 @@ def _routes(report: Data) -> list[bool]:
     return hits
 
 
-def _annotations(path: Path, onsets: dict[str, independent.Codes]) -> None:
+def _annotations(
+    trace: independent.Trace, onsets: dict[str, independent.Codes]
+) -> None:
     """Match every scored interval to its immutable onset sidecar."""
-    with np.load(path, allow_pickle=False) as trace:
-        sessions = trace["sessions"].tolist()
-        offsets = np.asarray(trace["offsets"])
-        labels = np.asarray(trace["labels"])
-        if set(sessions) != set(onsets):
-            raise ValueError("External onset inventory changed")
-        for i, key in enumerate(sessions):
-            if not np.array_equal(
-                labels[offsets[i] : offsets[i + 1]], onsets[key]
-            ):
-                raise ValueError("External labels differ from revised onsets")
+    sessions = trace.sessions.tolist()
+    if set(sessions) != set(onsets):
+        raise ValueError("External onset inventory changed")
+    for i, key in enumerate(sessions):
+        span = slice(trace.offsets[i], trace.offsets[i + 1])
+        if not np.array_equal(trace.labels[span], onsets[key]):
+            raise ValueError("External labels differ from revised onsets")
 
 
 def _observations(root: Path) -> dict[str, Data]:
@@ -100,7 +96,7 @@ def _observations(root: Path) -> dict[str, Data]:
     onsets = extra_corpora.onsets(extra)
     decoded = extra / "teacher-labels"
     identities = set()
-    for name in _VARIANTS:
+    for name in compare_runs.VARIANTS:
         result = _json(root / _SUMMARY / name / "metrics.json")
         _, descriptor, test = compare_runs.inputs(root, name)
         external = root / _SUMMARY / name / "external.npz"
@@ -117,14 +113,7 @@ def _observations(root: Path) -> dict[str, Data]:
         ):
             raise ValueError(f"Incomplete comparison for {name}")
         compare_runs.verify(
-            root,
-            result,
-            {
-                "variant": name,
-                "descriptor": descriptor.relative_to(root).as_posix(),
-                "sha256": json_io.digest_file(descriptor),
-                "model": "models/d1-omni",
-            },
+            root, result, compare_runs.source_identity(root, name, descriptor)
         )
         _routes(result["decisions"])
         if replay.trace(test) != result["replay"]:
@@ -132,13 +121,14 @@ def _observations(root: Path) -> dict[str, Data]:
         result["replay_decoded"] = replay.trace(
             test, decoded=root / "teacher-labels"
         )
-        _annotations(external, onsets)
+        trace = independent.load(external)
+        _annotations(trace, onsets)
         if (
-            independent.measure(external, decoded=decoded)
+            independent.measure(trace, decoded=decoded)
             != result["independent_decoded"]
         ):
             raise ValueError(f"Decoded comparison differs for {name}")
-        report = independent.measure(external)
+        report = independent.measure(trace)
         if report != result["independent"] or set(report["corpora"]) != set(
             _CORPORA
         ):
@@ -249,7 +239,7 @@ def _epochs(run: Path, name: str, tables: Rows) -> Data:
     if not scores or max(scores, key=scores.__getitem__) != best:
         raise ValueError(f"Invalid selected epoch for {name}")
     return {
-        "mode": _TRAINED.get(name, "qat"),
+        "mode": compare_runs.TRAINED.get(name, "qat"),
         "step": best,
         _F1: scores[best],
         "checkpoint_sha256": json_io.digest_file(descriptor),
@@ -265,7 +255,7 @@ def _selection(root: Path, tables: _Tables) -> str:
         ["A", "0", "0", "0", _rate(base[_ACCURACY]), _rate(base[_F1]), ""]
     ]
 
-    candidates = {k: _epochs(runs[k], k, epochs) for k in _TRAINED}
+    candidates = {k: _epochs(runs[k], k, epochs) for k in compare_runs.TRAINED}
     by_hash = {v["checkpoint_sha256"]: k for k, v in candidates.items()}
     chosen = max(select["candidates"], key=lambda row: row[_F1])
     if (

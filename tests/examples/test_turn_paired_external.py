@@ -94,7 +94,6 @@ def fixtures(root: Path, *, mismatch: bool = False) -> None:
         )
         folder.mkdir(parents=True)
         path = folder / ("independent.npz" if finalist else "external.npz")
-        # Half the pairs improve in both perspectives, half only in one.
         prediction = _TRUE * 72 if finalist else _EARLY * 54 + _TRUE * 18
         truth = eye[_TRUE * 72]
         if mismatch and finalist:

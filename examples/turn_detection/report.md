@@ -24,10 +24,11 @@ descriptor and trace digest per variant and the teacher manifest digest.
 
 The reader verifies descriptor and trace hashes, compares the timelines
 and external cache identity across all 10 runs, and recomputes replay and
-paired external measurements from each trace. It checks the 48 transcript
-routes in prompt order, checks selected steps against epoch logs and
-validation scores, and checks each precision summary against its model
-manifest and selection digest. It does not reload the model shards or
+paired external measurements from each trace. The onset check and both
+external scores use one validated snapshot per model.
+The reader checks all 48 transcript routes in prompt order, selected steps
+against epoch logs and validation scores, and precision summaries against
+model manifests and selection digests. It does not reload the model shards or
 regenerate transcript responses.
 
 The tables separate teacher agreement, simulated actions, transcript

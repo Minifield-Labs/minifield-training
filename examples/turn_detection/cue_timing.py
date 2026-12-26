@@ -9,19 +9,18 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from examples.turn_detection import compare_runs
 from examples.turn_detection import cue_inventory
 from examples.turn_detection import independent
 from examples.turn_detection import teacher_trace
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
+from minifield_training.evaluation import bootstrap
 
-_VARIANTS = (*"ABCDE", "bf16", "fp8", "int8", "int4", "qat-int4")
-_CHOICES = (*_VARIANTS, *independent.FINALISTS)
+_CHOICES = (*compare_runs.VARIANTS, *independent.FINALISTS)
 _COHORTS = ("independent", "challenge")
 _LAGS = np.arange(5)
 _PRIMARY = 3
-_DRAWS = 2000
-_SEED = 43
 type Record = dict[str, Any]
 type Array = NDArray[Any]
 type Results = tuple[Array, Array]
@@ -30,7 +29,7 @@ type Results = tuple[Array, Array]
 def _first(events: Array, indices: Array, valid: Array) -> Array:
     """Carry the earliest call forward even when a later one is correct."""
     choices = np.where(valid, events[indices], 0)
-    for lag in range(1, 5):
+    for lag in range(1, choices.shape[1]):
         prev = choices[:, lag - 1]
         choices[:, lag] = np.where(prev, prev, choices[:, lag])
     return choices
@@ -39,6 +38,14 @@ def _first(events: Array, indices: Array, valid: Array) -> Array:
 def _events(states: Array, playing: Array) -> Array:
     active = np.where(playing & np.isin(states, (3, 4)), states, 0)
     return np.where(active != np.r_[0, active[:-1]], active, 0)
+
+
+def _cyclic_chance(pool: Array, targets: Array, valid: Array) -> Array:
+    rotations = (np.arange(pool.size)[:, None] + _LAGS) % pool.size
+    shifted = _first(pool, rotations, np.ones_like(rotations, dtype=bool))
+    rates = np.stack([(shifted == code).mean(axis=0) for code in (3, 4)])
+    last_lag = np.minimum(valid.sum(1)[:, None] - 1, _LAGS)
+    return np.asarray(rates[targets[:, None] - 3, last_lag])
 
 
 def match(
@@ -55,20 +62,9 @@ def match(
     indices = np.minimum(indices, len(states) - 1)
     valid &= np.logical_and.accumulate(playing[indices], axis=1)
     events = _events(states, playing)
-    calls = _first(events, indices, valid)
-
-    # Average every cyclic offset of the onset train among playing steps.
-    # The first k consecutive positions after a cue are always contiguous
-    # in this compressed array. Only actual eligible window lengths matter.
-    pool = events[playing]
-    rotations = (np.arange(pool.size)[:, None] + _LAGS) % pool.size
-    shifted = _first(pool, rotations, np.ones_like(rotations, dtype=bool))
-    rates = np.stack([(shifted == code).mean(axis=0) for code in (3, 4)])
-    widths = np.minimum(valid.sum(1)[:, None] - 1, _LAGS)
-    chance = rates[labels[cues, None] - 3, widths]
     return (
-        calls,
-        chance,
+        _first(events, indices, valid),
+        _cyclic_chance(events[playing], labels[cues], valid),
         np.where(inside, states[indices], -1),
         ~valid[:, _PRIMARY],
     )
@@ -116,9 +112,7 @@ class _Clusters:
 
 
 def _clusters(data: Path, trace: independent.Trace) -> _Clusters:
-    rows = json.loads(
-        files.contained_file(data, "raw/manifest.json").read_bytes()
-    )["sessions"]
+    rows = files.read_json(data, "raw/manifest.json")["sessions"]
     names = trace.sessions
     bases = [name.removesuffix("--1") for name in names]
     keys = sorted(key for key in rows if key.startswith("turn-"))
@@ -126,18 +120,13 @@ def _clusters(data: Path, trace: independent.Trace) -> _Clusters:
         key + suffix for key in rows for suffix in ("", "--1")
     }:
         raise ValueError("Expected paired recordings")
-    strata = np.asarray(
-        [
-            rows[key]["stratum"] if data.name == "challenge" else "all"
-            for key in keys
-        ]
+    strata = [
+        rows[key]["stratum"] if data.name == "challenge" else "all"
+        for key in keys
+    ]
+    draws = bootstrap.cluster_draws(
+        strata, draws=independent.DRAWS, seed=independent.SEED
     )
-    draws = np.zeros((_DRAWS, len(keys)), np.int64)
-    rng = np.random.default_rng(_SEED)
-    for group in sorted(set(strata)):
-        selected = strata == group
-        n = int(selected.sum())
-        draws[:, selected] = rng.multinomial(n, np.full(n, 1 / n), size=_DRAWS)
     mapping = {key: i for i, key in enumerate(keys)}
     ids = np.repeat(
         [mapping.get(key, -1) for key in bases], np.diff(trace.offsets)
@@ -181,9 +170,7 @@ def _summary(
 
 def _subtypes(data: Path, trace: independent.Trace) -> Array:
     sidecar = files.contained_file(data, "onsets/labels.json")
-    index = json.loads(
-        files.contained_file(data, "onsets/manifest.json").read_bytes()
-    )
+    index = files.read_json(data, "onsets/manifest.json")
     if index["labels_sha256"] != json_io.digest_file(sidecar) or index[
         "raw_sha256"
     ] != json_io.digest_file(files.contained_file(data, "raw/manifest.json")):
@@ -191,26 +178,16 @@ def _subtypes(data: Path, trace: independent.Trace) -> Array:
     rows = json.loads(sidecar.read_bytes())
     if set(rows) != set(trace.sessions):
         raise ValueError("Different session inventories")
-    labels = trace.labels
-    kinds = np.full(len(labels), "", dtype="U64")
+    kinds: list[str] = []
     for i, name in enumerate(trace.sessions):
         start, end = trace.offsets[i : i + 2]
-        for event in rows[name]["events"]:
-            step = event["step"]
-            if step is None:
-                continue
-            kind = event["kind"]
-            if (
-                not name.startswith("turn-")
-                or not 0 <= step < end - start
-                or kinds[start + step]
-                or labels[start + step] != cue_inventory.TARGETS[kind]
-            ):
-                raise ValueError("Cue subtype or timing mismatch")
-            kinds[start + step] = kind
-    if not np.any(labels >= 0) or not np.array_equal(kinds != "", labels >= 0):
+        steps = independent.cue_steps(
+            trace.labels[start:end], rows[name]["events"]
+        )
+        kinds.extend(steps[step] for step in sorted(steps))
+    if not kinds:
         raise ValueError("Missing annotation coverage")
-    return np.asarray(kinds[labels >= 0])
+    return np.asarray(kinds)
 
 
 def _score(
@@ -279,9 +256,7 @@ def _verified_trace(root: Path, cohort: str, name: str) -> tuple[Path, str]:
     source = root / "evaluations" / folder / name
     path = files.contained_file(source, filename)
     digest = json_io.digest_file(path)
-    metrics = json.loads(
-        files.contained_file(source, "metrics.json").read_bytes()
-    )
+    metrics = files.read_json(source, "metrics.json")
     if digest != metrics["sha256"][key]:
         raise ValueError("Trace digest changed")
     return path, digest
@@ -302,8 +277,8 @@ def measure(root: Path, cohort: str, variants: list[str]) -> Record:
     result: Record = {
         "exploratory": True,
         "primary_lag": _PRIMARY,
-        "seed": _SEED,
-        "draws": _DRAWS,
+        "seed": independent.SEED,
+        "draws": independent.DRAWS,
         "cohort": cohort,
         "trace_sha256": {},
         "scores": {},
@@ -318,7 +293,7 @@ def measure(root: Path, cohort: str, variants: list[str]) -> Record:
             reference = trace
             kinds = _subtypes(data, trace)
             decoded = teacher_trace.decoded(
-                path, data / "teacher-labels", evaluation_only=True
+                trace.timeline, data / "teacher-labels", evaluation_only=True
             )
             clusters = _clusters(data, trace)
             for label, states in (
@@ -343,7 +318,11 @@ def main() -> None:
     parser.add_argument("--cohort", choices=_COHORTS)
     parser.add_argument("--variant", action="append")
     args = parser.parse_args()
-    variants = sorted(set(args.variant)) if args.variant else list(_VARIANTS)
+    variants = (
+        sorted(set(args.variant))
+        if args.variant
+        else list(compare_runs.VARIANTS)
+    )
     for cohort in ([args.cohort] if args.cohort else _COHORTS):
         result = measure(args.root, cohort, variants)
         dest = args.root / "evaluations/cue-timing" / cohort

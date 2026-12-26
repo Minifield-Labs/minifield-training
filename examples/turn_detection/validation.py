@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 from examples.turn_detection import evaluate
 from examples.turn_detection import replay
+from examples.turn_detection import teacher_trace
 from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 
@@ -40,34 +41,11 @@ def _load(path: Path) -> _Trace:
     ):
         raise ValueError("Expected a validation trace")
     payload = path.read_bytes()
-    with np.load(io.BytesIO(payload), allow_pickle=False) as data:
-        sessions = np.asarray(data["sessions"])
-        offsets = np.asarray(data["offsets"])
-        playing = np.asarray(data["playing"])
-        labels = np.asarray(data["labels"])
-        teacher = np.asarray(data["teacher_logits"])
-        student = np.asarray(data["student_logits"])
-    if (
-        sessions.ndim != 1
-        or sessions.dtype.kind != "U"
-        or not sessions.size
-        or len(set(sessions.tolist())) != sessions.size
-        or offsets.dtype.kind != "i"
-        or offsets.shape != (sessions.size + 1,)
-        or offsets[0] != 0
-        or offsets[-1] != playing.size
-        or np.any(offsets[1:] <= offsets[:-1])
-        or playing.ndim != 1
-        or playing.dtype != np.bool_
-        or labels.shape != playing.shape
-        or labels.dtype.kind != "i"
-        or teacher.shape != (playing.size, 8)
-        or student.shape != teacher.shape
-        or teacher.dtype.kind != "f"
-        or student.dtype.kind != "f"
-        or not np.isfinite(teacher).all()
-        or not np.isfinite(student).all()
-    ):
+    timeline, playing, labels, student = teacher_trace.predictions(
+        io.BytesIO(payload), "validation"
+    )
+    sessions, offsets, teacher = timeline
+    if teacher.dtype.kind != "f" or student.dtype.kind != "f":
         raise ValueError("Invalid validation trace")
     digest = hashlib.sha256()
     for array in (sessions, offsets, playing, labels, teacher):

@@ -14,7 +14,6 @@ from minifield_training.core import json_io
 
 
 def _example(path: Path, **overrides: Any) -> Path:
-    # Interleave two conversations and put an unlabelled corpus in the middle.
     names = ["turn-" + "a" * 24, "turn-" + "b" * 24, "processed-" + "c" * 24]
     sessions = names + [x + "--1" for x in names]
     truth = [3, -1, 4, -1]
@@ -154,6 +153,22 @@ def test_decoded_alignment(tmp_path: Path) -> None:
     assert events["paired"]["student"] == 0.5
     assert events["paired"]["student_minus_teacher"] == 0.25
     assert events["steps"] == raw["steps"]
+
+
+def test_reuse_validated_trace(tmp_path: Path) -> None:
+    """Score both references from one snapshot and still check target bytes."""
+    path = _example(tmp_path / "test.npz")
+    targets = tmp_path / "teacher-labels"
+    _targets(path, targets)
+    trace = independent.load(path)
+    path.unlink()
+    raw = independent.measure(trace)
+    decoded = independent.measure(trace, decoded=targets)
+    assert raw["corpora"]["turn"]["annotated"]["paired"]["teacher"] == 0.5
+    assert decoded["corpora"]["turn"]["annotated"]["paired"]["teacher"] == 0.25
+    (targets / "test" / ("turn-" + "a" * 24 + ".npz")).write_bytes(b"tamper")
+    with pytest.raises(ValueError):
+        independent.measure(trace, decoded=targets)
 
 
 def test_decoded_full_inventory(tmp_path: Path) -> None:

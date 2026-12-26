@@ -58,7 +58,6 @@ def compare(
         )
     metrics["macro_f1"] = float(np.mean(supported))
 
-    # A gap in human annotation leaves its following transition unknown.
     known = valid & (starts | np.roll(valid, 1))
     for index in (3, 4, 5, 6, 7):
         name = train_model.STATES[index]

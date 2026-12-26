@@ -74,7 +74,6 @@ def _adjacent(
     available = set(np.flatnonzero(extra).tolist())
     early = late = 0
     for t in np.flatnonzero(missed).tolist():
-        # No later reference can use t-1. Reserve t+1 when both exist.
         if not starts[t] and t - 1 in available:
             early += 1
             available.remove(t - 1)

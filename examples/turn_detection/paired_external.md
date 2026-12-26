@@ -35,7 +35,9 @@ Use [human annotations](independent.md) separately for independent evidence.
   stops remain after allowing the 1-step shift. A lower rate wins.
 
 For each of 2,000 paired bootstrap draws (seed 43), sample 12 recordings with
-replacement within each of the 3 corpora. Keep both perspectives together.
+replacement within each of the 3 corpora. The [shared sampler](independent.md)
+visits processed, turn and v2 in that order using one seeded stream.
+Keep both perspectives together.
 Pool counts before recomputing each metric. The 95% interval uses the 2.5th
 and 97.5th percentiles of supported differences, with at least 3 contributing
 recordings. Wins, ties and losses count recordings equally. A recording or
