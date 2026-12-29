@@ -428,3 +428,8 @@ The separate room test reuses the v1.5 clips. A different public prompt
 loops during simulated playback. Each event and its clean control receive
 the same donor and room treatment. Report this stress test separately from
 the original benchmark.
+
+If Drive limits a download, add `--available` to both commands. The
+downloader retains complete archives across attempts and skips unavailable
+tasks. Each included task must have its full clip count. Report the actual
+coverage. Use a new results prefix if the set of available tasks changes.

@@ -42,6 +42,15 @@ _SHA256 = {
         "0560418f1d02e9d73a6136b24efac803daa63a2056d3f0d539a901fe9a70912e"
     ),
 }
+_CLIPS = {
+    "icc_backchannel": 55,
+    "synthetic_pause_handling": 137,
+    "synthetic_user_interruption": 200,
+    "user_interruption": 400,
+    "user_backchannel": 196,
+    "background_speech": 200,
+    "talking_to_other": 200,
+}
 _RATE = 16000
 _STEP = 5120
 DT = _STEP / _RATE
@@ -102,15 +111,20 @@ def _clips(path: Path, version: str, task: str) -> Iterator[Case]:
         )
 
 
-def cases(root: Path) -> list[Case]:
+def cases(root: Path, *, available: bool = False) -> list[Case]:
     """Reproduce the public Colab replay order and paired control timings."""
     rows: list[Case] = []
     for name in _SHA256:
         task = (root / name).with_suffix("")
+        before = len(rows)
         for path in sorted(task.rglob("input.wav")):
             rows.extend(_clips(path, task.parent.name, task.name))
-    if len(rows) != 1388 or len({row.path for row in rows}) != 1388:
-        raise ValueError("Expected 1388 distinct public clips")
+        if available and before == len(rows) and not task.exists():
+            continue
+        if len(rows) - before != _CLIPS[task.name]:
+            raise ValueError(f"Incomplete benchmark task: {task.name}")
+    if not rows or len({row.path for row in rows}) != len(rows):
+        raise ValueError("Expected distinct public clips")
     return sorted(
         rows,
         key=lambda row: (row.version, row.task, row.duration),
@@ -137,8 +151,10 @@ def inputs(
     return pcm, playing
 
 
-def _fetch(root: Path, name: str, file_id: str) -> None:
-    path = root / name
+def _fetch(
+    root: Path, name: str, file_id: str, *, direct: bool = False
+) -> None:
+    path = root / (Path(name).name if direct else name)
     path.parent.mkdir(exist_ok=True)
     drive = importlib.import_module("gdown")
     drive.download(id=file_id, output=str(path), quiet=True, use_cookies=False)
@@ -156,15 +172,15 @@ def _fetch(root: Path, name: str, file_id: str) -> None:
                 ".wav",
             ):
                 continue
-            target = path.with_suffix("") / relative
+            target = (root if direct else path.with_suffix("")) / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
     path.unlink()
 
 
-def download(root: Path) -> None:
-    """Publish only the seven pinned public archives after full admission."""
+def download(root: Path, *, available: bool = False) -> None:
+    """Admit whole pinned tasks even when another archive is rate limited."""
     drive = importlib.import_module("gdown")
     listing = drive.download_folder(
         id=_FOLDER, skip_download=True, quiet=True, use_cookies=False
@@ -173,6 +189,21 @@ def download(root: Path) -> None:
     if ids.keys() != _SHA256.keys():
         raise ValueError("Missing public benchmark archive")
     root.parent.mkdir(parents=True, exist_ok=True)
+    if available:
+        root.mkdir(exist_ok=True)
+        for name, file_id in sorted(ids.items()):
+            target = (root / name).with_suffix("")
+            if target.exists():
+                continue
+            target.parent.mkdir(exist_ok=True)
+            try:
+                with files.staged_directory(target) as staged:
+                    _fetch(staged, name, file_id, direct=True)
+                print("ADMITTED", name)
+            except drive.exceptions.FileURLRetrievalError:
+                print("UNAVAILABLE", name)
+        print("CLIPS", len(cases(root, available=True)))
+        return
     with files.staged_directory(root) as staged:
         with futures.ThreadPoolExecutor(max_workers=4) as pool:
             jobs = [pool.submit(_fetch, staged, k, v) for k, v in ids.items()]
@@ -184,4 +215,6 @@ def download(root: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", type=Path, required=True)
-    download(parser.parse_args().download)
+    parser.add_argument("--available", action="store_true")
+    args = parser.parse_args()
+    download(args.download, available=args.available)

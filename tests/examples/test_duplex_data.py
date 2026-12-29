@@ -28,14 +28,19 @@ def test_paired_playback(tmp_path: Path) -> None:
 
     def listing(path: Path, pattern: str) -> list[Path]:
         if path.name == "icc_backchannel":
-            return [path / str(i) / pattern for i in range(1386)]
+            return [path / str(i) / pattern for i in range(55)]
         return [folder / pattern] if path == folder.parent else []
 
     with (
         mock.patch.dict(sys.modules, soundfile=sound),
+        mock.patch.object(
+            duplex_data,
+            "_CLIPS",
+            {"icc_backchannel": 55, "user_interruption": 2},
+        ),
         mock.patch.object(Path, "rglob", listing),
     ):
-        clean, event, control, *_ = duplex_data.cases(tmp_path)
+        clean, event, control, *_ = duplex_data.cases(tmp_path, available=True)
         assert clean.clean and not event.clean
         assert clean.event == event.event == (1.1, 1.2)
         assert clean.path == folder / "clean_input.wav"

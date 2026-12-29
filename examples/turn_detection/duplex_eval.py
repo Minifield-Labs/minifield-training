@@ -107,7 +107,7 @@ def replay(
     """Score the same fresh, unpadded decision times for every model."""
     _, offsets, *_ = evaluate.timeline(rows)
     if len(offsets) != len(clips) + 1 or (
-        suffix == "public" and offsets[-1] != 69788
+        suffix == "public" and len(clips) == 1388 and offsets[-1] != 69788
     ):
         raise ValueError("Unexpected clip or interval count")
     for name, weights in models.items():
@@ -134,6 +134,7 @@ def main() -> None:
     for flag in ("baseline", "checkpoint", "model", "output", "benchmark"):
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--destination", required=True)
+    parser.add_argument("--available", action="store_true")
     args = parser.parse_args()
     if jax.default_backend() != "tpu" or jax.device_count() != 1:
         raise RuntimeError("Expected one TPU")
@@ -177,7 +178,7 @@ def main() -> None:
     evaluator = evaluate.Evaluator(
         predict, {}, train_data.batches(8, 40, 768, mode="full"), args.output
     )
-    clips = duplex_data.cases(args.benchmark)
+    clips = duplex_data.cases(args.benchmark, available=args.available)
     bank, _ = prepare.mel_inputs()
     for mode in ("public", "room"):
         subset = (
@@ -185,6 +186,8 @@ def main() -> None:
             if mode == "public"
             else [c for c in clips if c.version == "v1.5"]
         )
+        if not subset:
+            continue
         rows = records(subset, bank, room=mode == "room")
         replay(subset, rows, evaluator, models, mode, args.destination)
         del rows
