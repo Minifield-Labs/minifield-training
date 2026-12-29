@@ -1,6 +1,6 @@
 """Replay deterministic, bounded blocks of full-model speech windows."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import contextlib
 import dataclasses
 import hashlib
@@ -200,38 +200,59 @@ class Training:
         end_update: int | None = None,
     ) -> Iterator[contracts.PhysicalUpdate]:
         """Prefetch one block inside the requested update range."""
-        width = batches.shape.capacity
-        start = start_update * width
-        stop = self.windows if end_update is None else end_update * width
-        schedule = []
-        offset = 0
-        for index, keys in enumerate(self._groups(seed)):
-            if offset >= stop:
-                break
-            count = sum(self.sessions[key][1] for key in keys)
-            if offset + count > start:
-                span = slice(max(0, start - offset), stop - offset)
-                schedule.append((index, keys, span))
-            offset += count
-        if not schedule or start >= stop:
-            return
-        tail: list[Window] = []
-        blocks = stream.read_ahead(schedule, lambda group: self._load(group[1]))
-        with contextlib.closing(blocks):
-            for i, rows in blocks:
-                index, _, span = schedule[i]
-                rng = np.random.default_rng([seed, index, 1])
-                order = rng.permutation(len(rows))
-                current = tail + [rows[j] for j in order[span]]
-                cut = len(current) // width * width
-                tail = [_detached(row) for row in current[cut:]]
-                if cut:
-                    yield from batches.iter_updates(
-                        current[:cut], seed=seed, shuffle=False
-                    )
-                del current, rows
-        if tail:
-            yield from batches.iter_updates(tail, seed=seed, shuffle=False)
+        yield from block_updates(
+            batches,
+            seed,
+            start_update,
+            end_update,
+            self._groups(seed),
+            {k: row[1] for k, row in self.sessions.items()},
+            self._load,
+        )
+
+
+def block_updates(
+    batches: contracts.BatchStrategy[Window],
+    seed: int,
+    start_update: int,
+    end_update: int | None,
+    groups: Iterator[list[str]],
+    sizes: dict[str, int],
+    loader: Callable[[list[str]], list[Window]],
+) -> Iterator[contracts.PhysicalUpdate]:
+    """Shuffle inside bounded blocks and carry partial batches across them."""
+    width = batches.shape.capacity
+    start = start_update * width
+    stop = sum(sizes.values()) if end_update is None else end_update * width
+    schedule = []
+    offset = 0
+    for index, keys in enumerate(groups):
+        if offset >= stop:
+            break
+        count = sum(sizes[key] for key in keys)
+        if offset + count > start:
+            span = slice(max(0, start - offset), stop - offset)
+            schedule.append((index, keys, span))
+        offset += count
+    if not schedule or start >= stop:
+        return
+    tail: list[Window] = []
+    blocks = stream.read_ahead(schedule, lambda group: loader(group[1]))
+    with contextlib.closing(blocks):
+        for i, rows in blocks:
+            index, _, span = schedule[i]
+            rng = np.random.default_rng([seed, index, 1])
+            order = rng.permutation(len(rows))
+            current = tail + [rows[j] for j in order[span]]
+            cut = len(current) // width * width
+            tail = [_detached(row) for row in current[cut:]]
+            if cut:
+                yield from batches.iter_updates(
+                    current[:cut], seed=seed, shuffle=False
+                )
+            del current, rows
+    if tail:
+        yield from batches.iter_updates(tail, seed=seed, shuffle=False)
 
 
 def _admit(

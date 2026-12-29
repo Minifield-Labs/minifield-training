@@ -357,3 +357,30 @@ the original checkpoint on the same clean and noisy examples.
 Run from a fresh checkout of the exact GitHub commit. Record the source
 revision, training order and settings with the new checkpoints. Keep all
 audio, labels, model files and run outputs outside the checkout.
+
+Use a private local directory with `teacher-labels/train` and `raw/train`.
+For a growing GCS copy, run `bash examples/turn_detection/rough_cache.sh
+gs://BUCKET/inputs/datasets/all DATA`. The producer publishes the raw
+manifest last. Use a fresh destination or resume the same immutable copy.
+The cache skips existing files. The transfer samples 1 file in 100 for
+readback. Keep the label manifest beside its training directory.
+
+On one TPU use the notebook's full dependencies, Transformers 5.19.0 and
+the Google Cloud CLI. Run from the pinned checkout with a fresh GCS prefix.
+
+```sh
+python -u -m examples.turn_detection.rough_train --data DATA \
+  --checkpoint STEP_DIRECTORY --model TOKENIZER_DIRECTORY \
+  --output OUTPUT --destination gs://BUCKET/runs/NEW_RUN
+```
+
+Each conversation contributes 1 clean perspective and 1 with delayed
+playback, reflections and microphone filtering. Seed 43 fixes the choice.
+Use all label counts to set class weights. Shuffle ready pairs first, then
+take incoming pairs in filename order. Shuffle windows within 16 streams.
+Save that order in run.json. The 8-row batches score 32 new intervals
+per row after up to 8 intervals of context.
+
+Reset Adafactor moments. Use 3% warmup and a cosine schedule with a 2e-6
+peak for 1 epoch. Save locally and upload after 100 updates, every 2,000
+updates and at the end. Resume from the same output directory and commit.
