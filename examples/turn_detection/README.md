@@ -345,3 +345,15 @@ two-update probes. `research` propagates it to C through E, precision
 exports, QAT, and evaluation. Start with the existing caches, including
 the teacher targets for each evaluation cohort. Teacher generation still
 requires the pinned TPU runtime. The Colab stages and defaults are unchanged.
+
+## Rough audio experiment B
+
+Start from the BF16 weights at step 22,671 of the full-corpus run.
+Keep the network, 8 turn states, clean supervision and held-out splits fixed.
+Use both sides of a training conversation to simulate playback leaking into
+the microphone. Mix clean and treated recordings. Compare the result with
+the original checkpoint on the same clean and noisy examples.
+
+Run from a fresh checkout of the exact GitHub commit. Record the source
+revision, training order and settings with the new checkpoints. Keep all
+audio, labels, model files and run outputs outside the checkout.
