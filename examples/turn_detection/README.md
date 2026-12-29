@@ -405,3 +405,26 @@ after context. Count a take-turn signal after event onset through 320 ms
 after the end. Score the clean counterpart in the same interval. Report
 confirmed turns during pauses and before the last second of ICC clips.
 This measures the detector alone. The full speaking agent has other delays.
+
+### Export and compare
+
+After training, run this command on the TPU from the evaluation commit.
+Use a fresh output directory and GCS prefix.
+
+```sh
+python -u -m examples.turn_detection.duplex_eval \
+  --baseline ORIGINAL_STEP --checkpoint FINAL_STEP --model TOKENIZER_DIRECTORY \
+  --benchmark PATH --output EXPORT_DIRECTORY --destination gs://BUCKET/EXPORT
+```
+
+The two [native inference archives](precision.md) contain BF16 and
+grouped INT8 weights. Keep detector.json with them for the codebook,
+timing and configuration. Each results file contains task scores, counts
+and top states in replay order. Compare original BF16 (A), continued
+BF16 (B) and reloaded B INT8 using the same 69,788 decision times.
+INT8 replay decodes the archive to BF16 for computation.
+
+The separate room test reuses the v1.5 clips. A different public prompt
+loops during simulated playback. Each event and its clean control receive
+the same donor and room treatment. Report this stress test separately from
+the original benchmark.

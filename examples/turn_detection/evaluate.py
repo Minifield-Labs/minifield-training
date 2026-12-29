@@ -136,13 +136,10 @@ class Evaluator:
     directory: Path
     synthetic: bool = False
 
-    def score(
-        self,
-        records: Sequence[train_data.Window],
-        adapters: types.Parameters,
-        name: str,
-    ) -> dict[str, float]:
-        """Gather fresh, unpadded predictions in the original session order."""
+    def logits(
+        self, records: Sequence[train_data.Window], adapters: types.Parameters
+    ) -> NDArray[np.float32]:
+        """Return one prediction per fresh interval in session order."""
         traces: list[NDArray[np.float32]] = []
         for update in self.batches.iter_updates(records, seed=0, shuffle=False):
             batch = {
@@ -154,6 +151,16 @@ class Evaluator:
         scores = np.concatenate(traces)
         if not np.isfinite(scores).all():
             raise ValueError("Nonfinite turn predictions")
+        return scores
+
+    def score(
+        self,
+        records: Sequence[train_data.Window],
+        adapters: types.Parameters,
+        name: str,
+    ) -> dict[str, float]:
+        """Gather fresh, unpadded predictions in the original session order."""
+        scores = self.logits(records, adapters)
         sessions, offsets, teacher, labels, playing = timeline(records)
         starts = np.zeros(playing.size, dtype=np.bool_)
         starts[offsets[:-1]] = True

@@ -22,7 +22,9 @@ def partner(name: str) -> str:
     return Path(name).stem + "--1.npz"
 
 
-def _room(mic: Samples, playback: Samples, rng: np.random.Generator) -> None:
+def simulate_room(
+    mic: Samples, playback: Samples, rng: np.random.Generator
+) -> None:
     """Add causal speaker leakage, early reflections and microphone rolloff."""
     if playback.shape != mic.shape or playback.dtype != np.float32:
         raise ValueError("Mismatched playback samples")
@@ -54,7 +56,7 @@ def windows(
     if (name == pair) == bool(key[0] & 1):
         rng = np.random.default_rng(int.from_bytes(key))
         with np.load(files.contained_file(raw, other)) as second:
-            _room(mic, second["pcm"], rng)
+            simulate_room(mic, second["pcm"], rng)
     targets = files.contained_file(root / "teacher-labels/train", name)
     with np.load(targets) as teacher:
         return train_data.windows(
