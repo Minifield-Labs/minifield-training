@@ -27,7 +27,9 @@ def test_room_replay(tmp_path: Path) -> None:
     def replay(name: str) -> rough_audio.Samples:
         mel = np.zeros((1, 32, 128), np.float32)
         with mock.patch.object(audio_cache, "mels", return_value=mel) as mels:
-            (row,) = rough_audio.windows(tmp_path, name, [], seed=43)
+            rows = rough_audio.windows(tmp_path, name, [], seed=43)
+        assert len(rows) == 1
+        row = rows[0]
         assert row.input_ids == (1,)
         np.testing.assert_array_equal(row.logits, logits)
         np.testing.assert_array_equal(row.labels, [-1])

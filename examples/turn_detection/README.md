@@ -384,3 +384,7 @@ per row after up to 8 intervals of context.
 Reset Adafactor moments. Use 3% warmup and a cosine schedule with a 2e-6
 peak for 1 epoch. Save locally and upload after 100 updates, every 2,000
 updates and at the end. Resume from the same output directory and commit.
+
+For inference, `rough_step.weights` reads only the packed BF16 parameters.
+The trainer and evaluator use the same shape inventory. Keep run.json
+with the output to reproduce the exact block order across resumes.
