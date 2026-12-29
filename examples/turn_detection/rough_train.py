@@ -88,6 +88,11 @@ def main() -> None:
     for flag in ("data", "checkpoint", "model", "output"):
         parser.add_argument("--" + flag, required=True, type=Path)
     parser.add_argument("--destination", required=True)
+    parser.add_argument(
+        "--background",
+        action="store_true",
+        help="Mix a quieter training conversation into one side of each pair",
+    )
     args = parser.parse_args()
     if jax.default_backend() != "tpu" or jax.device_count() != 1:
         raise RuntimeError("Expected one TPU")
@@ -105,12 +110,18 @@ def main() -> None:
     )
     if sorted(names) != sorted(sizes):
         raise ValueError("Changed training membership")
+    donors = rough_audio.background_plan(names, 43) if args.background else {}
+    if donors and any(
+        not (args.data / "raw/train" / name).is_file() for name in names
+    ):
+        raise ValueError("Complete the training audio cache before mixing")
     bank, recipe = prepare.mel_inputs()
     identity = train_full.bind_recipe(
         args.output,
         {
             "revision": revision,
             "order": names,
+            "background": donors,
             "class_weights": balance,
             "labels": json_io.digest_file(
                 args.data / "teacher-labels/manifest.json"
@@ -144,7 +155,9 @@ def main() -> None:
                 for k in (key, rough_audio.partner(key))
             ):
                 time.sleep(5)
-            part = rough_audio.windows(args.data, key, bank, 43)
+            part = rough_audio.windows(
+                args.data, key, bank, 43, donor=donors.get(key)
+            )
             if len(part) != sizes[key]:
                 raise ValueError("Unexpected window count")
             rows.extend(part)

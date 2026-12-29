@@ -389,6 +389,29 @@ For inference, `rough_step.weights` reads only the packed BF16 parameters.
 The trainer and evaluator use the same shape inventory. Keep run.json
 with the output to reproduce the exact block order across resumes.
 
+### Competing conversations
+
+Add `--background` to `rough_train` after the training audio cache finishes.
+Use a fresh output directory and storage prefix. The default keeps the
+original room experiment. The new option selects one microphone per pair
+independently of the room treatment. Each training conversation supplies
+both background voices for one different training conversation. Seed 43
+fixes the assignments in `run.json`. The mixer runs in memory before the
+room simulation and mel extraction.
+
+Align the shorter conversation to a random 320 ms boundary in the longer
+one. Fade the edges over 10 ms. Set the background 6 to 24 dB below the
+foreground using the 90th percentile of 20 ms RMS levels. Skip the mix if
+either level is below 0.0025. Keep a fixed gain through foreground pauses.
+
+Keep foreground playback flags and all active turn targets. Where the
+foreground target is silence and the scaled background passes the existing
+voice activity check, swap the silence and third-party logits. This keeps
+the original target confidence. Compute class weights from the original
+labels as in B. Compare false stops on background speech alongside genuine
+interruptions on the same public and room replays. Score conversations
+directed at someone else separately.
+
 ## Public Full-Duplex-Bench replay
 
 Use `python -m examples.turn_detection.duplex_data --download PATH` on the

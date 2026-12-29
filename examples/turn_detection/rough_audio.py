@@ -1,4 +1,4 @@
-"""Replay one clean and one simulated room microphone per training pair."""
+"""Replay training microphones with optional competing conversations."""
 
 import hashlib
 from pathlib import Path
@@ -7,10 +7,12 @@ import numpy as np
 import numpy.typing as npt
 
 from examples.turn_detection import audio_cache
+from examples.turn_detection import corpus
 from examples.turn_detection import train_data
+from examples.turn_detection import train_model
 from minifield_training.artifacts import files
 
-type Samples = npt.NDArray[np.float32]
+type Samples = corpus.Samples
 
 
 def partner(name: str) -> str:
@@ -41,31 +43,113 @@ def simulate_room(
     np.clip(mic, -1, 1, out=mic)
 
 
+def background_plan(names: list[str], seed: int) -> dict[str, str]:
+    """Mix one perspective per pair with both voices of a different pair."""
+    pairs = sorted(n for n in names if not n.endswith("--1.npz"))
+    if len(pairs) < 2:
+        raise ValueError("Background mixing needs two training conversations")
+    rng = np.random.default_rng([seed, 1])
+    rng.shuffle(pairs)
+    return {
+        name if rng.integers(2) else partner(name): pairs[i - 1]
+        for i, name in enumerate(pairs)
+    }
+
+
+def _level(pcm: Samples) -> float:
+    """Measure the 90th percentile of 20 ms frame RMS levels."""
+    frames = pcm[:-240].reshape(-1, 320)
+    power = np.einsum("ij,ij->i", frames, frames) / 320
+    return float(np.sqrt(np.percentile(power, 90)))
+
+
+def _mix(
+    mic: Samples, logits: Samples, background: Samples, rng: np.random.Generator
+) -> None:
+    """Mix an excerpt and mark background speech in otherwise silent steps."""
+    available = corpus.step_count(background.size)
+    steps = min(len(logits), available)
+    start = int(rng.integers(len(logits) - steps + 1))
+    offset = int(rng.integers(available - steps + 1)) * 5120
+    length = steps * 5120 + 240
+    excerpt = background[offset : offset + length]
+    level = _level(excerpt)
+    reference = _level(mic)
+    if min(reference, level) < 0.0025:
+        return
+    gain = reference / level * 10 ** (-rng.uniform(6, 24) / 20)
+    excerpt *= np.float32(gain)
+    ramp = np.linspace(0, 1, 160, dtype=np.float32)
+    excerpt[:160] *= ramp
+    excerpt[-160:] *= ramp[::-1]
+    target = mic[start * 5120 : start * 5120 + length]
+    target += excerpt
+    np.clip(target, -1, 1, out=target)
+    scores = logits[start : start + steps]
+    silent = train_model.STATES.index("silent")
+    other = train_model.STATES.index("third_party")
+    mask = corpus.playback(excerpt) & (scores.argmax(axis=1) == silent)
+    scores[mask, silent], scores[mask, other] = (
+        scores[mask, other],
+        scores[mask, silent],
+    )
+
+
+def _microphone(raw: Path, name: str) -> tuple[Samples, npt.NDArray[np.bool_]]:
+    """Load one aligned recording from the training split."""
+    with np.load(files.contained_file(raw, name)) as source:
+        pcm: Samples = source["pcm"]
+        playing: npt.NDArray[np.bool_] = source["playing"]
+    if (
+        pcm.dtype != np.float32
+        or playing.ndim != 1
+        or not playing.size
+        or pcm.shape != (5120 * playing.size + 240,)
+        or not np.isfinite(pcm).all()
+    ):
+        raise ValueError("Expected aligned 16 kHz mono PCM")
+    return pcm, playing
+
+
 def windows(
-    root: Path, name: str, bank: npt.ArrayLike, seed: int
+    root: Path,
+    name: str,
+    bank: npt.ArrayLike,
+    seed: int,
+    *,
+    donor: str | None = None,
 ) -> list[train_data.Window]:
-    """Keep the clean playback flags and supervision for both perspectives."""
+    """Keep the original microphone's playback flags and foreground events."""
     other = partner(name)
     pair = min(name, other)
     key = hashlib.sha256(f"{seed}:{pair}".encode()).digest()
     raw = root / "raw/train"
-    with np.load(files.contained_file(raw, name)) as source:
-        mic, playing = source["pcm"], source["playing"]
-    if mic.dtype != np.float32 or mic.shape != (5120 * playing.size + 240,):
-        raise ValueError("Expected aligned 16 kHz mono PCM")
-    if (name == pair) == bool(key[0] & 1):
-        rng = np.random.default_rng(int.from_bytes(key))
-        with np.load(files.contained_file(raw, other)) as second:
-            simulate_room(mic, second["pcm"], rng)
+    mic, playing = _microphone(raw, name)
     targets = files.contained_file(root / "teacher-labels/train", name)
     with np.load(targets) as teacher:
-        return train_data.windows(
-            name,
-            audio_cache.mels(mic, bank),
-            playing,
-            teacher["logits"],
-            np.full(playing.size, -1, np.int32),
-            steps=32,
-            context=8,
-            mode="full",
+        logits = teacher["logits"]
+    if donor is not None:
+        if donor in (name, other):
+            raise ValueError("Expected an unrelated conversation")
+        background, _ = _microphone(raw, donor)
+        background += _microphone(raw, partner(donor))[0]
+        _mix(
+            mic,
+            logits,
+            background,
+            np.random.default_rng(int.from_bytes(key[1:])),
         )
+        del background
+    if (name == pair) == bool(key[0] & 1):
+        rng = np.random.default_rng(int.from_bytes(key))
+        simulate_room(mic, _microphone(raw, other)[0], rng)
+    return train_data.windows(
+        name,
+        audio_cache.mels(mic, bank),
+        playing,
+        logits,
+        np.full(playing.size, -1, np.int32),
+        steps=32,
+        context=8,
+        mode="full",
+    )
