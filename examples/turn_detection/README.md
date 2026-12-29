@@ -388,3 +388,20 @@ updates and at the end. Resume from the same output directory and commit.
 For inference, `rough_step.weights` reads only the packed BF16 parameters.
 The trainer and evaluator use the same shape inventory. Keep run.json
 with the output to reproduce the exact block order across resumes.
+
+## Public Full-Duplex-Bench replay
+
+Use `python -m examples.turn_detection.duplex_data --download PATH` on the
+remote evaluation host. Use a new directory. Install gdown 5.2.2,
+SoundFile 0.13.1 and SciPy there. Use the [upstream v1.0 and v1.5
+archives](https://github.com/DanielLin94144/Full-Duplex-Bench/tree/35c6a95dfb0070341b148498d590b589e0f0ce55/v1_v1.5).
+The loader selects 7 public archives and checks their SHA-256 digests.
+It reads 890 event clips and 498 paired clean controls. Gated CANDOR
+clips are outside this run.
+
+Score detector decisions at 320 ms intervals, including 15 ms lookahead.
+For overlap tasks, mark playback from the first boundary at least 640 ms
+after context. Count a take-turn signal after event onset through 320 ms
+after the end. Score the clean counterpart in the same interval. Report
+confirmed turns during pauses and before the last second of ICC clips.
+This measures the detector alone. The full speaking agent has other delays.
