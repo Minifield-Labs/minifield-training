@@ -73,3 +73,30 @@ def test_archive_traversal(tmp_path: Path) -> None:
     ):
         duplex_data.download(tmp_path / "public")
     assert not list(tmp_path.iterdir())
+
+
+def test_local_archives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preserve the ZIP and reject changed bytes before publishing clips."""
+    name = "v1.0/icc_backchannel.zip"
+    source = tmp_path / name
+    source.parent.mkdir()
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("./sample/input.wav", b"test")
+    original = source.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    monkeypatch.setattr(duplex_data, "_SHA256", {name: digest})
+    monkeypatch.setattr(duplex_data, "_CLIPS", {"icc_backchannel": 1})
+    sound = mock.Mock()
+    sound.info.return_value = SimpleNamespace(duration=1.0)
+    monkeypatch.setitem(sys.modules, "soundfile", sound)
+    target = tmp_path / "bench"
+    duplex_data.from_archives(target, tmp_path)
+    clip = target / "v1.0/icc_backchannel/sample/input.wav"
+    assert clip.read_bytes() == b"test"
+    assert source.read_bytes() == original
+    source.write_bytes(original + b"changed")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        duplex_data.from_archives(tmp_path / "bad", tmp_path)
+    assert not (tmp_path / "bad").exists()

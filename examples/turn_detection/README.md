@@ -493,3 +493,16 @@ If Drive limits a download, add `--available` to both commands. The
 downloader retains complete archives across attempts and skips unavailable
 tasks. Each included task must have its full clip count. Report the actual
 coverage. Use a new results prefix if the set of available tasks changes.
+
+For a complete replay when Drive limits downloads, stage the 7 public ZIPs
+on the evaluation host. The [pinned mirror](https://huggingface.co/datasets/zhaochenyang20/full-duplex-bench/tree/800e9b2d5493880fdd9e3396e9586344ed707ea8)
+uses the original file paths. The importer checks each archive against the
+original SHA-256 and verifies clip counts before publishing the directory.
+Keep the input ZIPs in a separate directory from the extracted clips.
+
+```sh
+hf download zhaochenyang20/full-duplex-bench --repo-type dataset \
+  --revision 800e9b2d5493880fdd9e3396e9586344ed707ea8 \
+  --include '*.zip' --local-dir ARCHIVES
+python -m examples.turn_detection.duplex_data --archives ARCHIVES --download PATH
+```
