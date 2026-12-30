@@ -192,6 +192,13 @@ def full_template(
         directory, pretrained.BASE, shapes, prefixes=prefixes, retain=False
     )
 
+    return cfg, template(directory), packed_shapes(cfg)
+
+
+def packed_shapes(cfg: text.Config) -> dict[str, jax.ShapeDtypeStruct]:
+    """Trace the speech and language layout without allocating any weights."""
+    shapes, _ = _inventory(cfg, "full")
+
     def packed() -> types.Parameters:
         flat = {
             name: jnp.empty(shape, jnp.bfloat16)
@@ -199,7 +206,8 @@ def full_template(
         }
         return text.pack(cfg, flat)
 
-    return cfg, template(directory), jax.eval_shape(packed)
+    layout: dict[str, jax.ShapeDtypeStruct] = jax.eval_shape(packed)
+    return layout
 
 
 def load(

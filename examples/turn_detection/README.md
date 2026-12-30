@@ -345,3 +345,130 @@ two-update probes. `research` propagates it to C through E, precision
 exports, QAT, and evaluation. Start with the existing caches, including
 the teacher targets for each evaluation cohort. Teacher generation still
 requires the pinned TPU runtime. The Colab stages and defaults are unchanged.
+
+## Rough audio experiment B
+
+Start from the BF16 weights at step 22,671 of the full-corpus run.
+Keep the network, 8 turn states, clean supervision and held-out splits fixed.
+Use both sides of a training conversation to simulate playback leaking into
+the microphone. Mix clean and treated recordings. Compare the result with
+the original checkpoint on the same clean and noisy examples.
+
+Run from a fresh checkout of the exact GitHub commit. Record the source
+revision, training order and settings with the new checkpoints. Keep all
+audio, labels, model files and run outputs outside the checkout.
+
+Use a private local directory with `teacher-labels/train` and `raw/train`.
+For a growing GCS copy, run `bash examples/turn_detection/rough_cache.sh
+gs://BUCKET/inputs/datasets/all DATA`. The producer publishes the raw
+manifest last. Use a fresh destination or resume the same immutable copy.
+The cache skips existing files. The transfer samples 1 file in 100 for
+readback. Keep the label manifest beside its training directory.
+
+On one TPU use the notebook's full dependencies, Transformers 5.19.0 and
+the Google Cloud CLI. Run from the pinned checkout with a fresh GCS prefix.
+
+```sh
+python -u -m examples.turn_detection.rough_train --data DATA \
+  --checkpoint STEP_DIRECTORY --model TOKENIZER_DIRECTORY \
+  --output OUTPUT --destination gs://BUCKET/runs/NEW_RUN
+```
+
+Each conversation contributes 1 clean perspective and 1 with delayed
+playback, reflections and microphone filtering. Seed 43 fixes the choice.
+Use all label counts to set class weights. Shuffle ready pairs first, then
+take incoming pairs in filename order. Shuffle windows within 16 streams.
+Save that order in run.json. The 8-row batches score 32 new intervals
+per row after up to 8 intervals of context.
+
+Reset Adafactor moments. Use 3% warmup and a cosine schedule with a 2e-6
+peak for 1 epoch. Save locally and upload after 100 updates, every 2,000
+updates and at the end. Resume from the same output directory and commit.
+
+For inference, `rough_step.weights` reads only the packed BF16 parameters.
+The trainer and evaluator use the same shape inventory. Keep run.json
+with the output to reproduce the exact block order across resumes.
+
+### Competing conversations
+
+Add `--background` to `rough_train` after the training audio cache finishes.
+Use a fresh output directory and storage prefix. The default keeps the
+original room experiment. The new option selects one microphone per pair
+independently of the room treatment. Each training conversation supplies
+both background voices for one different training conversation. Seed 43
+fixes the assignments in `run.json`. The mixer runs in memory before the
+room simulation and mel extraction.
+
+Align the shorter conversation to a random 320 ms boundary in the longer
+one. Fade the edges over 10 ms. Set the background 6 to 24 dB below the
+foreground using the 90th percentile of 20 ms RMS levels. Skip the mix if
+either level is below 0.0025. Keep a fixed gain through foreground pauses.
+
+Keep foreground playback flags and all active turn targets. Where the
+foreground target is silence and the scaled background passes the existing
+voice activity check, swap the silence and third-party logits. This keeps
+the original target confidence. Compute class weights from the original
+labels as in B. Compare false stops on background speech alongside genuine
+interruptions on the same public and room replays. Score conversations
+directed at someone else separately.
+
+### Human onset annotations for training
+
+Run `python -m examples.turn_detection.training_cues --data DATASETS
+--output PRIVATE/cues.json --limit 96` in the Colab data runtime. Pass the
+approved read credential through the same input pipe as the inventory stage.
+Use the frozen raw and annotation manifests in DATASETS. Select recordings
+by descending interruption count after intersecting with the actual retained
+training split. Keep both microphone perspectives together.
+
+The private file contains hashed training IDs, source checksums and timing
+for both annotation tracks. It keeps the 4 supported cue types. Other cues
+retain only their times so they can exclude ambiguous events. The original
+annotation files stay in temporary Colab storage. Each save includes whole
+pairs. Resume the same path to finish or expand a subset before training.
+Pin the final file digest before sending it to the trainer.
+
+## Public Full-Duplex-Bench replay
+
+Use `python -m examples.turn_detection.duplex_data --download PATH` on the
+remote evaluation host. Use a new directory. Install gdown 5.2.2,
+SoundFile 0.13.1 and SciPy there. Use the [upstream v1.0 and v1.5
+archives](https://github.com/DanielLin94144/Full-Duplex-Bench/tree/35c6a95dfb0070341b148498d590b589e0f0ce55/v1_v1.5).
+The loader selects 7 public archives and checks their SHA-256 digests.
+It reads 890 event clips and 498 paired clean controls. Gated CANDOR
+clips are outside this run.
+
+Score detector decisions at 320 ms intervals, including 15 ms lookahead.
+For overlap tasks, mark playback from the first boundary at least 640 ms
+after context. Count a take-turn signal after event onset through 320 ms
+after the end. Score the clean counterpart in the same interval. Report
+confirmed turns during pauses and before the last second of ICC clips.
+This measures the detector alone. The full speaking agent has other delays.
+
+### Export and compare
+
+After training, run this command on the TPU from the evaluation commit.
+Use a fresh output directory and GCS prefix.
+
+```sh
+python -u -m examples.turn_detection.duplex_eval \
+  --baseline ORIGINAL_STEP --checkpoint FINAL_STEP --model TOKENIZER_DIRECTORY \
+  --benchmark PATH --output EXPORT_DIRECTORY --destination gs://BUCKET/EXPORT
+```
+
+The two [native inference archives](precision.md) contain BF16 and
+grouped INT8 weights. Keep detector.json with them for the codebook,
+timing and configuration. Each results file contains task scores, counts
+and top states in replay order. Compare original BF16 (A), continued
+BF16 (B) and reloaded B INT8 using the same 69,788 decision times.
+INT8 replay decodes the archive to BF16 for computation.
+
+The separate room test reuses the v1.5 clips. A different public prompt
+loops during simulated playback. Each event and its clean control receive
+the same donor and room treatment. Report this stress test separately from
+the original benchmark.
+
+If Drive limits a download, add `--available` to both commands. The
+downloader retains complete archives across attempts and skips unavailable
+tasks. Each included task must have its full clip count. Report the actual
+coverage. Use a new results prefix if the set of available tasks changes.

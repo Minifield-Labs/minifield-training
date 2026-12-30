@@ -26,7 +26,7 @@ _RELATED = re.compile(
 )
 
 
-def _track(read: Callable[[str], list[str]], name: str) -> list[str]:
+def read_track[T](read: Callable[[str], T], name: str) -> T:
     """Pace serial downloads and keep transport diagnostics off stdout."""
     delay = 0.7
     for attempt in range(4):
@@ -63,7 +63,7 @@ def _task(
     counts: collections.Counter[str] = collections.Counter()
     for speaker in (1, 2):
         counts.update(
-            _track(read, f"{item}/speaker_{speaker}_annotation_a.srt")
+            read_track(read, f"{item}/speaker_{speaker}_annotation_a.srt")
         )
     files.write_json(
         path, {"item": item, "revision": revision, "counts": counts}
