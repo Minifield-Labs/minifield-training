@@ -39,6 +39,7 @@ def build(
     balance: tuple[float, ...],
     *,
     trace: bool = False,
+    label_weight: float = 1.0,
 ) -> Gradient:
     """Keep all model tensors dynamic across three smaller compilations."""
     predict = functools.partial(train_model.forward, cfg, layout)
@@ -47,7 +48,12 @@ def build(
         weights: types.Parameters, features: jax.Array, batch: types.DeviceBatch
     ) -> jax.Array:
         numerator, mass = train_model.objective(
-            predict, balance, weights, {}, {**batch, "audio": features}
+            predict,
+            balance,
+            weights,
+            {},
+            {**batch, "audio": features},
+            label_weight=label_weight,
         )
         return numerator / jnp.where(mass > 0, mass, jnp.nan)
 

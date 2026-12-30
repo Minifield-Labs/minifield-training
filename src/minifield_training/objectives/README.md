@@ -49,7 +49,10 @@ cross-entropy and distillation.
 the final axis of raw logits. Only the student receives gradients.
 `distillation.terms` sums FP32 KL at T=1 with hard-label cross-entropy where
 a human class index is available. A label of -1 leaves KL alone. Nonnegative
-per-decision weights apply to both targets. The shared engine divides once
+per-decision weights apply to both targets. A static positive `label_weight`
+scales each human target's loss and mass equally. The default is 1. Turn
+onset training uses 6 to prioritize human timing at sparse overlaps.
+The shared engine divides once
 by the sum of active weights across all targets, microbatches and devices.
 See `tests/objectives/test_distillation.py` for the analytical CPU checks.
 Mask zero-weight logits and labels before softmax and gather so nonfinite

@@ -158,6 +158,11 @@ def _fetch(
     path.parent.mkdir(exist_ok=True)
     drive = importlib.import_module("gdown")
     drive.download(id=file_id, output=str(path), quiet=True, use_cookies=False)
+    _extract(path, name, root if direct else path.with_suffix(""))
+    path.unlink()
+
+
+def _extract(path: Path, name: str, destination: Path) -> None:
     if json_io.digest_file(path) != _SHA256[name]:
         raise ValueError(f"Archive digest mismatch: {name}")
     with zipfile.ZipFile(path) as archive:
@@ -172,11 +177,21 @@ def _fetch(
                 ".wav",
             ):
                 continue
-            target = (root if direct else path.with_suffix("")) / relative
+            target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
-    path.unlink()
+
+
+def from_archives(root: Path, archives: Path) -> None:
+    """Read all pinned ZIPs from disk and publish only a complete replay."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with files.staged_directory(root) as staged:
+        for name in _SHA256:
+            path = files.contained_file(archives, name)
+            _extract(path, name, (staged / name).with_suffix(""))
+        count = len(cases(staged))
+    print("CLIPS", count)
 
 
 def download(root: Path, *, available: bool = False) -> None:
@@ -215,6 +230,11 @@ def download(root: Path, *, available: bool = False) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", type=Path, required=True)
-    parser.add_argument("--available", action="store_true")
+    archive_options = parser.add_mutually_exclusive_group()
+    archive_options.add_argument("--available", action="store_true")
+    archive_options.add_argument("--archives", type=Path)
     args = parser.parse_args()
-    download(args.download, available=args.available)
+    if args.archives:
+        from_archives(args.download, args.archives)
+    else:
+        download(args.download, available=args.available)

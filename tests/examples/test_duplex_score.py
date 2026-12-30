@@ -38,6 +38,7 @@ def test_overlap() -> None:
         "n": 2,
         "stop": 2,
         "stop_before_end": 1,
+        "stop_within_640ms": 1,
         "stop_within_960ms": 2,
         "early_stop": 1,
         "ack": 1,

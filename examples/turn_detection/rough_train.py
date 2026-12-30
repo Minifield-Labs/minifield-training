@@ -13,6 +13,7 @@ import numpy as np
 from examples.turn_detection import full_blocks
 from examples.turn_detection import full_gradient
 from examples.turn_detection import full_state
+from examples.turn_detection import onset_training
 from examples.turn_detection import prepare
 from examples.turn_detection import rough_audio
 from examples.turn_detection import rough_step
@@ -88,6 +89,7 @@ def main() -> None:
     for flag in ("data", "checkpoint", "model", "output"):
         parser.add_argument("--" + flag, required=True, type=Path)
     parser.add_argument("--destination", required=True)
+    parser.add_argument("--training-cues", type=Path)
     parser.add_argument(
         "--background",
         action="store_true",
@@ -101,6 +103,10 @@ def main() -> None:
     ).strip()
     print("TPU", jax.devices()[0].device_kind, revision)
     sizes, balance = inventory(args.data)
+    labels: onset_training.Labels = {}
+    if args.training_cues:
+        labels = onset_training.align(args.data, args.training_cues)
+        sizes = onset_training.subset(sizes, labels, 43)
     total = math.ceil(sum(sizes.values()) / 8)
     config = args.output / "run.json"
     names = (
@@ -134,6 +140,11 @@ def main() -> None:
             "context": 8,
             "mel": recipe,
             "updates": total,
+            **(
+                {"onsets": onset_training.recipe(args.training_cues)}
+                if labels
+                else {}
+            ),
         },
     )
     publish(config, args.destination)
@@ -144,7 +155,10 @@ def main() -> None:
     if step:
         state = full_state.restore(checkpoints, state, step, identity)
     gradient = full_gradient.build(
-        text.Config(), train_model.template(args.model), balance
+        text.Config(),
+        train_model.template(args.model),
+        balance,
+        label_weight=onset_training.LABEL_WEIGHT if labels else 1.0,
     )
 
     def load(keys: list[str]) -> list[train_data.Window]:
@@ -156,8 +170,15 @@ def main() -> None:
             ):
                 time.sleep(5)
             part = rough_audio.windows(
-                args.data, key, bank, 43, donor=donors.get(key)
+                args.data,
+                key,
+                bank,
+                43,
+                donor=donors.get(key),
+                labels=labels.get(key),
             )
+            if key in labels:
+                part = onset_training.repeat(part)
             if len(part) != sizes[key]:
                 raise ValueError("Unexpected window count")
             rows.extend(part)

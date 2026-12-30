@@ -86,6 +86,8 @@ def objective(
     base: types.Parameters,
     adapters: types.Parameters,
     batch: types.DeviceBatch,
+    *,
+    label_weight: float = 1.0,
 ) -> tuple[jax.Array, jax.Array]:
     """Keep labels, teacher logits and target weights out of the forward."""
     target = batch["logits"]
@@ -94,7 +96,11 @@ def objective(
     weights = jnp.asarray(balance, jnp.float32)[classes] * batch["score"]
     observed = observations(batch)
     return distillation.terms(
-        target, predict(base, adapters, observed), labels, weights
+        target,
+        predict(base, adapters, observed),
+        labels,
+        weights,
+        label_weight=label_weight,
     )
 
 
