@@ -39,11 +39,43 @@ def test_invalid_targets_cannot_broadcast_or_wrap() -> None:
         distillation.categorical_kl(logits, logits[0])
     with pytest.raises(ValueError):
         distillation.categorical_kl(logits, logits, temperature=0)
+    for scale in (0, -1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="label weight"):
+            distillation.terms(
+                logits, logits, jnp.array([1]), jnp.ones(1), label_weight=scale
+            )
     for label, weight in ((-2, 1), (2, 1), (0, -1)):
         loss, _ = distillation.terms(
             logits, logits, jnp.asarray([label]), jnp.asarray([weight])
         )
         assert math.isnan(float(loss))
+
+
+def test_human_weight_keeps_teacher_and_padding_independent() -> None:
+    """Check the normalized gradient against one teacher plus 6 hard targets."""
+    reference = jnp.array([[math.log(3), 0.0], [0, 0], [0, 0]])
+
+    def objective(values: jax.Array) -> tuple[jax.Array, jax.Array]:
+        total, mass = distillation.terms(
+            reference,
+            values,
+            jnp.array([1, -1, 0]),
+            jnp.array([2, 3, 0]),
+            label_weight=6,
+        )
+        return total / mass, mass
+
+    (loss, mass), grad = jax.jit(jax.value_and_grad(objective, has_aux=True))(
+        jnp.zeros_like(reference)
+    )
+    kl = 0.75 * math.log(1.5) + 0.25 * math.log(0.5)
+    assert float(mass) == 17
+    np.testing.assert_allclose(
+        loss, (2 * kl + 12 * math.log(2)) / 17, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        grad, np.array([[5.5 / 17, -5.5 / 17], [0, 0], [0, 0]]), atol=1e-7
+    )
 
 
 def test_zero_mass_ignores_poison_before_softmax_and_gather() -> None:

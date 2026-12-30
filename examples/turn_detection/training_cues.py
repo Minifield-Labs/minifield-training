@@ -63,6 +63,16 @@ def read_pair(hub: extra_corpora.Hub, row: Record) -> list[Record]:
     return result
 
 
+def binding() -> Record:
+    """Bind the timing file to the same source on both hosts."""
+    return {
+        "format": FORMAT,
+        "raw_sha256": RAW_SHA256,
+        "inventory_sha256": _INVENTORY,
+        "revision": extra_corpora.REVISIONS["turn"],
+    }
+
+
 def prepare(
     data: Path, output: Path, hub: extra_corpora.Hub, limit: int
 ) -> None:
@@ -79,24 +89,21 @@ def prepare(
     )
     if not 1 <= limit <= len(candidates):
         raise ValueError("Requested subset exceeds ranked training inventory")
-    binding = {
-        "format": FORMAT,
-        "raw_sha256": RAW_SHA256,
-        "inventory_sha256": _INVENTORY,
-        "revision": hub.revision,
-    }
+    if hub.source != "turn" or hub.revision != extra_corpora.REVISIONS["turn"]:
+        raise ValueError("Unexpected annotation revision")
+    source = binding()
     output.parent.mkdir(parents=True, exist_ok=True)
     pairs: Record = {}
     if output.exists():
         saved = files.read_json(output.parent, output.name)
         pairs = saved.pop("pairs")
         expected = {name for name, _ in candidates[: len(pairs)]}
-        if saved != binding or pairs.keys() != expected or len(pairs) > limit:
+        if saved != source or pairs.keys() != expected or len(pairs) > limit:
             raise ValueError("Mismatched annotation progress")
     for name, row in candidates[len(pairs) : limit]:
         pairs[name] = read_pair(hub, row)
         if len(pairs) % 16 == 0 or len(pairs) == limit:
-            files.write_json(output, {**binding, "pairs": pairs})
+            files.write_json(output, {**source, "pairs": pairs})
             print("Prepared pairs", len(pairs), "/", limit, flush=True)
     print("Training cues", output.stat().st_size, json_io.digest_file(output))
 

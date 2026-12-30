@@ -428,6 +428,27 @@ annotation files stay in temporary Colab storage. Each save includes whole
 pairs. Resume the same path to finish or expand a subset before training.
 Pin the final file digest before sending it to the trainer.
 
+For experiment D, supply `--training-cues PRIVATE/cues.json --background`
+to `rough_train` with the final C snapshot. The trainer checks the raw
+manifest, channel mapping and playback counts. It applies the existing
+[human onset rules](extra_corpora.md) on the clean timeline before mixing.
+Labels stay outside the model input. The original training files stay intact.
+
+Use all annotated pairs and one other training pair per annotated pair,
+drawn without replacement with seed 43. Use both microphones. Compute
+class weights from the original training inventory. A decision with a
+human label contributes 6 weights of hard-label cross entropy alongside
+1 weight of teacher KL. Other decisions retain teacher supervision alone.
+Each 32-step window with a fresh interruption gets 6 exposures in its
+shuffled block. Context never triggers another exposure. All remaining
+windows appear once. The run identity includes the timing digest and weights.
+
+Compare C and D on matched public and room replays. Check early and total
+interruption counts, median and tail delay, false stops on acknowledgements,
+background speech, clean controls and conversations directed elsewhere.
+Compare endpoint errors separately. This single continuation tests the
+combined training recipe. Extra updates and sampling also change the result.
+
 ## Public Full-Duplex-Bench replay
 
 Use `python -m examples.turn_detection.duplex_data --download PATH` on the

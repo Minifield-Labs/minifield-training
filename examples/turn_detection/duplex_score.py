@@ -72,6 +72,9 @@ def _overlap(
         stop = trace.first(3, start, cutoff)
         counts["stop"] += stop is not None
         counts["stop_before_end"] += trace.first(3, start, end) is not None
+        counts["stop_within_640ms"] += (
+            trace.first(3, start, start + 0.64) is not None
+        )
         counts["stop_within_960ms"] += (
             trace.first(3, start, start + 0.96) is not None
         )

@@ -61,13 +61,17 @@ def terms(
     student: jax.Array,
     labels: jax.Array,
     weights: jax.Array,
+    *,
+    label_weight: float = 1.0,
 ) -> tuple[jax.Array, jax.Array]:
-    """Sum weighted KL plus one NLL per annotation, returning total mass.
+    """Sum weighted KL and optional hard targets, returning total mass.
 
     Labels and nonnegative weights have shape [...]. A label of -1 omits
-    the hard target. A zero weight omits both targets. Invalid supervision
-    rejects the logical update through a nonfinite loss.
+    the hard target. A zero weight omits both targets. The static positive
+    label_weight scales only the annotated NLL and its normalization mass.
     """
+    if not math.isfinite(label_weight) or label_weight <= 0:
+        raise ValueError("Expected a finite positive label weight")
     if (
         student.shape != teacher.shape
         or labels.shape != teacher.shape[:-1]
@@ -84,11 +88,11 @@ def terms(
     hard = jnp.take_along_axis(
         log_probs, jnp.maximum(labels, 0)[..., None], axis=-1
     )[..., 0]
-    annotated = labels >= 0
+    annotated = jnp.where(labels >= 0, jnp.float32(label_weight), 0)
     mass = weights.astype(jnp.float32)
     invalid = (mass < 0) | (labels < -1) | (labels >= teacher.shape[-1])
-    loss = divergence - jnp.where(annotated, hard, 0)
+    loss = divergence - jnp.where(labels >= 0, annotated * hard, 0)
     return (
         jnp.sum(jnp.where(invalid, jnp.nan, mass * loss)),
-        jnp.sum(mass * (1 + annotated.astype(jnp.float32))),
+        jnp.sum(mass * (1 + annotated)),
     )

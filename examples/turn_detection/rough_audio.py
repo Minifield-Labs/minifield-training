@@ -118,6 +118,7 @@ def windows(
     seed: int,
     *,
     donor: str | None = None,
+    labels: npt.NDArray[np.int32] | None = None,
 ) -> list[train_data.Window]:
     """Keep the original microphone's playback flags and foreground events."""
     other = partner(name)
@@ -148,7 +149,7 @@ def windows(
         audio_cache.mels(mic, bank),
         playing,
         logits,
-        np.full(playing.size, -1, np.int32),
+        labels if labels is not None else np.full(playing.size, -1, np.int32),
         steps=32,
         context=8,
         mode="full",
