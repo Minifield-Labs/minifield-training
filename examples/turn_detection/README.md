@@ -412,6 +412,22 @@ labels as in B. Compare false stops on background speech alongside genuine
 interruptions on the same public and room replays. Score conversations
 directed at someone else separately.
 
+### Human onset annotations for training
+
+Run `python -m examples.turn_detection.training_cues --data DATASETS
+--output PRIVATE/cues.json --limit 96` in the Colab data runtime. Pass the
+approved read credential through the same input pipe as the inventory stage.
+Use the frozen raw and annotation manifests in DATASETS. Select recordings
+by descending interruption count after intersecting with the actual retained
+training split. Keep both microphone perspectives together.
+
+The private file contains hashed training IDs, source checksums and timing
+for both annotation tracks. It keeps the 4 supported cue types. Other cues
+retain only their times so they can exclude ambiguous events. The original
+annotation files stay in temporary Colab storage. Each save includes whole
+pairs. Resume the same path to finish or expand a subset before training.
+Pin the final file digest before sending it to the trainer.
+
 ## Public Full-Duplex-Bench replay
 
 Use `python -m examples.turn_detection.duplex_data --download PATH` on the
