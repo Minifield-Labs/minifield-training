@@ -98,3 +98,78 @@ outputs and every master gradient with the former unrolled schedule in FP32
 and BF16. That comparison disables CPU excess precision to enforce the
 declared BF16 rounding in both graphs. See
 [the training guide](../../../docs/magicbox.md).
+
+## Liquid d1-Omni
+
+`d1_omni.pretrained.BASE` pins the config, tokenizer, and BF16 checkpoint
+for `LiquidAI/d1-Omni-2B` at revision
+`a0b7ef8eb06a45718a171cf08ac774a5d34432b8`. The model components retain
+their original `model.*` names. Pass the release and required component
+shapes to `strategies.pretrained.load_frozen` to skip unrelated towers.
+
+`d1_omni.text.Config()` describes the 24-layer language model. Its 286
+tensors contain 1,728,801,536 parameters. The default adapter updates the 13
+convolution input/output pairs and 11 sets of Q/K/V/O projections,
+adding 9,797,632 parameters at rank 32. The tied embedding and per-head
+gates stay fixed. Supply a separate adapter mapping only for the turn
+task. Other tasks can still use the original weights.
+
+`text.init_lora(cfg, key, rank, placement="all")` accepts `"attention"`
+for Q/K/V/O across full and sliding attention or `"conv"` for convolution
+input and output projections. Only selected projections allocate factors.
+For a fixed seed and rank, each shared matrix starts with the same
+factors across placements. Use
+`text.lora_shapes(cfg, placement=...)` for the selected matrix shapes.
+The turn trainer adapts both audio projector matrices for all 3 placements.
+
+`text.logits(cfg, base, adapters, embeddings, slots, choices)` reads
+preassembled sequences with one conversation per right-padded row. Each
+slot sees only its own prefix. This is the causal language model path.
+The default d1 set attention would expose later audio across slots.
+The caller assembles embeddings and validates slot and token indices.
+Only selected positions and vocabulary rows enter the tied projection.
+An empty adapter mapping selects the base model.
+
+The turn trainer calls `text.pack(cfg, base)` once after loading the
+checkpoint. Layers 2 through 21 form 5 groups of full attention,
+convolution, sliding attention and convolution. JAX scans those groups
+with distinct weights and recomputes each group during backpropagation.
+The other 4 layers run individually. Adapter tensors keep their original
+names in optimizer state and exports. The scan stacks matching LoRA
+targets across groups during the forward pass.
+
+`tests/models/test_d1_text.py` checks a 3-layer, 8-channel FP32 CPU
+decoder against NumPy FP64 at `rtol=3e-5, atol=4e-6`, FP32 and BF16
+prefix isolation, and FP32 gradients through both adapter factors.
+A small 24-layer fixture compares packed and flat logits with and without
+adapters. It checks all 140 gradient tensors and reports relative L2
+and maximum absolute error with full-strength residual branches.
+
+See the [audio guide](../../../examples/turn_detection/audio.md) for the
+speech tower, temporal alignment and projector.
+
+`audio.log_mel` applies the same periodic Hann window and 400-point real
+FFT on each backend. On CPU it dispatches one frame per FFT so changing
+worker boundaries can't shift near-silent bins across the power floor.
+Accelerators retain the batched transform. The CPU cache tests require
+exact agreement for both extraction paths across a 128-step seam.
+
+`d1_omni.pretrained.REFERENCE_METADATA_SHA256` binds all 37 top-level
+Python, JSON and Jinja files used by the isolated CPU reference. The example
+checks this digest before loading the released classes.
+
+For turn adaptation, `audio.encode_stages` exposes the layer 15 input and
+the normalized encoder output. `audio.audio_features` accepts per-row
+signed start steps with 16 steps of history for the last 2 blocks or
+60 steps for the full tower. Its output excludes that extra history.
+The CPU tests compare padded and interior windows against uninterrupted
+encoding, differentiate all selected FP32 tensors and exercise BF16 output.
+
+Full training calls `audio.audio_features(..., full=True, scan=True)`.
+A single scan body applies 2 convolutions and 1 attention block per
+iteration, with separate weights for each of the 5 groups. The backward
+pass recomputes each group. Layers 15 and 16 retain their existing path.
+Stacking occurs inside the forward call so the optimizer and checkpoints
+keep the original 170 flat keys. The feature cache and upper-only training
+still use individually unrolled layers. The synthetic FP32 parity test
+compares outputs, mel gradients and all 170 weight gradients.

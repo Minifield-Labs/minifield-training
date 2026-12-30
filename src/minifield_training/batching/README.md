@@ -143,6 +143,13 @@ Both streams take `prefetch`, the number of updates to prepare ahead on a
 background thread (`stream.Prefetch`). Order and resume are unchanged; source
 errors re-raise on the consuming thread, and `close()` stops the producer.
 
+For large decoded items, `stream.read_ahead(jobs, load)` yields
+`(index, result)` from a fixed sequence in order. One worker starts only
+the next load while the caller processes the current result. Cache
+extraction and block training release each result before advancing to
+keep 2 decoded items at most. Use `contextlib.closing` around the generator
+so early exits wait for the worker. Load errors surface at their index.
+
 ## Joint pointer batches
 
 `pointer.PointerBatchStrategy` lays each request out as one sequence: every

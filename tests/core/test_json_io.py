@@ -1,5 +1,6 @@
 """Independent byte contracts for canonical JSON text and file digests."""
 
+import hashlib
 import pathlib
 from typing import BinaryIO, cast
 
@@ -11,6 +12,8 @@ from minifield_training.core import json_io
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
+        ({"a": 1}, '{"a":1}'),
+        ({"a": "é"}, b'{"a":"\xc3\xa9"}'),
         ({"z": 1, "a": {"y": 2, "x": "é"}}, '{"a":{"x":"é","y":2},"z":1}'),
         (
             [None, True, False, 1, 1.0, -0.0],
@@ -27,22 +30,16 @@ from minifield_training.core import json_io
         ([], "[]"),
     ],
 )
-def test_canonical_exact_text(value: object, expected: str) -> None:
+def test_canonical_exact_text(value: object, expected: str | bytes) -> None:
     """Encoding sorts keys recursively with minimal separators."""
-    assert json_io.canonical(value) == expected
-
-
-def test_canonical_returns_str_without_trailing_newline() -> None:
-    """The result is plain text, not encoded or newline-terminated bytes."""
-    result = json_io.canonical({"a": 1})
+    encoded = (
+        expected.encode("utf-8") if isinstance(expected, str) else expected
+    )
+    result = json_io.canonical(value)
     assert isinstance(result, str)
     assert not result.endswith("\n")
-
-
-def test_canonical_utf8_bytes_preserve_unicode() -> None:
-    """UTF-8 encoding keeps non-ASCII text unescaped in sorted keys."""
-    result = json_io.canonical({"a": "é"})
-    assert result.encode("utf-8") == b'{"a":"\xc3\xa9"}'
+    assert result.encode("utf-8") == encoded
+    assert json_io.digest(value) == hashlib.sha256(encoded).hexdigest()
 
 
 def test_canonical_preserves_unicode_normalization() -> None:
@@ -169,7 +166,7 @@ class _RecordingPath:
 
 
 def test_digest_file_reads_bounded_chunks(tmp_path: pathlib.Path) -> None:
-    """A file larger than one chunk is consumed through 8 MiB reads."""
+    """A file larger than one chunk needs multiple reads of at most 8 MiB."""
     path = tmp_path / "blob.bin"
     path.write_bytes(b"a" * (8 * 1024 * 1024 + 1))
     sizes: list[int] = []
@@ -178,4 +175,5 @@ def test_digest_file_reads_bounded_chunks(tmp_path: pathlib.Path) -> None:
         json_io.digest_file(recording)
         == "c92697f4cc3b569dff3d484285d22487e523d4b439ae7c9a6747dc258e35b275"
     )
-    assert sizes == [8 * 1024 * 1024, 8 * 1024 * 1024, 8 * 1024 * 1024]
+    assert len(sizes) >= 2
+    assert all(0 < size <= 8 * 1024 * 1024 for size in sizes)

@@ -15,6 +15,8 @@ Document each added public contract, consumer, example, and test here.
 scales, and `quantization.decode` turns them back into FP32; the fake
 quantizer is exactly `decode(codes(w))`. Codes use the runtime's
 `minifield.nf4.v1` and `minifield.ternary.v1` meanings.
+Both codebooks stay on the host until decode. Importing the module leaves
+the accelerator available for a child process.
 `quantization.Group128Quantizer` implements ternary and NF4 fake quantization
 for FP32 rank-2 matrices whose reduction width divides 128. Each group uses
 its FP32 absmax converted to FP16 and back before decoding. Ternary uses
@@ -161,3 +163,41 @@ query outputs unspecified, since nothing reads them; Splash zeroes them. CPU
 tests compare Splash in interpret mode with the dense path on active tokens,
 packed and padded, global and local, with grouped KV heads. TPU speed and
 memory are unmeasured.
+
+### Causal windows and partial rotation
+
+`dense_causal_attention(..., window=32)` and
+`causal_attention(..., backend="dense", window=32)` admit the current
+token and up to 31 preceding positions. Masked keys stay excluded.
+A window with no active key returns zero and contributes zero gradients.
+`window=None` keeps the original full history. Other backends reject a
+specified window. The d1-Omni text and audio stacks use dense windows.
+
+`rotary.apply_rotary(..., head_dim=128, rope_theta=1e6, pairs=32,
+accumulate_fp32=True)` rotates only the first 32 pairs using frequencies
+for the full 128 channels and leaves the remaining pairs unchanged.
+The d1-Omni text stack uses the FP32 option to round cosine and sine to
+activation precision, then multiply and add in FP32 before casting back.
+`tests/kernels/test_causal_window.py` covers CPU mask boundaries, gradients,
+frequency progressions and partial rotation.
+
+### `weight_codes`
+
+`encode(weight, precision)` returns unsigned bytes plus one FP32 step
+size for each group of 128 input channels. The last axis is the input
+width. The group size for smaller fixtures is `gcd(width, 128)`.
+Each group uses its own absolute maximum divided by 448 for E4M3FN,
+127 for signed INT8 or 7 for signed INT4. Zero groups store a zero
+scale. Rounding uses nearest-even ties.
+
+```python
+codes, scales = weight_codes.encode(matrix, "int4")
+weights = weight_codes.decode(codes, scales, "int4")
+```
+
+`decode` returns BF16 weights. `effective(..., ste=True)` uses the
+same decoded values with an identity gradient. The turn experiment
+calls it after merging each trainable low-rank correction.
+`tests/kernels/test_weight_codes.py` checks FP8 bytes against native
+E4M3FN, both signed layouts, group isolation, zero groups and the
+gradient through stacked matrices.

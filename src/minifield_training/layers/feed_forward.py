@@ -22,14 +22,22 @@ class FeedForwardWeights(NamedTuple):
 
 
 def swiglu_ffn(
-    x: jax.Array, weights: FeedForwardWeights, eps: float
+    x: jax.Array,
+    weights: FeedForwardWeights,
+    eps: float,
+    *,
+    post_norm: jax.Array | None = None,
 ) -> jax.Array:
     """Return ``x + down(silu(gate(norm(x))) * up(norm(x)))``.
 
     RMS-normalizes ``x`` over the final axis, applies the gated up and down
-    projections, and adds the result to the unnormalized input.
+    projections, optionally applies a second RMS norm with ``post_norm``,
+    and adds the result to the unnormalized input.
     """
     hidden = normalization.rms_norm(x, weights.norm, eps)
     gate = jax.nn.silu(linear.full_linear(hidden, weights.gate))
     up = linear.full_linear(hidden, weights.up)
-    return x + linear.full_linear(gate * up, weights.down)
+    output = linear.full_linear(gate * up, weights.down)
+    if post_norm is not None:
+        output = normalization.rms_norm(output, post_norm, eps)
+    return x + output

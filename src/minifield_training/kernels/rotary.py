@@ -1,4 +1,4 @@
-"""Unscaled full-head rotary embeddings with split-half rotation."""
+"""Unscaled rotary embeddings with split-half rotation."""
 
 import jax
 import jax.numpy as jnp
@@ -10,8 +10,10 @@ def apply_rotary(
     rope_theta: float,
     head_dim: int,
     positions: jax.Array | None = None,
+    pairs: int | None = None,
+    accumulate_fp32: bool = False,
 ) -> jax.Array:
-    """Apply unscaled rotary position embeddings to ``[B, T, H, D]`` values."""
+    """Rotate the leading ``pairs`` of each split head, or every pair."""
     if positions is None:
         positions = jnp.arange(x.shape[1], dtype=jnp.int32)
     position_array = jnp.asarray(positions, dtype=jnp.float32)
@@ -30,10 +32,18 @@ def apply_rotary(
     frequencies = rope_theta ** (
         -jnp.arange(0, head_dim, 2, dtype=jnp.float32) / head_dim
     )
+    if pairs is not None:
+        if not 0 <= pairs <= head_dim // 2:
+            raise ValueError("Invalid rotary pair count")
+        frequencies = jnp.where(
+            jnp.arange(head_dim // 2) < pairs, frequencies, 0
+        )
     angles = position_array[..., None, None] * frequencies[None, None, None, :]
     angles = jnp.concatenate((angles, angles), axis=-1)
-    first, second = jnp.split(x, 2, axis=-1)
+    dtype = jnp.float32 if accumulate_fp32 else x.dtype
+    values = x.astype(dtype)
+    first, second = jnp.split(values, 2, axis=-1)
     rotated = jnp.concatenate((-second, first), axis=-1)
-    return x * jnp.cos(angles).astype(x.dtype) + rotated * jnp.sin(
-        angles
-    ).astype(x.dtype)
+    cosine = jnp.cos(angles).astype(x.dtype).astype(dtype)
+    sine = jnp.sin(angles).astype(x.dtype).astype(dtype)
+    return (values * cosine + rotated * sine).astype(x.dtype)

@@ -52,3 +52,22 @@ binds checkpoints to this transaction and the optax version, so checkpoints
 never resume across the two commits. The default transactional `adamw` commit
 is unchanged. Tests compare 2 commits with an independent float64 clipped
 AdamW, check every rejection code, and run the 8-device data-parallel cases.
+
+## BF16 Adafactor
+
+`adafactor.initialize(params)` takes a nonempty BF16 tree. Matrices with
+both final dimensions at least 16 keep FP32 row and column moments
+per leading index. Other leaves keep a dense FP32 second moment.
+`advance(state, gradients, step, rate, seed)` uses the zero-based update
+number for the second-moment weight `(step + 1)^-0.8`. It clips the RMS
+of each normalized direction to 1 and applies the supplied absolute
+learning rate. There is no momentum, parameter scaling or weight decay.
+
+A shape-local JIT consumes donated buffers and rounds FP32 candidates
+to adjacent BF16 values with probabilities set by the discarded bits.
+The key depends on seed, step and sorted leaf position. Keep the same
+inventory on resume. The full trainer passes `consume_gradients=True`
+to release each gradient after dispatch, processing the largest leaves
+last. The default leaves the caller's gradient mapping intact.
+A failed numeric check aborts the step. Discard
+device state and resume from the last complete checkpoint.

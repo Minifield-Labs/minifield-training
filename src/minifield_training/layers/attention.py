@@ -119,10 +119,12 @@ def attention_block(
     eps: float,
     backend: str,
     positions: jax.Array | None = None,
+    window: int | None = None,
 ) -> jax.Array:
     """Run a full-sequence causal attention block.
 
     ``positions`` overrides the default ``0..T-1`` RoPE positions.
+    ``window`` limits the dense backend to that many keys through each query.
     """
     query, key, value = _rope_qkv(
         x,
@@ -133,7 +135,7 @@ def attention_block(
         eps=eps,
     )
     attended = attention.causal_attention(
-        query, key, value, attention_mask, backend=backend
+        query, key, value, attention_mask, backend=backend, window=window
     )
     return _attention_residual(x, attended, weights, ffn, eps)
 

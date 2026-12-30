@@ -58,22 +58,24 @@ def test_symlinks_are_rejected_at_every_artifact_level(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     payload = outside / "value"
-    payload.write_bytes(b"source")
+    payload.write_bytes(b'{"source":1}')
     root = tmp_path / "artifact"
     root.mkdir()
     (root / "file-link").symlink_to(payload)
     (root / "directory-link").symlink_to(outside, target_is_directory=True)
     root_link = tmp_path / "root-link"
-    root_link.symlink_to(root, target_is_directory=True)
-    for base, name in (
-        (root, "file-link"),
-        (root, "directory-link/value"),
-        (root_link, "file-link"),
+    root_link.symlink_to(outside, target_is_directory=True)
+    for base, name, message in (
+        (root, "file-link", "Symlink artifact path"),
+        (root, "directory-link/value", "Symlink artifact path"),
+        (root_link, "value", "Invalid artifact directory"),
     ):
-        with pytest.raises(ValueError, match="[Ss]ymlink|directory"):
+        with pytest.raises(ValueError, match=message):
             files.verify(
                 base, [files.FileEntry(name, json_io.digest_file(payload))]
             )
+        with pytest.raises(ValueError, match=message):
+            files.read_json(base, name)
     with pytest.raises(ValueError, match="Missing"):
         files.contained_file(root, "missing")
     with pytest.raises(ValueError, match="Missing"):
@@ -85,3 +87,38 @@ def test_invalid_digest_is_rejected(tmp_path: Path) -> None:
     (tmp_path / "data").write_bytes(b"abc")
     with pytest.raises(ValueError, match="Invalid SHA-256"):
         files.verify(tmp_path, [files.FileEntry("data", "sha256:abc")])
+
+
+def test_metadata_publish_preserves_previous_file_on_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial write must leave the last complete record untouched."""
+    path = tmp_path / "run.json"
+    files.write_json(path, {"step": 1})
+
+    def interrupt(destination: Path, text: str, *, encoding: str) -> int:
+        with destination.open("w", encoding=encoding) as output:
+            output.write(text[:2])
+        raise OSError("Interrupted save")
+
+    monkeypatch.setattr(Path, "write_text", interrupt)
+    with pytest.raises(OSError, match="Interrupted save"):
+        files.write_json(path, {"step": 2})
+    assert path.read_text(encoding="utf-8") == '{"step":1}'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_staged_directory(tmp_path: Path) -> None:
+    """Only a successful exit makes the complete tree visible."""
+    target = tmp_path / "dataset"
+    with (
+        pytest.raises(ValueError, match="JSON object"),
+        files.staged_directory(target) as stage,
+    ):
+        (stage / "manifest.json").write_bytes(b"[]")
+        files.read_json(stage, "manifest.json")
+    assert not list(tmp_path.iterdir())
+    with files.staged_directory(target) as stage:
+        (stage / "manifest.json").write_bytes(b'{"count":2}')
+        assert not target.exists()
+    assert files.read_json(tmp_path, "dataset/manifest.json") == {"count": 2}

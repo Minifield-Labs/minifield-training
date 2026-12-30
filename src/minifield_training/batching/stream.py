@@ -1,6 +1,7 @@
 """Bounded record compilation with deterministic epoch and update cursors."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
+from concurrent import futures
 import dataclasses
 from dataclasses import dataclass
 import queue
@@ -12,6 +13,26 @@ from minifield_training.batching import contracts
 type ChunkReader[RawT] = Callable[[int, int], Sequence[RawT]]
 # One epoch's updates, each a list of rows of record indices.
 type EpochPlan = Sequence[Sequence[Sequence[int]]]
+
+
+def read_ahead[JobT, ResultT](
+    jobs: Sequence[JobT], load: Callable[[JobT], ResultT]
+) -> Generator[tuple[int, ResultT], None, None]:
+    """Yield indexed results in order with at most 1 additional load started.
+
+    Use contextlib.closing for early exits. Release the consumed result
+    before advancing to keep at most 2 decoded items in memory.
+    """
+    if not jobs:
+        return
+    with futures.ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(load, jobs[0])
+        for i in range(len(jobs)):
+            result = pending.result()
+            if i + 1 < len(jobs):
+                pending = worker.submit(load, jobs[i + 1])
+            yield i, result
+            del result
 
 
 class Prefetch[T]:

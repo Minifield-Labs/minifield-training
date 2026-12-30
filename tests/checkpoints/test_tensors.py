@@ -154,3 +154,53 @@ def test_pinned_release_declares_published_inventory() -> None:
     assert model_source.BASE.model_id == "LiquidAI/LFM2.5-230M-Base"
     assert len(model_source.BASE.revision) == 40
     assert len(model_source.BASE.weights_sha256) == 64
+
+
+def test_pinned_frozen_subtree(tmp_path: Path) -> None:
+    """Only requested subtrees are materialized, with every key checked."""
+    for asset in ("tokenizer.json", "config.json"):
+        (tmp_path / asset).write_bytes(b"{}")
+    digest = hashlib.sha256(b"{}").hexdigest()
+    weights = tmp_path / "model.safetensors"
+    subset = {"tower.a": (3, 2), "tower.b": (1,)}
+    sha = _write_bf16(weights, {**subset, "unused.x": (3,)})
+    source = contracts.PretrainedSource("demo", "1", digest, digest, sha)
+    for dtype in (jax.numpy.bfloat16, jax.numpy.float32):
+        loaded = pretrained.load_frozen(
+            tmp_path, source, subset, prefixes=("tower.",), dtype=dtype
+        )
+        assert set(loaded) == set(subset)
+        for name, value in loaded.items():
+            assert value.dtype == dtype
+            assert value.shape == subset[name]
+            np.testing.assert_array_equal(value, np.ones(value.shape))
+    assert not pretrained.load_frozen(
+        tmp_path, source, subset, prefixes=("tower.",), retain=False
+    )
+    with pytest.raises(ValueError, match="inventory"):
+        pretrained.load_frozen(
+            tmp_path, source, {"tower.a": (3, 2)}, prefixes=("tower.",)
+        )
+    with pytest.raises(ValueError, match="BF16"):
+        pretrained.load_frozen(
+            tmp_path,
+            source,
+            {**subset, "tower.a": (2, 2)},
+            prefixes=("tower.",),
+        )
+    weights.write_bytes(b"wrong release")
+    with pytest.raises(ValueError, match="SHA-256"):
+        pretrained.load_frozen(tmp_path, source, subset, prefixes=("tower.",))
+    with pytest.raises(ValueError, match="SHA-256"):
+        pretrained.load_frozen(
+            tmp_path, source, subset, prefixes=("tower.",), retain=False
+        )
+    save_file({"tower.a": np.array([np.nan], jax.numpy.bfloat16)}, str(weights))
+    with pytest.raises(ValueError, match="Non-finite"):
+        tensors.load_frozen(
+            weights,
+            {"tower.a": (1,)},
+            sha256=hashlib.sha256(weights.read_bytes()).hexdigest(),
+            prefixes=("tower.",),
+            retain=False,
+        )
