@@ -230,9 +230,9 @@ def download(root: Path, *, available: bool = False) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", type=Path, required=True)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--available", action="store_true")
-    source.add_argument("--archives", type=Path)
+    archive_options = parser.add_mutually_exclusive_group()
+    archive_options.add_argument("--available", action="store_true")
+    archive_options.add_argument("--archives", type=Path)
     args = parser.parse_args()
     if args.archives:
         from_archives(args.download, args.archives)
