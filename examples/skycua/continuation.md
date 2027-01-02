@@ -124,7 +124,11 @@ precision for identifying when the task requires a keyboard operation.
 The offline comparison groups the two operations. It selects the keyboard
 when either operation wins or their combined probability exceeds the
 winning probability. The predicted key determines the operation subtype.
-The key vocabulary distinguishes single keys from shortcuts. Count false
+The key vocabulary distinguishes single keys from shortcuts.
+`selected_complete` counts correct key predictions where the operation
+already routed to the keyboard. Subtract `complete` to isolate subtype
+fixes. Subtract `selected_complete` from `merged_complete` to isolate
+additional recoveries from pooling the two probabilities. Count false
 positives on other tasks and complete decisions on all rows (`merged_all`).
 This comparison leaves the model and primary scores unchanged.
 

@@ -46,6 +46,7 @@ def keyboard(
         "operation_ap": _average_precision(combined, needed),
         "payload_confidence_ap": _average_precision(confidence, needed),
         "selected": int((needed & selected).sum()),
+        "selected_complete": int((needed & selected & other).sum()),
         "false_positives": int((~needed & selected).sum()),
         "complete": int((needed & correct).sum()),
         "merged_selected": int((needed & merged).sum()),
