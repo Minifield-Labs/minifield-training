@@ -82,6 +82,20 @@ def adapter(directory: Path) -> tuple[dict[str, Any], types.Parameters]:
     return manifest["identity"], params
 
 
+def operation_head(directory: Path, identity: dict[str, object]) -> jax.Array:
+    """Verify the snapshot but load only its operation matrix into memory."""
+    manifest = _inspect(directory, adapter_only=True)
+    if json_io.digest(manifest["identity"]) != json_io.digest(identity):
+        raise ValueError(
+            "Operation reference has a different training identity"
+        )
+    with safe_open(
+        directory / _PARAMS, framework="flax", backend="pread"
+    ) as source:
+        head: jax.Array = source.get_tensor("action")
+        return head
+
+
 def save(
     root: Path,
     step: int,

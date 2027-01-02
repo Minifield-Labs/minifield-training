@@ -114,6 +114,18 @@ split. The weights and features can adapt together. A failed exchange
 alone cannot establish that the model lost the skill. The report saves
 aggregate counts and scores. Features and labels stay in memory only.
 
+Supply `--operation-reference "$MIDPOINT"` during the first restored
+evaluation to apply an additional operation matrix from a checkpoint
+of the same run. The comparison checks the training identity and
+parameter file digest. Only the matrix enters memory. The report
+identifies the reference by its manifest digest.
+
+The `click_probe` diagnostic multiplies the odds of a click by 0.8 on
+Act tasks. It holds all other scores and arguments fixed. Count both
+recovered decisions and correct decisions lost to this change. This
+tests sensitivity to the click score at inference. Training with a
+weighted loss can change the features too.
+
 ### Test when to use the keyboard
 
 The `keyboard` report ranks all action tasks twice. One ranking uses the

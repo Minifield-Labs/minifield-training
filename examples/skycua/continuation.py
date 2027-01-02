@@ -148,6 +148,16 @@ class Continuation(train.Run):
         self._record("retention", step, identity=self.identity, scores=results)
         if self.args.evaluate_only and step:
             captures = self.review.captures
+            checks = choices.compare(captures[0], captures[step])
+            if self.args.operation_reference:
+                reference = self.args.operation_reference
+                matrix = persist.operation_head(reference, self.identity)
+                checks["updated_with_reference_head"] = captures[step].score(
+                    matrix
+                )
+                checks["reference_manifest"] = json_io.digest_file(
+                    reference / "manifest.json"
+                )
             self._record(
                 "choices",
                 step,
@@ -155,7 +165,7 @@ class Continuation(train.Run):
                     self.args.resume / "manifest.json"
                 ),
                 evaluation=json_io.digest(results),
-                comparisons=choices.compare(captures[0], captures[step]),
+                comparisons=checks,
                 targets={
                     "parent": captures[0].targets,
                     "updated": captures[step].targets,
@@ -191,11 +201,14 @@ def main() -> None:
     parser = train.arguments(__doc__)
     parser.add_argument("--mode", choices=("lora", "full"), required=True)
     parser.add_argument("--parent", type=Path, required=True)
+    parser.add_argument("--operation-reference", type=Path)
     parser.add_argument("--audit", type=Path, required=True)
     parser.add_argument("--rate", type=float, default=1e-5)
     parser.add_argument("--backbone-rate", type=float, default=1e-6)
     parser.add_argument("--seed", type=int, default=402)
     args = parser.parse_args()
+    if args.operation_reference and not args.evaluate_only:
+        parser.error("Use --operation-reference only with --evaluate-only")
     if jax.default_backend() != "tpu" or jax.device_count() != 1:
         raise RuntimeError("Expected one TPU")
     Continuation(args).train()

@@ -128,6 +128,25 @@ def test_replayable_targets() -> None:
     assert scores["supported_accuracy_support"] == 3
 
 
+def test_click_probe() -> None:
+    """A label change only recovers a task if the other fields match."""
+    logits = np.full((4, len(records.ACTIONS)), -1, np.float32)
+    logits[:, records.ACTIONS.index("click")] = [0.1, 0.2, 0.05, 0.3]
+    logits[:, records.ACTIONS.index("right_click")] = 0
+    gold = _labels("right_click", "click", "right_click", "click")
+    other = np.array([True, True, False, True])
+    actual = np.asarray(gold["action"], np.int32)
+    assert choices.click_probe(logits, actual, other) == {
+        "flips": 3,
+        "calls": 1,
+        "operations": 3,
+        "gained": 1,
+        "lost": 1,
+        "complete": 2,
+    }
+    assert np.all(logits.argmax(axis=1) == records.ACTIONS.index("click"))
+
+
 def test_operation_swap() -> None:
     """Check tied ranks and separate operation hits from target hits."""
     gold = _labels(

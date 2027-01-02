@@ -25,6 +25,29 @@ def _average_precision(
     return float(np.dot(precision, np.diff(hits, prepend=0)) / hits[-1])
 
 
+def click_probe(
+    logits: NDArray[np.float32],
+    actual: NDArray[np.int32],
+    other: NDArray[np.bool_],
+) -> dict[str, int]:
+    """Reduce click odds by one fifth while holding every other field fixed."""
+    click = records.ACTIONS.index("click")
+    shifted = logits.copy()
+    shifted[:, click] += np.log(0.8)
+    original = logits.argmax(axis=1)
+    chosen = shifted.argmax(axis=1)
+    correct = chosen == actual
+    complete = correct & other
+    return {
+        "flips": int((chosen != original).sum()),
+        "calls": int((chosen == click).sum()),
+        "operations": int(correct.sum()),
+        "gained": int((complete & (original != actual)).sum()),
+        "lost": int(((original == actual) & other & ~correct).sum()),
+        "complete": int(complete.sum()),
+    }
+
+
 def keyboard(
     logp: NDArray[np.float32],
     actual: NDArray[np.int32],
@@ -199,6 +222,7 @@ class Capture:
             "operations": int(hit.sum()),
             "complete": int(success.sum()),
             "classes": classes,
+            "click_probe": click_probe(raw, expected, other.astype(bool)),
             "keyboard": keyboard(
                 logp,
                 expected,

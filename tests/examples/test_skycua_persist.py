@@ -61,6 +61,16 @@ def test_optax_continuation(tmp_path: Path) -> None:
         persist.adapter(path)
 
 
+def test_operation_reference(tmp_path: Path) -> None:
+    """An operation head must belong to the same training recipe."""
+    head = jnp.arange(6.0).reshape(3, 2)
+    state = {"params": {"action": head}, "opt": {"count": jnp.asarray(1)}}
+    path = persist.save(tmp_path, 1, state, _IDENTITY)
+    np.testing.assert_array_equal(persist.operation_head(path, _IDENTITY), head)
+    with pytest.raises(ValueError, match="identity"):
+        persist.operation_head(path, dict(_IDENTITY, seed=55))
+
+
 def test_failure_is_atomic(tmp_path: Path) -> None:
     """A bad second file leaves no partial step behind."""
     state = {"params": {"x": jnp.zeros(1)}, "opt": [jnp.array(jnp.nan)]}
