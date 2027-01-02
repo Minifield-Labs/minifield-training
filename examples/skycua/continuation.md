@@ -205,6 +205,16 @@ additional recoveries from pooling the two probabilities. Count false
 positives on other tasks and complete decisions on all rows (`merged_all`).
 This comparison leaves the model and primary scores unchanged.
 
+A restored evaluation writes `keyboard-XXXXXXXX.json` alongside the original
+`choices` report. Rank tasks by the combined keyboard probability. Limit
+false positives to 0.5%, 1% or 2% of the other tasks, rounding down.
+Include 27 as a separate reference, the number of false positives from
+the 384-patch full update in #32. The 1,915 negatives in this split give
+limits of 9, 19, 27 and 38. Exclude an entire tie if it would cross a limit.
+Report actual false positives. Count retrieved tasks and exact payload
+matches separately for single keys and shortcuts. Use labeled validation rows
+to inspect ranking. They supply no threshold to the policy.
+
 ### Check where the pointer misses
 
 `targets` counts start locations on action tasks and grounding queries.

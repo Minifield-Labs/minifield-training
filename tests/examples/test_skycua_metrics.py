@@ -250,6 +250,49 @@ def test_cell_reach() -> None:
     assert capture.targets["action/right_click"]["far_top_five"] == 1
 
 
+def test_retrieval() -> None:
+    """A budget cannot split a tie between keyboard hits and other tasks."""
+    key, shortcut = records.KEY_ACTIONS
+    click = records.ACTIONS.index("click")
+    labels = np.array([key, shortcut, key] + [click] * 1915, np.int32)
+    other = np.ones(len(labels), np.bool_)
+    other[1] = False
+    scores = np.full((len(labels), len(records.ACTIONS)), 1e-8, np.float32)
+    scores[:3, [key, shortcut]] = [[0.4, 0.4], [0.4, 0.4], [0.1, 0.2]]
+    scores[3:12, key] = 0.95
+    scores[12:23, [key, shortcut]] = [0.4, 0.4]
+    scores[23:41, key] = 0.6
+    scores[:, click] = 1.0 - scores.sum(axis=1)
+    logp = np.log(scores)
+    found = choices.retrieval(logp, labels, other)
+    assert set(found) == {"9", "19", "27", "38"}
+    assert (
+        found["9"]
+        == found["19"]
+        == {
+            "false_positives": 9,
+            "key": 0,
+            "key_payload": 0,
+            "hotkey": 0,
+            "hotkey_payload": 0,
+        }
+    )
+    assert found["27"] == {
+        "false_positives": 20,
+        "key": 1,
+        "key_payload": 1,
+        "hotkey": 1,
+        "hotkey_payload": 0,
+    }
+    assert found["38"] == dict(
+        found["27"], false_positives=38, key=2, key_payload=2
+    )
+    assert found == choices.retrieval(logp[::-1], labels[::-1], other[::-1])
+    assert choices.retrieval(logp[:3], labels[:3], other[:3])["0"] == dict(
+        found["38"], false_positives=0
+    )
+
+
 def test_keyboard_group() -> None:
     """Separate a subtype fix from a recovered shortcut and a lost click."""
     keys = np.array(records.KEY_ACTIONS)

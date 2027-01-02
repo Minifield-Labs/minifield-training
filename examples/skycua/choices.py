@@ -48,6 +48,31 @@ def click_probe(
     }
 
 
+def retrieval(
+    logp: NDArray[np.float32],
+    actual: NDArray[np.int32],
+    other: NDArray[np.bool_],
+) -> dict[str, dict[str, int]]:
+    """Rank keyboard requests under fixed false-positive limits."""
+    key, shortcut = records.KEY_ACTIONS
+    needed = np.isin(actual, records.KEY_ACTIONS)
+    scores = np.logaddexp(logp[:, key], logp[:, shortcut])
+    negatives = np.sort(scores[~needed])[::-1]
+    limits = {len(negatives) // divisor for divisor in (200, 100, 50)}
+    report = {}
+    for limit in sorted(limits | {27}):
+        cutoff = negatives[limit] if limit < len(negatives) else -np.inf
+        routed = scores > cutoff
+        row = {"false_positives": int((routed & ~needed).sum())}
+        for code in records.KEY_ACTIONS:
+            hit = routed & (actual == code)
+            name = records.ACTIONS[code]
+            row[name] = int(hit.sum())
+            row[name + "_payload"] = int((hit & other).sum())
+        report[str(limit)] = row
+    return report
+
+
 def keyboard(
     logp: NDArray[np.float32],
     actual: NDArray[np.int32],
@@ -238,6 +263,7 @@ class Capture:
             "complete": int(success.sum()),
             "classes": classes,
             "click_probe": click_probe(raw, expected, other.astype(bool)),
+            "retrieval": retrieval(logp, expected, other.astype(bool)),
             "keyboard": keyboard(
                 logp,
                 expected,
@@ -247,7 +273,7 @@ class Capture:
         }
 
 
-def compare(parent: Capture, updated: Capture) -> dict[str, object]:
+def compare(parent: Capture, updated: Capture) -> dict[str, dict[str, object]]:
     """Cross the two operation heads and feature sets on matched tasks."""
     if not np.array_equal(
         np.concatenate(parent.checks, axis=1)[0],

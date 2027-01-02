@@ -162,28 +162,36 @@ class Continuation(train.Run):
         if self.args.evaluate_only and step:
             captures = self.review.captures
             checks = choices.compare(captures[0], captures[step])
-            if self.args.operation_reference:
-                reference = self.args.operation_reference
+            link = {
+                "snapshot": json_io.digest_file(
+                    self.args.resume / "manifest.json"
+                ),
+                "evaluation": json_io.digest(results),
+            }
+            extra = {}
+            reference = self.args.operation_reference
+            if reference:
+                extra["reference_manifest"] = json_io.digest_file(
+                    reference / "manifest.json"
+                )
                 matrix = persist.operation_head(reference, self.identity)
                 checks["updated_with_reference_head"] = captures[step].score(
                     matrix
                 )
-                checks["reference_manifest"] = json_io.digest_file(
-                    reference / "manifest.json"
-                )
+            ranks = {
+                name: entry.pop("retrieval") for name, entry in checks.items()
+            }
             self._record(
                 "choices",
                 step,
-                snapshot=json_io.digest_file(
-                    self.args.resume / "manifest.json"
-                ),
-                evaluation=json_io.digest(results),
-                comparisons=checks,
+                **link,
+                comparisons=checks | extra,
                 targets={
                     "parent": captures[0].targets,
                     "updated": captures[step].targets,
                 },
             )
+            self._record("keyboard", step, **link, comparisons=ranks | extra)
         stats = jax.devices()[0].memory_stats() or {}
         print(
             "REVIEWED",
