@@ -57,6 +57,22 @@ class Predictor:
         return result
 
 
+def reprompt(
+    engine: Predictor, encoded: types.DeviceBatch, tokens: types.HostBatch
+) -> types.HostBatch:
+    """Replace only the prompt while keeping the projected pixels."""
+    inputs = {
+        "grid": encoded["grid"],
+        "images": encoded["images"],
+        "ids": jax.device_put(tokens["ids"]),
+        "lengths": jax.device_put(tokens["lengths"]),
+    }
+    result: types.HostBatch = jax.device_get(
+        engine.learner.predict(engine.params, engine.base, inputs)
+    )
+    return result
+
+
 def load(model: Path, snapshot: Path) -> Predictor:
     """Load model weights and verify every required tensor and layout."""
     identity, weights = persist.adapter(snapshot)

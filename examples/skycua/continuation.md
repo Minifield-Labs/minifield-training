@@ -99,6 +99,29 @@ Removing the suffix can change which earlier tokens fit. The same-length
 substitutions control for this change. These exploratory results measure
 sensitivity to the provided plan on a small subset.
 
+## Separate explicit instructions from target selection
+
+The desktop instruction probe reuses [ScreenSpot-v2](screenspot.md)
+targets with the original question kept intact. It runs separately from
+benchmark scoring. Use the same model directory and a fresh output file.
+
+```sh
+python -m examples.skycua.instructions --root "$HOME/sky" \
+  --snapshot "$SNAPSHOT" --size 1152 768 --output "$OUTPUT"
+```
+
+Use only desktop frames in the distinct subset. The first comparison
+changes just the `Find` prefix to `Act` and pairs target hits by screenshot.
+The next 6 prompts request a click, right-click or double-click. Place the
+verb before the question in one set and after it in the other.
+
+Count operation matches, points inside the original box and successes on
+both. For each alternative verb, `switch` requires the correct operation
+on both its ordinary click version and the alternative. The `both` count
+also requires both positions inside the original box. A tool's effect
+on that control is outside this test. Keep the original labels, generated
+requests and outputs out of the training stream.
+
 ## Retention
 
 Both arms score the parent before training. Each group must reproduce the

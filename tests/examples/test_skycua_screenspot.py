@@ -1,13 +1,59 @@
 """Check the external frame convention and duplicate screen test."""
 
+import collections
 from typing import Any
 
 import numpy as np
 import pytest
 
+from examples.skycua import instructions
+from examples.skycua import metrics
 from examples.skycua import overlap
 from examples.skycua import records
 from examples.skycua import screenspot
+
+
+def test_explicit_desktop_actions() -> None:
+    """Separate following an action from finding the same target twice."""
+    row = {
+        "img_filename": "demo",
+        "instruction": "Title: File",
+        "bbox": [10, 20, 30, 60],
+        "data_type": "icon",
+    }
+    original = screenspot.admit(row, "desktop", "0" * 64, (100, 100)).record
+    cases = instructions.prompts(original.prompt)
+    assert len(cases) == 8 and cases["find"] == original.prompt
+    assert cases["act"] == "Act (desktop, landscape): Title: File"
+    assert all("Title: File" in message for message in cases.values())
+    assert cases["before/right_click"] != cases["after/right_click"]
+    with pytest.raises(ValueError, match="desktop"):
+        instructions.prompts("Find (mobile, portrait): Item")
+
+    click, right = map(records.ACTIONS.index, ["click", "right_click"])
+    reference = {
+        "action": np.array([click, click, right, click]),
+        "point": np.array([[0.2, 0.5]] * 4),
+    }
+    changed = {
+        "action": np.array([right, right, right, click]),
+        "point": np.array([[0.2, 0.5], [0.7, 0.5], [0.2, 0.5], [0.2, 0.5]]),
+    }
+    scores = collections.defaultdict[str, metrics.Screens](metrics.Screens)
+    instructions.count(
+        scores,
+        [original] * 3,
+        {
+            "after/right_click": changed,
+            "after/click": reference,
+        },
+    )
+    found = {k: v.result()["hits"] for k, v in scores.items()}
+    assert found["after/right_click/operation"] == [3]
+    assert found["after/right_click/box"] == [2]
+    assert found["after/right_click/joint"] == [2]
+    assert found["after/right_click/switch"] == [2]
+    assert found["after/right_click/both"] == [1]
 
 
 def test_native_boxes() -> None:

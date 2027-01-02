@@ -128,15 +128,7 @@ def evaluate(data: Path, engine: predict.Predictor) -> dict[str, object]:
                     if group is step
                     else batch.pack(group.rows, tokenizer, recipe.length)
                 )
-                inputs = {
-                    "grid": encoded["grid"],
-                    "images": encoded["images"],
-                    "ids": jax.device_put(tokens["ids"]),
-                    "lengths": jax.device_put(tokens["lengths"]),
-                }
-                pred = jax.device_get(
-                    engine.learner.predict(engine.params, engine.base, inputs)
-                )
+                pred = predict.reprompt(engine, encoded, tokens)
                 update(
                     counts[name],
                     pred,
