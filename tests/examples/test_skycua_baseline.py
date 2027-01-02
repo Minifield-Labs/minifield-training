@@ -1,13 +1,19 @@
 """Grounding score compatibility with the native box API."""
 
+from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
+from PIL import Image
 import pytest
 
 from examples.skycua import baseline
 from examples.skycua import metrics
 from examples.skycua import records
+from examples.skycua import screenspot
+from examples.skycua import stage
+from minifield_training.artifacts import files
 
 
 def test_instruction_preserves_content() -> None:
@@ -18,6 +24,72 @@ def test_instruction_preserves_content() -> None:
     assert baseline.instruction(prompt, True) == task
     with pytest.raises(ValueError):
         baseline.instruction(task, True)
+
+
+def test_original_at_matched_size(tmp_path: Path) -> None:
+    """Send only the screenshot and instruction, preserving portrait layout."""
+    key = "a" * 64
+    item = screenspot.admit(
+        {
+            "img_filename": "app.png",
+            "instruction": "Choose the title",
+            "bbox": [10, 20, 40, 60],
+            "data_type": "text",
+        },
+        "web",
+        key,
+        (64, 128),
+    )
+    overlap = {
+        "data": stage.DATA_REVISION,
+        "revision": screenspot.REVISION,
+        "frames": {
+            key: {
+                "same_pixels": False,
+                "same_bytes": False,
+                "thumbnail_rmse": 10,
+            }
+        },
+    }
+    model = mock.Mock()
+    model.system_one_batch.return_value = [
+        {
+            "answers": {
+                "target": {
+                    "type": "box",
+                    "found": 0.9,
+                    "box": {
+                        "left": 0.3,
+                        "top": 0.2,
+                        "right": 0.5,
+                        "bottom": 0.6,
+                    },
+                }
+            }
+        }
+    ] * 2
+    with (
+        mock.patch.object(files, "read_json", return_value=overlap),
+        mock.patch.object(screenspot, "open_archive"),
+        mock.patch.object(screenspot, "questions", return_value=[item]),
+        mock.patch.object(
+            screenspot, "load_image", return_value=Image.new("RGB", (64, 128))
+        ),
+    ):
+        report = baseline.screen_reference(model, tmp_path, (768, 512), 2, True)
+    assert report["scores"]["all"] == [1, 1]
+    assert report["screens"]["hits"] == [1]
+    request = model.system_one_batch.call_args.args[0][0]
+    assert request[1] == {
+        "target": {"type": "box", "instructions": "Choose the title"}
+    }
+    assert request[2][0].size == (512, 768)
+
+
+def test_reference_needs_whole_patches(tmp_path: Path) -> None:
+    """Reject misaligned frames before reading the benchmark or running D1."""
+    with pytest.raises(ValueError, match="aligned"):
+        baseline.screen_reference(None, tmp_path, (1151, 768), 4, True)
 
 
 def test_box_presence_and_joint_accuracy() -> None:

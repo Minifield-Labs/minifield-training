@@ -43,7 +43,14 @@ class Continuation(train.Run):
             or args.parent.name != f"step-{len(self.steps):08d}"
         ):
             raise ValueError("Expected the completed original curriculum")
-        self.recipe = dataclasses.replace(recipe, rate=args.rate)
+        if args.score_size and not (args.evaluate_only and args.resume):
+            raise ValueError(
+                "A scoring override requires a restored evaluation"
+            )
+        self.original = recipe
+        self.recipe = dataclasses.replace(recipe, rate=args.rate).resized(
+            args.size
+        )
         self.steps = shuffle(self.steps, recipe.batch_size, args.seed)
         count = len(self.steps)
         self.model = learn.Learner(
@@ -53,7 +60,9 @@ class Continuation(train.Run):
             count,
             separate_heads=True,
         )
-        self.review = retention.Review(self, self.model)
+        self.review = retention.Review(
+            self, self.model, recipe=self.recipe.resized(args.score_size)
+        )
         self.dense = (
             full.Full(self.model, self.encoder) if args.mode == "full" else None
         )
@@ -139,37 +148,56 @@ class Continuation(train.Run):
             encoder = learn.Encoder(self.encoder.tower, pixels)
         else:
             language, encoder = self.base, self.encoder
-        results = self.review.evaluate(step, encoder, language, heads)
+        identity = self.identity
+        if self.args.score_size:
+            identity = dict(identity, score_size=self.args.score_size)
         if not step:
             baseline = files.read_json(
                 self.args.audit.parent, self.args.audit.name
             )
-            retention.verify(results, baseline)
-        self._record("retention", step, identity=self.identity, scores=results)
+            results = self.review.baseline(self.original, heads, baseline)
+        else:
+            results = self.review.evaluate(step, encoder, language, heads)
+        self._record("retention", step, identity=identity, scores=results)
         if self.args.evaluate_only and step:
             captures = self.review.captures
             checks = choices.compare(captures[0], captures[step])
-            if self.args.operation_reference:
-                reference = self.args.operation_reference
+            link = {
+                "snapshot": json_io.digest_file(
+                    self.args.resume / "manifest.json"
+                ),
+                "evaluation": json_io.digest(results),
+            }
+            extra = {}
+            reference = self.args.operation_reference
+            if reference:
+                extra["reference_manifest"] = json_io.digest_file(
+                    reference / "manifest.json"
+                )
                 matrix = persist.operation_head(reference, self.identity)
                 checks["updated_with_reference_head"] = captures[step].score(
                     matrix
                 )
-                checks["reference_manifest"] = json_io.digest_file(
-                    reference / "manifest.json"
-                )
+            ranks = {
+                name: entry.pop("retrieval") for name, entry in checks.items()
+            }
             self._record(
                 "choices",
                 step,
-                snapshot=json_io.digest_file(
-                    self.args.resume / "manifest.json"
-                ),
-                evaluation=json_io.digest(results),
-                comparisons=checks,
+                **link,
+                comparisons=checks | extra,
                 targets={
                     "parent": captures[0].targets,
                     "updated": captures[step].targets,
                 },
+            )
+            self._record("keyboard", step, **link, comparisons=ranks | extra)
+            self._record(
+                "clicks",
+                step,
+                **link,
+                parent=captures[0].ranked_clicks(),
+                updated=captures[step].ranked_clicks(),
             )
         stats = jax.devices()[0].memory_stats() or {}
         print(
@@ -206,6 +234,10 @@ def main() -> None:
     parser.add_argument("--rate", type=float, default=1e-5)
     parser.add_argument("--backbone-rate", type=float, default=1e-6)
     parser.add_argument("--seed", type=int, default=402)
+    for flag in ("--size", "--score-size"):
+        parser.add_argument(
+            flag, type=int, nargs=2, metavar=("WIDTH", "HEIGHT")
+        )
     args = parser.parse_args()
     if args.operation_reference and not args.evaluate_only:
         parser.error("Use --operation-reference only with --evaluate-only")

@@ -31,11 +31,8 @@ def observation(
     visible, _, _ = batch.window(tokens.ids, recipe.length)
     ids = np.zeros((1, recipe.length), np.int32)
     ids[0, : len(visible)] = visible
-    size = (recipe.width, recipe.height)
-    if image.width < image.height:
-        size = (recipe.height, recipe.width)
     return {
-        "pixels": images.resize(image, size)[None],
+        "pixels": images.canvas(image, recipe.size)[None],
         "ids": ids,
         "lengths": np.array([len(visible)], np.int32),
     }
@@ -58,6 +55,22 @@ class Predictor:
             self.learner.predict(self.params, self.base, encoded)
         )
         return result
+
+
+def reprompt(
+    engine: Predictor, encoded: types.DeviceBatch, tokens: types.HostBatch
+) -> types.HostBatch:
+    """Replace only the prompt while keeping the projected pixels."""
+    inputs = {
+        "grid": encoded["grid"],
+        "images": encoded["images"],
+        "ids": jax.device_put(tokens["ids"]),
+        "lengths": jax.device_put(tokens["lengths"]),
+    }
+    result: types.HostBatch = jax.device_get(
+        engine.learner.predict(engine.params, engine.base, inputs)
+    )
+    return result
 
 
 def load(model: Path, snapshot: Path) -> Predictor:

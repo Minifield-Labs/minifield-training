@@ -38,9 +38,15 @@ checkpoint to score all 4 validation files. Each stage has its own
 [report](metrics.md). Different stages can reuse validation rows.
 
 See [the second pass](continuation.md) for matched LoRA and full-weight
-training, checkpoint selection and retention measurements. The
+training, checkpoint selection and retention measurements.
+[Compare input sizes](continuation.md#compare-input-sizes) to separate
+the effect of more pixels at prediction time from training at that size.
+[Measure plan sensitivity](continuation.md#measure-plan-sensitivity) by
+removing a plan or replacing it with one of equal token length. The
 [operation check](continuation.md#isolate-operation-errors) tests which
 errors persist after exchanging the two operation heads.
+[Rank proposed clicks](continuation.md#rank-proposed-clicks) by the existing
+operation and patch scores at fixed call limits.
 
 ## Predict one decision
 
@@ -102,7 +108,9 @@ It evaluates the final model on all published validation rows.
 
 Use the [native D1 comparison](baseline.md) to check projected features
 and score the original box API on the same grounding queries.
-[Check ScreenSpot-v2](screenspot.md) for independent grounding results.
+[Check ScreenSpot-v2](screenspot.md) with the same evaluator for the native
+box interface and trained pointer. The CPU reference runs independently
+of the training optimizer.
 [Compare each stage checkpoint](metrics.md#compare-checkpoints) on all
 validation splits to measure how much earlier skills change.
 [Verify the final checkpoint](metrics.md#verify-the-restore-and-compare-the-original-d1)
