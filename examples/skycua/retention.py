@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from examples.skycua import audit
+from examples.skycua import choices
 from examples.skycua import compare
 from examples.skycua import learn
 from examples.skycua import metrics
@@ -89,6 +90,7 @@ class Review:
         self.run = run
         self.learner = learner
         self.parent: dict[tuple[str, int], Decisions] = {}
+        self.captures: dict[int, choices.Capture] = {}
         self.classify = jax.jit(self._classify)
 
     def _classify(
@@ -98,10 +100,11 @@ class Review:
         inputs: types.DeviceBatch,
     ) -> types.DeviceBatch:
         scores = self.learner.scores(policy, language, inputs)
-        return {
-            **objective.decode(scores, inputs["grid"]),
-            "logp": jax.nn.log_softmax(scores["action"]),
-        }
+        result = objective.decode(scores, inputs["grid"])
+        result["logp"] = jax.nn.log_softmax(scores["action"])
+        if self.run.args.evaluate_only:
+            result["slot"] = scores["slot"]
+        return result
 
     def stage(
         self,
@@ -109,6 +112,7 @@ class Review:
         encoder: learn.Encoder,
         language: types.Parameters,
         policy: types.Parameters,
+        capture: choices.Capture | None = None,
     ) -> dict[str, dict[str, object]]:
         """Score the whole split. Keep Act and Find groups separate."""
         batches = schedule.batches(
@@ -129,6 +133,8 @@ class Review:
                     raise FloatingPointError("Invalid operation distribution")
                 groups = audit.slices(step)
                 hits = reports["all"].update(predictions, host)
+                if capture is not None and "task" in groups:
+                    capture.add(predictions, host, groups["task"], hits)
                 point = np.where(
                     host["point"] >= 0, predictions["point"], -1.0
                 ).astype(np.float32)
@@ -170,7 +176,11 @@ class Review:
         """Measure each checkpoint against the same initial decisions."""
         results: dict[str, object] = {}
         for phase in records.STAGES:
-            splits = self.stage(phase, encoder, language, policy)
+            capture = None
+            if self.run.args.evaluate_only and phase == "action":
+                capture = choices.Capture(policy["action"])
+                self.captures[step] = capture
+            splits = self.stage(phase, encoder, language, policy, capture)
             results[phase] = splits
             name = "task" if "task" in splits else "all"
             group = splits[name]

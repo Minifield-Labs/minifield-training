@@ -181,6 +181,7 @@ def forward(
     }
     return {
         **scores,
+        "slot": slot,
         "patch": _pointer(project("pointer"), keys),
         "geometry": project("geometry", local).astype(jnp.float32),
         "span": jnp.where(live, spans, -1e4),

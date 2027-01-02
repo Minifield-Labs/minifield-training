@@ -81,3 +81,35 @@ These scores measure single decisions on the SkyCUA validation splits.
 
 [Retest the native box interface](baseline.md#test-retention-with-the-original-box-head)
 to check for changes with the SkyCUA heads removed.
+
+## Isolate operation errors
+
+Use `--evaluate-only --resume "$CHECKPOINT"` with the original output
+directory. The evaluation checks the original scores before it writes
+`choices-XXXXXXXX.json`. The report covers only Act rows on the action
+split. With `--gcs` it also verifies a private copy.
+
+At each restore, capture the final features from the parent and the
+updated policy. Apply both operation matrices to each set of features.
+The original combinations must reproduce the operation and complete
+decision for every row. Exchanging matrices leaves all point, key and
+argument predictions with the model that produced the features.
+
+The report shows per-operation counts, false positives and the full
+distribution of selected operations. Top two counts use vocabulary order
+to break ties. Average precision ranks all Act rows by the log probability
+of each operation and treats tied scores as one threshold.
+`raw_ap` uses the score before softmax. `equal_norm_ap` rescales the
+logits to a common mean row norm before softmax. Both checks measure
+ranking only. Neither changes the selected operation.
+
+Supply the correct operation after prediction to test the other outputs
+in isolation. `locations` counts rows that meet all required spatial tests.
+Rows without location labels pass this test. `other_fields` also requires
+all supplied arguments and a supported target. `complete` requires the
+predicted operation too.
+
+A successful exchange shows which combination recovers a skill on this
+split. The weights and features can adapt together. A failed exchange
+alone cannot establish that the model lost the skill. The report saves
+aggregate counts and scores. Features and labels stay in memory only.

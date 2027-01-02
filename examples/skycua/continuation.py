@@ -8,6 +8,7 @@ import random
 import jax
 import jax.numpy as jnp
 
+from examples.skycua import choices
 from examples.skycua import full
 from examples.skycua import learn
 from examples.skycua import persist
@@ -144,25 +145,18 @@ class Continuation(train.Run):
                 self.args.audit.parent, self.args.audit.name
             )
             retention.verify(results, baseline)
-        report = {
-            "step": step,
-            "commit": self.commit,
-            "identity": self.identity,
-            "scores": results,
-        }
-        path = self.out / f"retention-{step:08d}.json"
-        if path.exists():
-            previous = files.read_json(self.out, path.name)
-            if previous["scores"] != results or json_io.digest(
-                previous["identity"]
-            ) != json_io.digest(self.identity):
-                raise ValueError(
-                    "Restored scores or experiment identity differ"
-                )
-        else:
-            files.write_json(path, report)
-        if self.args.gcs:
-            persist.upload_report(path, self.args.gcs)
+        self._record("retention", step, identity=self.identity, scores=results)
+        if self.args.evaluate_only and step:
+            captures = self.review.captures
+            self._record(
+                "choices",
+                step,
+                snapshot=json_io.digest_file(
+                    self.args.resume / "manifest.json"
+                ),
+                evaluation=json_io.digest(results),
+                comparisons=choices.compare(captures[0], captures[step]),
+            )
         stats = jax.devices()[0].memory_stats() or {}
         print(
             "REVIEWED",
@@ -172,6 +166,20 @@ class Continuation(train.Run):
             stats.get("peak_bytes_in_use"),
             flush=True,
         )
+
+    def _record(self, name: str, step: int, **fields: object) -> None:
+        """Keep the first revision and require exact replay of its results."""
+        path = self.out / f"{name}-{step:08d}.json"
+        report = {"step": step, **fields}
+        if path.exists():
+            previous = files.read_json(self.out, path.name)
+            previous.pop("commit")
+            if json_io.digest(previous) != json_io.digest(report):
+                raise ValueError(f"Restored {name} scores or identity differ")
+        else:
+            files.write_json(path, {"commit": self.commit, **report})
+        if self.args.gcs:
+            persist.upload_report(path, self.args.gcs)
 
 
 def main() -> None:

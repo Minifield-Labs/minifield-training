@@ -38,7 +38,9 @@ checkpoint to score all 4 validation files. Each stage has its own
 [report](metrics.md). Different stages can reuse validation rows.
 
 See [the second pass](continuation.md) for matched LoRA and full-weight
-training, checkpoint selection and retention measurements.
+training, checkpoint selection and retention measurements. The
+[operation check](continuation.md#isolate-operation-errors) tests which
+errors persist after exchanging the two operation heads.
 
 ## Predict one decision
 

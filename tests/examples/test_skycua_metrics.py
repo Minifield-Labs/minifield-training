@@ -2,11 +2,14 @@
 
 import json
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from examples.skycua import choices
 from examples.skycua import metrics
 from examples.skycua import records
+from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 
@@ -123,3 +126,60 @@ def test_replayable_targets() -> None:
     assert scores["recorded_action"] == 3 / 5
     assert scores["supported_accuracy"] == 1.0
     assert scores["supported_accuracy_support"] == 3
+
+
+def test_operation_swap() -> None:
+    """Check tied ranks and separate operation hits from target hits."""
+    gold = _labels(
+        "right_click", "click", "right_click", "click", "right_click"
+    )
+    gold["valid"][-1] = False
+    gold["point"][:] = 0.5
+    tasks = np.array([True, True, True, False, True])
+    logits = np.full((len(records.ACTIONS), 2), -0.25, np.float32)
+    logits[0] = [1, 2]
+    logits[2] = [2, 1]
+
+    def capture(reverse: bool) -> choices.Capture:
+        weights = jnp.asarray(logits[:, ::-1] if reverse else logits)
+        data = choices.Capture(weights)
+        guess = _labels("right_click", "click", "click", "click", "right_click")
+        guess["point"][:] = 0.5
+        guess["point"][0] = 0.9
+        guess["slot"] = np.array(
+            [[1, 0], [0, 1], [0, 1], [1, 0], [0, 1]], np.float32
+        )
+        if reverse:
+            guess["action"][:3] = [0, 2, 2]
+        data.add(
+            guess,
+            gold,
+            tasks,
+            np.array([False, not reverse, reverse, False, False]),
+        )
+        return data
+
+    original, updated = capture(False), capture(True)
+    result = choices.compare(original, updated)
+    assert result["parent"] == result["updated_with_parent_head"]
+    assert result["updated"] == result["parent_with_updated_head"]
+    parent = json_io.object_map(result["parent"])
+    assert (parent["rows"], parent["operations"], parent["complete"]) == (
+        3,
+        2,
+        1,
+    )
+    classes = json_io.object_map(parent["classes"])
+    right = json_io.object_map(classes["right_click"])
+    for field in ("average_precision", "raw_ap", "equal_norm_ap"):
+        assert right[field] == pytest.approx(5 / 6)
+    assert right["predictions"] == {"click": 1, "right_click": 1}
+    assert (right["top_two"], right["locations"], right["complete"]) == (
+        2,
+        1,
+        0,
+    )
+    assert json_io.object_map(classes["click"])["false_positives"] == 1
+    original.checks[0][1, 0] = 0
+    with pytest.raises(ValueError, match="replay"):
+        choices.compare(original, updated)
