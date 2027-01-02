@@ -144,6 +144,11 @@ def _load(
     return examples
 
 
+def grounding_validation(root: Path) -> list[records.Record]:
+    """Read the published grounding split without loading training data."""
+    return _load(root, "grounding", "validation", _Holdout())
+
+
 def read(root: Path) -> Corpus:
     """Read each label file once and print its aggregate admission report."""
     held = _Holdout()

@@ -41,17 +41,8 @@ class Report:
 
     def update(self, pred: types.HostBatch, labels: types.HostBatch) -> None:
         """Score one batch of decoded decisions, skipping padding and masks."""
+        self.update_grounding(pred, labels)
         valid = labels["valid"] > 0
-        action = labels["action"].astype(np.intp, copy=False)
-        active = valid & (action >= 0)
-        correct = pred["action"] == action
-        np.add.at(self._targets, action[active], 1)
-        np.add.at(self._correct, action[active & correct], 1)
-        self._add("action_accuracy", correct[active])
-        absent = pred["action"] == _ABSENT
-        self._add("absent_precision", correct[active & absent])
-        self._add("absent_recall", correct[active & (action == _ABSENT)])
-
         for name in ("key", "direction", "amount", "handoff", "flags"):
             mask = valid[:, None] if name == "flags" else valid
             selected = mask & (labels[name] >= 0)
@@ -65,6 +56,21 @@ class Report:
         copy = valid & (labels["span"] >= 0).all(axis=1)
         match = (pred["span"] == labels["span"]).all(axis=1)
         self._add("span_accuracy", match[copy])
+
+    def update_grounding(
+        self, pred: types.HostBatch, labels: types.HostBatch
+    ) -> None:
+        """Score only operations and geometry for a box-only comparator."""
+        valid = labels["valid"] > 0
+        action = labels["action"].astype(np.intp, copy=False)
+        active = valid & (action >= 0)
+        correct = pred["action"] == action
+        np.add.at(self._targets, action[active], 1)
+        np.add.at(self._correct, action[active & correct], 1)
+        self._add("action_accuracy", correct[active])
+        absent = pred["action"] == _ABSENT
+        self._add("absent_precision", correct[active & absent])
+        self._add("absent_recall", correct[active & (action == _ABSENT)])
 
         def spatial(
             name: str, hits: NDArray[np.bool_], mask: NDArray[np.bool_]
@@ -81,14 +87,17 @@ class Report:
         hit = close("point")
         spatial("point_within_03", hit, points)
         drag = points & (action == _DRAG) & (labels["end"] >= 0).all(axis=1)
-        spatial("drag_both_within_03", hit & close("end"), drag)
+        if drag.any():
+            spatial("drag_both_within_03", hit & close("end"), drag)
         box = labels["box"].astype(np.float32, copy=False)
         boxed = active & (box >= 0).all(axis=1)
         point = pred["point"]
         inside = ((point >= box[:, :2]) & (point <= box[:, 2:])).all(axis=1)
         spatial("point_in_box", np.asarray(inside, np.bool_), boxed)
         guess = pred["box"].astype(np.float32, copy=False)
-        self._add("box_iou", _iou(guess[boxed], box[boxed]))
+        overlap = _iou(guess[boxed], box[boxed])
+        self._add("box_iou", overlap)
+        self._add("action_box_iou", overlap * correct[boxed])
 
     def result(self) -> dict[str, float | int]:
         """Return stage scores, averaging recall over observed actions."""

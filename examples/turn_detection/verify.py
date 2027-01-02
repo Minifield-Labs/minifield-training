@@ -2,7 +2,6 @@
 
 import argparse
 import dataclasses
-import hashlib
 import importlib.metadata
 import json
 import os
@@ -27,21 +26,12 @@ from minifield_training.strategies import pretrained as loading
 
 def stage_reference(model: Path, destination: Path) -> None:
     """Admit exactly the pinned code and config before enabling custom code."""
-    destination.mkdir()
-    digests = {}
-    for path in model.iterdir():
-        if path.suffix in (".py", ".json", ".jinja"):
-            content = files.contained_file(model, path.name).read_bytes()
-            digests[path.name] = hashlib.sha256(content).hexdigest()
-            (destination / path.name).write_bytes(content)
-    digest = json_io.digest(digests)
-    if digest != pretrained.REFERENCE_METADATA_SHA256:
-        raise ValueError("Unverified reference code or configuration")
-    name = "model.safetensors"
-    weights = files.verify(
-        model, [files.FileEntry(name, pretrained.BASE.weights_sha256)]
-    )[name]
-    (destination / name).symlink_to(weights.resolve())
+    loading.stage_reference(
+        model,
+        destination,
+        pretrained.BASE,
+        pretrained.REFERENCE_METADATA_SHA256,
+    )
 
 
 def _reference(model: Path, output: Path) -> None:

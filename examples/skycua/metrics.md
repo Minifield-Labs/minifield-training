@@ -17,6 +17,7 @@ nothing. A score with 0 support returns 0.
 | `absent_precision`, `absent_recall` | Predicted and true `absent` rows respectively. Both operations are `absent`. |
 | `point_in_box` | Labeled boxes. The predicted point lies inside or on the edges. |
 | `box_iou` | Labeled boxes. Mean intersection area divided by union area per row. |
+| `action_box_iou` | Same denominator, assigning zero overlap for the wrong operation. |
 | `point_within_03` | Labeled points. Euclidean distance in normalized x and y is at most 0.03. |
 | `drag_both_within_03` | Drags with both endpoints. Each endpoint meets the same tolerance. |
 | `key_accuracy`, `amount_accuracy`, `direction_accuracy`, `handoff_accuracy` | Supplied labels for each field. Exact match. |

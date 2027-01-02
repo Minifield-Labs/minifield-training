@@ -67,6 +67,9 @@ The trainer checks a seeded 256-row grounding sample after 500 updates.
 It also checks grounding and the current stage at transitions.
 It evaluates the final model on all published validation rows.
 
+Use the [native D1 comparison](baseline.md) to check projected features
+and score the original box API on the same grounding queries.
+
 Sources: [SkyCUA-Data](https://huggingface.co/datasets/Accio-Lab/SkyCUA-Data)
 by Guo et al., [SkyCUA paper](https://arxiv.org/abs/2612.48821) and
 [LiquidAI d1-Omni-2B](https://huggingface.co/LiquidAI/d1-Omni-2B).
