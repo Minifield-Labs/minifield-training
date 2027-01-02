@@ -70,6 +70,11 @@ class Record:
     text: str | None
     flags: tuple[int, int, int]
     handoff: int
+    has_plan: bool = False
+
+
+class InvalidFrame(ValueError):
+    """The current screenshot reference or its dimensions are invalid."""
 
 
 def _frame(row: Mapping[str, object]) -> tuple[str, int, int]:
@@ -90,7 +95,7 @@ def _frame(row: Mapping[str, object]) -> tuple[str, int, int]:
             for n in size
         )
     ):
-        raise ValueError("Invalid current screenshot reference or dimensions")
+        raise InvalidFrame("Invalid current screenshot reference or dimensions")
     return image, size[0], size[1]
 
 
@@ -302,4 +307,5 @@ def parse(stage: str, row: Mapping[str, object]) -> Record:
         text,
         flags,
         handoff,
+        has_plan=bool(plan),
     )

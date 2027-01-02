@@ -57,3 +57,28 @@ be copied. It is 0 for a directly representable action. A recovery example
 still teaches its recorded corrective action. A match to these labels
 measures agreement with that rule. To measure routing quality, evaluate
 actual planner interventions under a separate task protocol.
+
+## Corpus audit
+
+After staging, run the admission check from the training checkout.
+
+```sh
+python -m examples.skycua.corpus --root "$HOME/sky/data"
+```
+
+`corpus.read(root)` reads each pinned label file once. It reserves every
+validation screenshot and the available source and episode ID pairs across
+all 4 stages. If an episode ID is missing, it uses a trajectory ID or
+trajectory name from the same source. Each training row that matches either
+identity is excluded. Counts for screenshot only, episode only and both
+are separate. Historical images never enter the model. A match only in
+historical image references leaves a row eligible. Repeated eligible
+examples stay in the published order.
+
+The loader checks row counts before exclusions. The grounding validation
+split must contain all 1,045 examples. It emits aggregate `CORPUS` records
+with action and label counts for admitted rows, exclusion totals and
+invalid references. A malformed row stops admission after the affected
+file's report. Diagnostics give the first line number for each error
+without showing task content. `UNIQUE_IMAGES` counts distinct current
+screenshots across all stages for each split.
