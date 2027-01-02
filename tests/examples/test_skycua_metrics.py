@@ -169,6 +169,7 @@ def test_operation_swap() -> None:
         guess["slot"] = np.array(
             [[1, 0], [0, 1], [0, 1], [1, 0], [0, 1]], np.float32
         )
+        guess["operation_logits"] = guess["slot"] @ np.asarray(weights).T
         if reverse:
             guess["action"][:3] = [0, 2, 2]
         data.add(
@@ -200,6 +201,13 @@ def test_operation_swap() -> None:
         0,
     )
     assert json_io.object_map(classes["click"])["false_positives"] == 1
+    drift = capture(False)
+    drift.slots[0][0] = [0.49, 0.51]
+    measured = drift.score(drift.head)
+    assert measured["reprojection_flips"] == 1
+    assert measured["operations"] == 2
+    assert measured["complete"] == 1
+    assert drift.score(updated.head)["operations"] == 2
     original.checks[0][1, 0] = 0
     with pytest.raises(ValueError, match="replay"):
         choices.compare(original, updated)

@@ -89,8 +89,14 @@ directory. The evaluation checks the original scores before it writes
 `choices-XXXXXXXX.json`. The head comparison covers only Act rows on the action
 split. With `--gcs` it also verifies a private copy.
 
-At each restore, capture the final features from the parent and the
-updated policy. Apply both operation matrices to each set of features.
+At each restore, capture the final features and operation logits inside
+the prediction batch. Projecting the same features as a larger batch
+can change a close decision. Report the number of changed operations
+in `reprojection_flips` and the maximum absolute logit difference in
+`reprojection_max_error`. For an exchange, compute both projections on
+the same captured features. Add the difference between the swapped and
+original projections to the observed logits. This isolates the change
+in the operation matrix while retaining the original numerical baseline.
 The original combinations must reproduce the operation and complete
 decision for every row. Exchanging matrices leaves all point, key and
 argument predictions with the model that produced the features.

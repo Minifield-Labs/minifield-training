@@ -88,6 +88,7 @@ class Capture:
         default_factory=dict
     )
     slots: list[types.HostArray] = dataclasses.field(default_factory=list)
+    logits: list[types.HostArray] = dataclasses.field(default_factory=list)
     confidence: list[NDArray[np.float32]] = dataclasses.field(
         default_factory=list
     )
@@ -165,6 +166,7 @@ class Capture:
         spatial = metrics.Report().update_grounding(fixed, labels)
         rest = metrics.Report().update(fixed, labels)
         self.slots.append(outputs["slot"][valid])
+        self.logits.append(outputs["operation_logits"][valid])
         self.confidence.append(
             np.asarray(outputs["key_confidence"][valid], np.float32)
         )
@@ -179,7 +181,14 @@ class Capture:
         norms = np.linalg.norm(np.asarray(head), axis=1)
         if not np.isfinite(norms).all() or np.any(norms == 0):
             raise ValueError("Invalid operation matrix norm")
-        scores = linear.full_linear(slots, head).astype(jnp.float32)
+        original = jnp.asarray(np.concatenate(self.logits), jnp.float32)
+        replay = linear.full_linear(slots, self.head).astype(jnp.float32)
+        if original.shape != replay.shape or not np.isfinite(replay).all():
+            raise ValueError("Invalid operation replay")
+        scores = original
+        if head is not self.head:
+            swapped = linear.full_linear(slots, head).astype(jnp.float32)
+            scores = original + (swapped - replay)
         raw = np.asarray(scores)
         logp = np.asarray(jax.nn.log_softmax(scores))
         equal = np.asarray(jax.nn.log_softmax(scores * (norms.mean() / norms)))
@@ -219,6 +228,12 @@ class Capture:
             }
         return {
             "rows": int(expected.size),
+            "reprojection_flips": int(
+                np.count_nonzero(np.asarray(replay).argmax(axis=1) != chosen)
+            ),
+            "reprojection_max_error": float(
+                jnp.max(jnp.abs(original - replay))
+            ),
             "operations": int(hit.sum()),
             "complete": int(success.sum()),
             "classes": classes,
