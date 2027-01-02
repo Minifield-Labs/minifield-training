@@ -154,14 +154,27 @@ def _transport_hash(path: Path) -> str:
     return base64.b64encode(digest.digest()).decode("ascii")
 
 
-def publish(directory: Path, destination: str) -> None:
-    """Retry an immutable local step without overwriting an earlier snapshot."""
+def _validate(destination: str) -> None:
     if (
         not destination.startswith("gs://")
         or not destination[5:].split("/")[0]
         or any(char in destination for char in "*?[]#")
     ):
         raise ValueError("Expected a Cloud Storage prefix")
+
+
+def upload_report(path: Path, destination: str) -> None:
+    """Store one immutable run record and verify the remote bytes."""
+    _validate(destination)
+    target = destination.rstrip("/") + "/" + path.name
+    _gcloud("cp", "--no-clobber", str(path), target)
+    if _gcloud("cat", target) != path.read_bytes():
+        raise FileExistsError(f"Cloud checkpoint manifest mismatch: {target}")
+
+
+def publish(directory: Path, destination: str) -> None:
+    """Retry an immutable local step without overwriting an earlier snapshot."""
+    _validate(destination)
     _inspect(directory)
     prefix = destination.rstrip("/") + f"/{directory.name}/"
     paths = [directory / _PARAMS, directory / _OPT]
@@ -182,7 +195,4 @@ def publish(directory: Path, destination: str) -> None:
     local = {p.name: (p.stat().st_size, _transport_hash(p)) for p in paths}
     if remote != local:
         raise FileExistsError(f"Cloud checkpoint content mismatch: {prefix}")
-    manifest = directory / _MANIFEST
-    _gcloud("cp", "--no-clobber", str(manifest), prefix + _MANIFEST)
-    if _gcloud("cat", prefix + _MANIFEST) != manifest.read_bytes():
-        raise FileExistsError(f"Cloud checkpoint manifest mismatch: {prefix}")
+    upload_report(directory / _MANIFEST, prefix)

@@ -98,6 +98,13 @@ def test_open_app_requires_whole_tokens() -> None:
     np.testing.assert_array_equal(result["handoff"], [0, 1])
 
 
+def test_copy_ignores_metadata() -> None:
+    """Copy from a task or plan even when the header says the same thing."""
+    row = dataclasses.replace(_row("a b a", "a"), copy_ranges=((2, 5),))
+    result = batch.pack([row], _tokenizer(), 4)
+    np.testing.assert_array_equal(result["span"], [[2, 2]])
+
+
 def test_repeated_byte_offsets() -> None:
     """Every UTF-8 token of a selected character must survive the cut."""
     alphabet = pre_tokenizers.ByteLevel.alphabet()

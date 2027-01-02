@@ -71,6 +71,7 @@ class Record:
     flags: tuple[int, int, int]
     handoff: int
     has_plan: bool = False
+    copy_ranges: tuple[tuple[int, int], ...] = ()
 
 
 class InvalidFrame(ValueError):
@@ -143,7 +144,7 @@ def _plan(row: Mapping[str, object], events: list[dict[str, object]]) -> str:
             continue
         body = raw.partition("</think>")[0].strip().removeprefix("<think>")
         body = body.strip()
-        if "<" in body or ">" in body:
+        if "<" in body:
             return ""
         if selected == i and row.get("plan_origin") in ("template", "azure"):
             return body[:320] if "\n" not in body else ""
@@ -183,7 +184,7 @@ def _previous(event: Mapping[str, object]) -> str:
 
 
 def _context(
-    row: Mapping[str, object], grounding: bool, plans: bool
+    row: Mapping[str, object], grounding: bool, plans: bool, orientation: str
 ) -> tuple[str, str, str]:
     task, platform = row.get("instruction"), row.get("platform")
     history = row.get("history", [])
@@ -195,7 +196,7 @@ def _context(
     ):
         raise ValueError("Invalid task, platform or history")
     mode = "Find" if grounding else "Act"
-    lines = [f"{mode} ({platform}): {task}"]
+    lines = [f"{mode} ({platform}, {orientation}): {task}"]
     events = [json_io.object_map(item) for item in history]
     previous = list(filter(None, map(_previous, events[-3:])))
     if previous:
@@ -239,8 +240,9 @@ def parse(stage: str, row: Mapping[str, object]) -> Record:
     ):
         raise ValueError("Unexpected stage or coordinate space")
     image, width, height = _frame(row)
+    orientation = "portrait" if width < height else "landscape"
     prompt, task, plan = _context(
-        row, grounding, stage in ("handoff", "collaboration")
+        row, grounding, stage in ("handoff", "collaboration"), orientation
     )
     action = json_io.object_map(row.get("action"))
     kind = action.get("kind")
@@ -279,7 +281,12 @@ def parse(stage: str, row: Mapping[str, object]) -> Record:
         clear, select, enter = (_flag(action.get(field)) for field in FLAGS)
         flags = (clear, select, enter)
     text = None
+    ranges: tuple[tuple[int, int], ...] = ()
     if kind in _PAYLOAD:
+        start = prompt.index(": ") + 2
+        ranges = ((start, start + len(task)),)
+        if plan:
+            ranges += ((len(prompt) - len(plan), len(prompt)),)
         payload = action.get(_PAYLOAD[kind])
         if (
             isinstance(payload, str)
@@ -308,4 +315,5 @@ def parse(stage: str, row: Mapping[str, object]) -> Record:
         flags,
         handoff,
         has_plan=bool(plan),
+        copy_ranges=ranges,
     )

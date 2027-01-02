@@ -298,33 +298,18 @@ def _scan(
     return hidden
 
 
-def logits(
+def states(
     cfg: Config,
     base: Mapping[str, jax.Array],
     adapters: Mapping[str, jax.Array],
     embeddings: jax.Array,
-    slots: jax.Array,
-    choices: jax.Array,
     *,
+    slots: jax.Array | None = None,
     alpha: float = 64.0,
 ) -> jax.Array:
-    """Score selected vocabulary rows at causal slots in a right-padded batch.
-
-    Supply one sequence per row. The caller checks that each [batch, slots]
-    index addresses a valid position in [batch, time, hidden] and masks any
-    dummy slots in the loss. The result is [batch, slots, choices] in FP32.
-    Use an empty adapter mapping to score the original causal backbone.
-    """
+    """Return normalized causal features for all positions or selected slots."""
     if embeddings.ndim != 3 or embeddings.shape[-1] != cfg.hidden:
         raise ValueError("Expected [batch, time, hidden] embeddings")
-    if (
-        slots.ndim != 2
-        or slots.shape[0] != embeddings.shape[0]
-        or choices.ndim != 1
-    ):
-        raise ValueError(
-            "Expected [batch, slots] positions and [codes] choices"
-        )
     hidden = embeddings
     remat = jax.checkpoint(  # type: ignore[attr-defined]
         _block, static_argnums=(3, 4)
@@ -344,9 +329,40 @@ def logits(
             kind,
             alpha,
         )
-    selected = hidden[jnp.arange(hidden.shape[0])[:, None], slots]
-    normalized = normalization.rms_norm(
-        selected, base[_PREFIX + "embedding_norm.weight"], _EPS
+    if slots is not None:
+        hidden = hidden[jnp.arange(hidden.shape[0])[:, None], slots]
+    return normalization.rms_norm(
+        hidden, base[_PREFIX + "embedding_norm.weight"], _EPS
+    )
+
+
+def logits(
+    cfg: Config,
+    base: Mapping[str, jax.Array],
+    adapters: Mapping[str, jax.Array],
+    embeddings: jax.Array,
+    slots: jax.Array,
+    choices: jax.Array,
+    *,
+    alpha: float = 64.0,
+) -> jax.Array:
+    """Score selected vocabulary rows at causal slots in a right-padded batch.
+
+    Supply one sequence per row. The caller checks that each [batch, slots]
+    index addresses a valid position in [batch, time, hidden] and masks any
+    dummy slots in the loss. The result is [batch, slots, choices] in FP32.
+    Use an empty adapter mapping to score the original causal backbone.
+    """
+    if (
+        slots.ndim != 2
+        or slots.shape[0] != embeddings.shape[0]
+        or choices.ndim != 1
+    ):
+        raise ValueError(
+            "Expected [batch, slots] positions and [codes] choices"
+        )
+    normalized = states(
+        cfg, base, adapters, embeddings, slots=slots, alpha=alpha
     )
     return linear.full_linear(
         normalized.astype(jnp.float32), embed(base, choices)

@@ -11,6 +11,10 @@ qualification and performance evidence are still pending.
 The executable dependency policy is [architecture.toml](../../../architecture.toml).
 Document each added public contract, consumer, example, and test here.
 
+`types.HostBatch` accepts int32 and float32 arrays, uint8 pixels and
+boolean masks. The [SkyCUA loader](../../../examples/skycua/loader.md)
+and `tests/examples/test_skycua_loader.py` cover the image and mask paths.
+
 `quantization.codes` returns a matrix's U8 codebook indices and F16 group
 scales, and `quantization.decode` turns them back into FP32; the fake
 quantizer is exactly `decode(codes(w))`. Codes use the runtime's

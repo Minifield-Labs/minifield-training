@@ -71,7 +71,7 @@ def test_past_plan_only() -> None:
     )
     typed = records.parse("collaboration", row)
     assert typed.prompt == (
-        "Act (desktop): Show the documents\n"
+        "Act (desktop, landscape): Show the documents\n"
         "Previous: click 12 21 / type\n[screen_unchanged]\n"
         "Plan: Choose April / Check the list"
     )

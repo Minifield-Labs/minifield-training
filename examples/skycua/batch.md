@@ -32,7 +32,7 @@ Coordinates use float32. All other arrays use int32. A value of -1 masks
 that target.
 
 For `type` and `open_app`, packing matches the exact payload against the
-original prompt using character offsets. It trims whitespace at token
+instruction and plan using character offsets. It trims whitespace at token
 edges and keeps all byte tokens for each character. The first complete
 match within either retained segment wins. A match crossing a cut, splitting
 a token or missing from the prompt leaves the span masked and sets

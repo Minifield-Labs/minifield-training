@@ -111,8 +111,14 @@ shapes to `strategies.pretrained.load_frozen` to skip unrelated towers.
 tensors contain 1,728,801,536 parameters. The default adapter updates the 13
 convolution input/output pairs and 11 sets of Q/K/V/O projections,
 adding 9,797,632 parameters at rank 32. The tied embedding and per-head
-gates stay fixed. Supply a separate adapter mapping only for the turn
-task. Other tasks can still use the original weights.
+gates stay fixed. Use separate adapters per task.
+
+`text.states(cfg, base, adapters, embeddings, slots=None)` returns the
+normalized causal features for every position. Supply `[batch, count]`
+indices to select states before the final normalization. `text.logits`
+uses the selected form. The [SkyCUA policy](../../../examples/skycua/README.md)
+reads image patches, prompt tokens and the final assistant slot together.
+`tests/examples/test_skycua_policy.py` checks its gradients and padding.
 
 `text.init_lora(cfg, key, rank, placement="all")` accepts `"attention"`
 for Q/K/V/O across full and sliding attention or `"conv"` for convolution

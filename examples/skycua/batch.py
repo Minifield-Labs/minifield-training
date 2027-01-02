@@ -27,6 +27,11 @@ def _copy_span(
     start = row.prompt.find(row.text)
     while start >= 0:
         bounds = [start, start + len(row.text)]
+        if row.copy_ranges and not any(
+            lo <= start and bounds[1] <= hi for lo, hi in row.copy_ranges
+        ):
+            start = row.prompt.find(row.text, start + 1)
+            continue
         with contextlib.suppress(ValueError):
             first, stop = fields.aligned_span(source, bounds, row.prompt)
             if not dropped or stop <= head:

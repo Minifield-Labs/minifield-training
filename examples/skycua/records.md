@@ -11,7 +11,7 @@ loader retrieves that image using its digest. The original `width` and
 `height` describe the image before resizing. The model receives the pixels
 and `prompt`. It never receives the image ID as text.
 
-The prompt contains the task mode, platform, user instruction and up to
+The prompt contains the task mode, platform, orientation, instruction and up to
 3 prior canonical actions. The previous action can supply a page-change,
 unchanged-screen or error signal. Typed history omits the payload. Native
 calls that lack a canonical action are omitted.
