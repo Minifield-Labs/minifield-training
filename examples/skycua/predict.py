@@ -41,10 +41,27 @@ def observation(
     }
 
 
-def predict(
-    model: Path, snapshot: Path, image: Image.Image, prompt: str
-) -> dict[str, object]:
-    """Return all parallel head values from one label-free forward pass."""
+@dataclasses.dataclass(frozen=True)
+class Predictor:
+    """Reuse one verified checkpoint across observations of either shape."""
+
+    tokenizer: Tokenizer
+    encoder: learn.Encoder
+    learner: learn.Learner
+    params: types.Parameters
+    base: types.Parameters
+
+    def __call__(self, inputs: types.HostBatch) -> types.HostBatch:
+        """Apply all heads to prepared observations."""
+        encoded = self.encoder(inputs)
+        result: types.HostBatch = jax.device_get(
+            self.learner.predict(self.params, self.base, encoded)
+        )
+        return result
+
+
+def load(model: Path, snapshot: Path) -> Predictor:
+    """Load model weights and verify every required tensor and layout."""
     identity, weights = persist.adapter(snapshot)
     masters, params = policy.split(weights)
     if identity["version"] != 1 or identity["base"] != pretrained.BASE.revision:
@@ -75,9 +92,19 @@ def predict(
     ):
         raise ValueError("Tokenizer layout differs from training")
     learner = learn.Learner(cfg, frame, recipe, identity["steps"])
-    inputs = observation(image, prompt, tokenizer, recipe)
-    encoded = learn.Encoder(tower, pixels)(inputs)
-    pred = jax.device_get(learner.predict(params, base, encoded))
+    return Predictor(
+        tokenizer, learn.Encoder(tower, pixels), learner, params, base
+    )
+
+
+def predict(
+    model: Path, snapshot: Path, image: Image.Image, prompt: str
+) -> dict[str, object]:
+    """Return all parallel head values from one label-free forward pass."""
+    engine = load(model, snapshot)
+    pred = engine(
+        observation(image, prompt, engine.tokenizer, engine.learner.recipe)
+    )
     result: dict[str, object] = {
         name: value[0].tolist() for name, value in pred.items()
     }
