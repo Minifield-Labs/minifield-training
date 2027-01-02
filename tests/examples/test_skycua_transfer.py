@@ -2,10 +2,48 @@
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+from examples.skycua import decisions
 from examples.skycua import transfer
 from minifield_training.models.d1_omni import text
 from minifield_training.models.d1_omni import vision
+
+
+def test_native_decisions() -> None:
+    """Measure a lost binary answer and an ordinal decision by label."""
+    row = {
+        "state": "The switch is on.",
+        "labels": ["no", "yes"],
+        "expected": "yes",
+        "question": {"type": "noul"},
+    }
+    assert decisions.request(row) == (
+        "The switch is on.",
+        {"item": {"type": "noul"}},
+    )
+    yes = decisions.score(row, {"type": "noul", "noul": 0.75})
+    no = decisions.score(row, {"type": "noul", "noul": 0.25})
+    assert yes["correct"] and not no["correct"]
+    reference = {"revision": decisions.REVISION, "tiers": {"easy": [yes]}}
+    assert decisions.changes({"easy": [no]}, reference)["easy"] == {
+        "gained": 0,
+        "lost": 1,
+        "flips": 1,
+        "mean_total_variation": 0.5,
+    }
+    ordinal = {
+        "question": {"type": "score"},
+        "labels": ["0", "1", "2"],
+        "expected": 2,
+    }
+    result = decisions.score(
+        ordinal,
+        {"type": "score", "probabilities": {"2": 0.7, "0": 0.1, "1": 0.2}},
+    )
+    assert result["correct"] and result["prediction"] == 2
+    with pytest.raises(ValueError, match="probabilities"):
+        decisions.score(row, {"type": "noul", "noul": np.nan})
 
 
 def test_release_layout_and_residual() -> None:

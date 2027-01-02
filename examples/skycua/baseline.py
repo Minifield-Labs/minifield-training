@@ -15,6 +15,7 @@ from tokenizers import Tokenizer  # type: ignore[import-untyped]
 from examples.skycua import batch
 from examples.skycua import compare
 from examples.skycua import corpus
+from examples.skycua import decisions
 from examples.skycua import images
 from examples.skycua import metrics
 from examples.skycua import parity
@@ -154,6 +155,7 @@ def run(
     snapshot: Path | None = None,
     detach: bool = False,
     versus: Path | None = None,
+    text_tasks: bool = False,
 ) -> None:
     """Use only the verified offline directory for the released Python code."""
     if (
@@ -204,7 +206,12 @@ def run(
             }
             report["transfer"] = transfer.install(weights, snapshot, detach)
             print("TRANSFER", json_io.canonical(report["transfer"]), flush=True)
-        if not check_only:
+        if text_tasks:
+            with torch.inference_mode():
+                report["decisions"] = decisions.evaluate(
+                    model, root / "decisions", size, versus
+                )
+        elif not check_only:
             with torch.inference_mode():
                 report.update(evaluate(model, root, size, no_header))
             if versus:
@@ -222,7 +229,11 @@ def run(
         print(
             "REFERENCE",
             json_io.canonical(
-                {k: v for k, v in report.items() if k != "screens"}
+                {
+                    k: v
+                    for k, v in report.items()
+                    if k not in ("screens", "decisions")
+                }
             ),
             flush=True,
         )
@@ -236,11 +247,14 @@ def main() -> None:
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--parity-only", action="store_true")
     parser.add_argument("--no-header", action="store_true")
+    parser.add_argument("--decisions", action="store_true")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--detach-adapter", action="store_true")
     parser.add_argument("--versus", type=Path)
     args = parser.parse_args()
+    if args.decisions and (args.parity_only or args.no_header or args.prepare):
+        parser.error("Use --decisions independently of the grounding options")
     if args.detach_adapter and not args.snapshot:
         parser.error("Provide --snapshot to detach its adapter")
     if args.prepare:
@@ -257,6 +271,7 @@ def main() -> None:
         snapshot=args.snapshot,
         detach=args.detach_adapter,
         versus=args.versus,
+        text_tasks=args.decisions,
     )
 
 

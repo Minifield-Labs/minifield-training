@@ -84,3 +84,40 @@ The report counts changed FP32 parameters and those still changed after
 BF16 rounding. It also gives the change in weights as a fraction of
 their original L2 norm, before adding the adapter. Use `--parity-only`
 with a snapshot to inspect the weights without running the queries.
+
+### Check decisions on non-UI tasks
+
+Use the 231 [public JevBench items](https://github.com/fstandhartinger/jevbench/tree/3cd93f656d066de417f3f3b3d4163fb7e53ece29/datasets/public) for evaluation only. The three files contain 139 choices,
+74 yes or no questions and 18 ordinal scores. This measures changes in
+native decisions on those public items. The official benchmark also uses
+private data and a separate scoring procedure.
+
+In the preparation environment, save the files under `$ROOT/decisions`.
+
+```sh
+mkdir -p "$ROOT/decisions"
+revision=3cd93f656d066de417f3f3b3d4163fb7e53ece29
+for tier in easy original hard; do
+  curl -fsSL "https://raw.githubusercontent.com/fstandhartinger/jevbench/$revision/datasets/public/$tier.jsonl" \
+    -o "$ROOT/decisions/$tier.jsonl" || break
+done
+```
+
+Run each native evaluation in a fresh process with the CPU environment
+above. The evaluator checks the SHA-256 of each file before use.
+
+```sh
+python -u -m examples.skycua.baseline --root "$ROOT" --decisions \
+  --batch-size 2 --output "$ROOT/text-original.json"
+python -u -m examples.skycua.baseline --root "$ROOT" --decisions \
+  --batch-size 2 --snapshot "$PARENT" --versus "$ROOT/text-original.json" \
+  --output "$ROOT/text-parent.json"
+```
+
+Only the state and question enter the native API. Score the highest
+probability label. Use file label order to break ties. For ordinal scores,
+match the level exactly. For binary questions, use the probability of
+yes and its complement. Each tier reports gains, losses, prediction
+changes and mean total variation from the reference distribution.
+An output stores probability vectors and label indices. It omits prompts
+and answers from the dataset.
