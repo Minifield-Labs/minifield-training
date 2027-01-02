@@ -78,6 +78,7 @@ def test_spatial_hits() -> None:
     assert scores["action_point_in_box"] == 0
     assert scores["box_iou_support"] == 1
     assert scores["box_iou"] == pytest.approx(1 / 3)
+    assert scores["recorded_action"] == 0.0
 
 
 def test_masked_fields() -> None:
@@ -102,3 +103,21 @@ def test_masked_fields() -> None:
     assert scores["span_accuracy_support"] == 2
     assert scores["direction_accuracy"] == 0
     assert scores["amount_accuracy"] == scores["key_accuracy"] == 1
+    assert scores["recorded_action"] == 0.25
+
+
+def test_replayable_targets() -> None:
+    """Use box inclusion and distinguish unrepresentable payloads."""
+    labels = _labels("click", "type", "key", "fail", "absent")
+    labels["point"][0] = (0.2, 0.2)
+    labels["box"][0] = (0, 0, 1, 1)
+    pred = _labels("click", "type", "key", "fail", "absent")
+    pred["point"][0] = (0.7, 0.6)
+    pred["handoff"][:] = 1
+    report = metrics.Report()
+    report.update(pred, labels)
+    scores = report.result()
+    assert scores["point_within_03"] == 0.0
+    assert scores["recorded_action"] == 3 / 5
+    assert scores["supported_accuracy"] == 1.0
+    assert scores["supported_accuracy_support"] == 3

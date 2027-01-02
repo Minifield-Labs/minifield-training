@@ -117,7 +117,7 @@ def _load(
             counts["drag_end"] += item.end is not None
             counts["handoff"] += item.handoff == 1
             counts["missing_payload"] += (
-                kind in ("type", "open_app") and item.text is None
+                item.action in records.COPY_ACTIONS and item.text is None
             )
             counts["present"] += row["grounding"] is True and kind == "click"
             counts["absent"] += kind == "absent"

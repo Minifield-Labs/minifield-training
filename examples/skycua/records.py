@@ -49,6 +49,9 @@ KEYS = (
 )
 _POINTER = frozenset(ACTIONS[:6]) | {"triple_click"}
 _PAYLOAD = {"type": "text", "open_app": "name"}
+_KEY_KINDS = ("key", "hotkey")
+COPY_ACTIONS = tuple(ACTIONS.index(kind) for kind in _PAYLOAD)
+KEY_ACTIONS = tuple(ACTIONS.index(kind) for kind in _KEY_KINDS)
 _FEEDBACK = ("[page_changed]", "[screen_unchanged]", "[action_error]")
 
 
@@ -212,7 +215,7 @@ def _context(
 def _key(kind: str, action: Mapping[str, object]) -> int:
     value = action.get("combo" if kind == "hotkey" else "key")
     if (
-        kind in ("key", "hotkey")
+        kind in _KEY_KINDS
         and isinstance(value, str)
         and value in KEYS
         and ("+" in value) == (kind == "hotkey")
@@ -296,7 +299,7 @@ def parse(stage: str, row: Mapping[str, object]) -> Record:
             text = payload
     handoff = int(
         kind in ("absent", "fail")
-        or (kind in ("key", "hotkey") and key < 0)
+        or (kind in _KEY_KINDS and key < 0)
         or (kind in _PAYLOAD and text is None)
     )
     return Record(

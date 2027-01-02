@@ -6,6 +6,7 @@ import itertools
 
 import pytest
 
+from examples.skycua import audit
 from examples.skycua import records
 from examples.skycua import schedule
 
@@ -38,6 +39,12 @@ def test_curriculum_and_resume() -> None:
     phases = list(zip(records.STAGES, sizes, strict=True))
     train = {stage: _pool(stage, n) for stage, n in reversed(phases)}
     steps = schedule.build(train, 7, 42)
+    assert audit.boundaries(steps) == {
+        "grounding": 3,
+        "action": 8,
+        "handoff": 16,
+        "collaboration": 32,
+    }
     assert steps[5:] == schedule.build(train, 7, 42)[5:]
     assert steps != schedule.build(train, 7, 43)
     assert list(dict.fromkeys(step.stage for step in steps)) == list(
@@ -97,3 +104,24 @@ def test_orientation_order_and_padding() -> None:
         [rows[4], rows[4]],
         [rows[5], rows[5]],
     ]
+
+
+def test_checkpoint_groups() -> None:
+    """Isolate Act tasks and prior plans from lookup rows and padding."""
+    search, act = _pool("handoff", 2)
+    rows = [
+        dataclasses.replace(
+            search, prompt="Find (desktop, landscape): Trash", action=0
+        ),
+        dataclasses.replace(
+            act, prompt="Act (desktop, landscape): Empty Trash", has_plan=True
+        ),
+    ]
+    masks = audit.slices(schedule.batches("handoff", rows, 3)[0])
+    assert masks["all"].tolist() == [True, True, False]
+    assert masks["op_click"].tolist() == [True, False, False]
+    assert (
+        masks["plan"].tolist() == masks["task"].tolist() == [False, True, False]
+    )
+    assert masks["op_wait"].tolist() == [False, True, False]
+    assert "landscape" in masks and "portrait" not in masks

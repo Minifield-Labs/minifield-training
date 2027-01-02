@@ -14,6 +14,10 @@ nothing. A score with 0 support returns 0.
 | --- | --- |
 | `action_accuracy` | Valid actions. The predicted operation matches. |
 | `action_macro_recall` | Distinct target operations. Mean of their individual recalls. |
+| `action_and_target` | All actions. Require the operation and all labeled locations. Use box inclusion for a boxed start, otherwise use the 0.03 tolerance. |
+| `representable` | All actions. The key is supported and the full copy span is available when required. |
+| `recorded_action` | All actions. Require `action_and_target`, representability, and exact matches for every supplied discrete argument and copy span. |
+| `supported_accuracy` | The same decision test restricted to representable actions. |
 | `absent_precision`, `absent_recall` | Predicted and true `absent` rows respectively. Both operations are `absent`. |
 | `point_in_box` | Labeled boxes. The predicted point lies inside or on the edges. |
 | `box_iou` | Labeled boxes. Mean intersection area divided by union area per row. |
@@ -29,3 +33,34 @@ The `action_` versions of the 3 spatial hit rates require the correct
 operation as well. They keep every eligible target in the denominator,
 including decisions with the wrong operation. The handoff scores measure
 agreement with the [routing proxy](records.md#routing-supervision).
+The recorded action score excludes this proxy. Correct `absent`, `done`
+and `fail` predictions count as matches. The score measures one decision
+against the annotation. Task completion requires an execution test.
+
+## Compare checkpoints
+
+Copy the 4 complete [stage checkpoints](checkpoints.md) into a single
+directory. Keep the original directory names. Use the [training environment](README.md#train)
+after the optimizer releases the TPU.
+
+```sh
+python -u -m examples.skycua.audit --root "$HOME/sky" \
+  --snapshots "$HOME/sky/run" --output "$HOME/sky/assessment" \
+  --gcs "$PRIVATE_ASSESSMENT_PREFIX"
+```
+
+The audit verifies each checkpoint against the original schedule. It
+evaluates all 4 sets of weights on each validation split. The checkpoints
+share image features for each batch. Compare the same split across
+checkpoints to measure retention. Several splits reuse validation rows.
+
+`checkpoints.json` contains the recipe, revisions, step numbers and
+aggregate scores. Within each split, `all` covers every real row.
+`task` covers the Act prompts. `plan` covers rows with an extracted prior
+plan. These groups can overlap. The report also groups rows by orientation
+and reference operation.
+
+Two controls repeat grounding with the final weights. One replaces each
+RGB channel with 127. The other replaces each prompt with “Find the
+control.” Compare each control to the unmodified score to check whether
+both inputs affect grounding.

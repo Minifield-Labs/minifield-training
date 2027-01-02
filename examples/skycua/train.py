@@ -64,6 +64,7 @@ class Run:
 
     def __init__(self, args: argparse.Namespace, recipe: learn.Recipe) -> None:
         self.args = args
+        self.commit = _revision()
         self.recipe = recipe
         self.root = Path(args.root)
         self.out = Path(args.output)
@@ -99,7 +100,7 @@ class Run:
         }
         _event(
             "READY",
-            commit=_revision(),
+            commit=self.commit,
             examples=sum(s.valid for s in self.steps),
             **self.identity,
         )
@@ -148,7 +149,7 @@ class Run:
             json_io.canonical(
                 {
                     "step": step,
-                    "commit": _revision(),
+                    "commit": self.commit,
                     "limit": limit,
                     "metrics": reports,
                 }

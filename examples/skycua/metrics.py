@@ -41,13 +41,17 @@ class Report:
 
     def update(self, pred: types.HostBatch, labels: types.HostBatch) -> None:
         """Score one batch of decoded decisions, skipping padding and masks."""
-        self.update_grounding(pred, labels)
+        reproduced = self.update_grounding(pred, labels)
         valid = labels["valid"] > 0
         for name in ("key", "direction", "amount", "handoff", "flags"):
             mask = valid[:, None] if name == "flags" else valid
             selected = mask & (labels[name] >= 0)
             matches = pred[name] == labels[name]
             self._add(name + "_accuracy", matches[selected])
+            if name != "handoff":
+                reproduced &= (
+                    (matches | ~selected).reshape(len(valid), -1).all(axis=1)
+                )
         routed = valid & (labels["handoff"] >= 0)
         called = pred["handoff"] == 1
         needed = labels["handoff"] == 1
@@ -56,11 +60,19 @@ class Report:
         copy = valid & (labels["span"] >= 0).all(axis=1)
         match = (pred["span"] == labels["span"]).all(axis=1)
         self._add("span_accuracy", match[copy])
+        keys = np.isin(labels["action"], records.KEY_ACTIONS)
+        payload = np.isin(labels["action"], records.COPY_ACTIONS)
+        possible = (~keys | (labels["key"] >= 0)) & (~payload | copy)
+        reproduced &= (~payload | match) & possible
+        active = valid & (labels["action"] >= 0)
+        self._add("representable", possible[active])
+        self._add("recorded_action", reproduced[active])
+        self._add("supported_accuracy", reproduced[active & possible])
 
     def update_grounding(
         self, pred: types.HostBatch, labels: types.HostBatch
-    ) -> None:
-        """Score only operations and geometry for a box-only comparator."""
+    ) -> NDArray[np.bool_]:
+        """Return operation and geometry matches, including both drag ends."""
         valid = labels["valid"] > 0
         action = labels["action"].astype(np.intp, copy=False)
         active = valid & (action >= 0)
@@ -87,8 +99,8 @@ class Report:
         hit = close("point")
         spatial("point_within_03", hit, points)
         drag = points & (action == _DRAG) & (labels["end"] >= 0).all(axis=1)
-        if drag.any():
-            spatial("drag_both_within_03", hit & close("end"), drag)
+        end_hit = close("end") if drag.any() else np.ones_like(hit)
+        spatial("drag_both_within_03", hit & end_hit, drag)
         box = labels["box"].astype(np.float32, copy=False)
         boxed = active & (box >= 0).all(axis=1)
         point = pred["point"]
@@ -98,6 +110,11 @@ class Report:
         overlap = _iou(guess[boxed], box[boxed])
         self._add("box_iou", overlap)
         self._add("action_box_iou", overlap * correct[boxed])
+        start_ok = np.where(boxed, inside, ~points | hit)
+        spatial_ok = start_ok & (~drag | end_hit)
+        joint = np.asarray(active & correct & spatial_ok, dtype=np.bool_)
+        self._add("action_and_target", joint[active])
+        return joint
 
     def result(self) -> dict[str, float | int]:
         """Return stage scores, averaging recall over observed actions."""

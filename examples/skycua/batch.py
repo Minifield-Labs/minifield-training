@@ -9,11 +9,6 @@ from examples.skycua import records
 from minifield_training.datasets import fields
 from minifield_training.kernels import types
 
-_COPY_ACTIONS = (
-    records.ACTIONS.index("type"),
-    records.ACTIONS.index("open_app"),
-)
-
 
 def _copy_span(
     row: records.Record,
@@ -68,7 +63,7 @@ def pack(
             visible = original[:head] + original[head + dropped :]
         lengths[i] = len(visible)
         ids[i, : len(visible)] = visible
-        if row.action in _COPY_ACTIONS:
+        if row.action in records.COPY_ACTIONS:
             special = tuple(bool(v) for v in tokens.special_tokens_mask)
             source = fields.Encoding(
                 tuple(original),
