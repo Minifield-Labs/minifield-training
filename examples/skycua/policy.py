@@ -122,6 +122,63 @@ def _unit(x: jax.Array) -> jax.Array:
     return normalization.rms_norm(x, jnp.ones((), x.dtype), 1e-6)
 
 
+MATCH_KEYS = ("match.key", "match.value", "match.output")
+
+
+def init_match(
+    cfg: text.Config, key: jax.Array, depth: int = 256
+) -> types.Parameters:
+    """Extend the trained pointer with an initially zero residual."""
+    if depth < 4 or depth % 4:
+        raise ValueError("Expected four equal attention heads")
+    projection = (
+        jax.random.normal(key, (2, depth, cfg.hidden)) * cfg.hidden**-0.5
+    )
+    return {
+        "match.key": projection[0],
+        "match.value": projection[1],
+        "match.output": jnp.zeros((depth, depth), jnp.float32),
+    }
+
+
+def ablate(params: types.Parameters, condition: str | None) -> types.Parameters:
+    """Apply a scoring-only control to an independent view of the weights."""
+    if condition is None:
+        return params
+    replace = {"off": "match.output", "uniform": "match.key"}
+    if condition not in replace or not all(k in params for k in MATCH_KEYS):
+        raise ValueError(
+            "Expected a trained prompt matcher and a known control"
+        )
+    name = replace[condition]
+    return params | {name: jnp.zeros_like(params[name])}
+
+
+def match_prompt(
+    params: types.Parameters,
+    patches: jax.Array,
+    tokens: jax.Array,
+    live: jax.Array,
+) -> jax.Array:
+    """Let each patch read the visible prompt before comparing cosine scores."""
+    if "match.output" not in params:
+        return patches
+    size = patches.shape[-1] // 4
+
+    def heads(x: jax.Array) -> jax.Array:
+        return x.reshape(*x.shape[:2], 4, size).swapaxes(1, 2)
+
+    query = heads(_unit(patches))
+    key = heads(linear.full_linear(tokens, params["match.key"]))
+    value = heads(linear.full_linear(tokens, params["match.value"]))
+    logits = query @ key.swapaxes(-1, -2)
+    scores = logits.astype(jnp.float32) * size**-0.5
+    weights = jax.nn.softmax(scores, axis=-1, where=live[:, None])
+    read = weights.astype(value.dtype) @ value
+    read = read.swapaxes(1, 2).reshape(patches.shape)
+    return patches + linear.full_linear(read, params["match.output"])
+
+
 def _pointer(query: jax.Array, keys: jax.Array) -> jax.Array:
     """Return two bounded cosine similarity maps with separate queries."""
     queries = query.reshape(query.shape[0], 2, keys.shape[-1])
@@ -187,6 +244,7 @@ def forward(
     local = jax.nn.silu(keys + context) * jax.nn.sigmoid(context)
     spans = _pointer(project("copy"), project("token", tokens))
     live = jnp.arange(ids.shape[1]) < lengths[:, None, None]
+    keys = match_prompt(params, keys, tokens, live)
     scores = {
         name: project(name).astype(jnp.float32)
         for name in (*CATEGORIES, "flags")

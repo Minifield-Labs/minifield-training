@@ -47,6 +47,11 @@ class Continuation(train.Run):
             raise ValueError(
                 "A scoring override requires a restored evaluation"
             )
+        if args.match_prompt:
+            self.policy.update(
+                policy.init_match(self.model.cfg, jax.random.key(args.seed))
+            )
+            self.identity["matcher"] = "four-head-v1"
         self.original = recipe
         self.recipe = dataclasses.replace(recipe, rate=args.rate).resized(
             args.size
@@ -59,6 +64,7 @@ class Continuation(train.Run):
             self.recipe,
             count,
             separate_heads=True,
+            match_prompt=args.match_prompt,
         )
         self.review = retention.Review(
             self, self.model, recipe=self.recipe.resized(args.score_size)
@@ -151,6 +157,9 @@ class Continuation(train.Run):
         identity = self.identity
         if self.args.score_size:
             identity = dict(identity, score_size=self.args.score_size)
+        if self.args.ablate:
+            identity = dict(identity, ablate=self.args.ablate)
+            heads = policy.ablate(heads, self.args.ablate)
         if not step:
             baseline = files.read_json(
                 self.args.audit.parent, self.args.audit.name
@@ -228,6 +237,8 @@ def main() -> None:
     """Run one arm of the matched additional pass."""
     parser = train.arguments(__doc__)
     parser.add_argument("--mode", choices=("lora", "full"), required=True)
+    parser.add_argument("--match-prompt", action="store_true")
+    parser.add_argument("--ablate", choices=("off", "uniform"))
     parser.add_argument("--parent", type=Path, required=True)
     parser.add_argument("--operation-reference", type=Path)
     parser.add_argument("--audit", type=Path, required=True)
@@ -239,6 +250,12 @@ def main() -> None:
             flag, type=int, nargs=2, metavar=("WIDTH", "HEIGHT")
         )
     args = parser.parse_args()
+    if args.match_prompt and args.mode != "lora":
+        parser.error("Use --match-prompt with --mode lora")
+    if args.ablate and not (
+        args.match_prompt and args.evaluate_only and args.resume
+    ):
+        parser.error("A matcher control requires a restored matcher evaluation")
     if args.operation_reference and not args.evaluate_only:
         parser.error("Use --operation-reference only with --evaluate-only")
     if jax.default_backend() != "tpu" or jax.device_count() != 1:

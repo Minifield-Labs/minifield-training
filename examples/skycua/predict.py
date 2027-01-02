@@ -84,6 +84,14 @@ def load(model: Path, snapshot: Path) -> Predictor:
     expected = jax.eval_shape(
         lambda key: policy.init(cfg, key, recipe.rank), jax.random.key(0)
     )
+    if "matcher" in identity:
+        if identity["matcher"] != "four-head-v1":
+            raise ValueError("Unknown prompt matcher")
+        expected.update(
+            jax.eval_shape(
+                lambda key: policy.init_match(cfg, key), jax.random.key(0)
+            )
+        )
     types.validate_parameter_masters(
         params, {k: v.shape for k, v in expected.items()}
     )

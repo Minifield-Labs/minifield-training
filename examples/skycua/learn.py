@@ -61,6 +61,7 @@ class Learner:
         steps: int,
         *,
         separate_heads: bool = False,
+        match_prompt: bool = False,
     ) -> None:
         self.cfg = cfg
         self.layout = layout
@@ -77,7 +78,22 @@ class Learner:
             optax.adamw(self.rate, weight_decay=0.01),
         )
         self.separate_heads = separate_heads
-        if separate_heads:
+        if match_prompt:
+
+            def group(name: str) -> str:
+                if name in policy.MATCH_KEYS:
+                    return "match"
+                return "lora" if policy.is_adapter(name) else "heads"
+
+            self.tx = optax.partition(
+                {
+                    "match": optax.chain(self.tx, optax.scale(10.0)),
+                    "lora": self.tx,
+                    "heads": self.tx,
+                },
+                lambda params: {k: group(k) for k in params},
+            )
+        elif separate_heads:
             self.tx = optax.partition(
                 {False: self.tx, True: self.tx},
                 lambda params: {k: policy.is_adapter(k) for k in params},
@@ -142,10 +158,18 @@ class Learner:
         terms["grad"] = optax.tree.norm(gradients)
         if self.separate_heads:
             norm = optax.tree.norm(
-                {k: v for k, v in gradients.items() if not policy.is_adapter(k)}
+                {
+                    k: v
+                    for k, v in gradients.items()
+                    if not policy.is_adapter(k) and k not in policy.MATCH_KEYS
+                }
             )
             terms.update(
                 head_grad=norm, head_clip=(norm > 1.0).astype(jnp.float32)
+            )
+        if "match.output" in gradients:
+            terms["match_grad"] = optax.tree.norm(
+                {k: gradients[k] for k in policy.MATCH_KEYS}
             )
         updates, slots = self.tx.update(
             gradients, state["opt"], state["params"]
