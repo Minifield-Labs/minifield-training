@@ -44,6 +44,61 @@ stack and heads first. The image backward pass recomputes the encoder
 with the gradient of its projected tokens. This bounds activation memory.
 The audio components stay outside both runs.
 
+## Compare input sizes
+
+Pass `--size 1152 768` to train at 864 patches per image. The default
+keeps the parent's 768 by 512 canvas and 384 patches. Both sizes rotate
+for portrait screens. Keep the same parent, mode, batch, learning rate,
+prompt length, order, row count and update count.
+
+The trainer checks the parent at its original size before the first
+update. It then scores the same weights at the training size to measure
+the effect of changing only the input. This second measurement becomes
+the reference for drift. The checkpoint records its training dimensions.
+
+Run each policy at both sizes. For the off-diagonal cases, keep the
+original training arguments, add `--evaluate-only --resume "$CHECKPOINT"`
+and supply `--score-size WIDTH HEIGHT` with a fresh output directory
+and storage prefix. Only the evaluation report records this override.
+The parent and the restored policy see the same canvas. The checkpoint
+identity and the original reports stay unchanged.
+
+Compare complete actions at fixed scoring size to test whether training
+with more patches helps. Compare scoring sizes on one checkpoint to
+test whether more pixels alone help. Use the same comparisons on
+[ScreenSpot-v2](screenspot.md) with its own `--size` option.
+
+For a matched comparison of 2 retention reports, use the command in
+the next section with `--scale` in place of `--parent PATH`. It checks
+the update, settings and screenshot groups, and records the training
+and scoring sizes for both runs.
+
+## Measure plan sensitivity
+
+Compare the same 100 collaboration examples with their prior plan
+attached and with the suffix removed. Repeat the comparison on examples
+that admit a different plan of exactly the same token length. Pick the
+first such plan from another image in cyclic validation order. Skip
+truncated prompts and identical tokens for this second comparison.
+
+```sh
+python -m examples.skycua.plans --root "$HOME/sky" \
+  --snapshot "$CHECKPOINT" --output "$HOME/sky/plan-effects.json"
+```
+
+For each policy and size, the two comparisons reuse the image features,
+subgoal and preceding actions. The model sees only the input tokens and
+image. Measure operation accuracy, location accuracy on labeled targets
+regardless of operation, and the two together. Copy spans depend on
+available wording, so these scores cover operation and geometry only.
+
+Each difference is the score with the recorded plan minus the score
+after removal or substitution. Intervals resample screenshots with the
+substitutions held fixed. Report the denominator for each comparison.
+Removing the suffix can change which earlier tokens fit. The same-length
+substitutions control for this change. These exploratory results measure
+sensitivity to the provided plan on a small subset.
+
 ## Retention
 
 Both arms score the parent before training. Each group must reproduce the

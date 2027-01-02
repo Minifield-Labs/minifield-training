@@ -31,11 +31,8 @@ def observation(
     visible, _, _ = batch.window(tokens.ids, recipe.length)
     ids = np.zeros((1, recipe.length), np.int32)
     ids[0, : len(visible)] = visible
-    size = (recipe.width, recipe.height)
-    if image.width < image.height:
-        size = (recipe.height, recipe.width)
     return {
-        "pixels": images.resize(image, size)[None],
+        "pixels": images.canvas(image, recipe.size)[None],
         "ids": ids,
         "lengths": np.array([len(visible)], np.int32),
     }

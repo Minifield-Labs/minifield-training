@@ -1,6 +1,6 @@
 """Single-chip D1 optimizer and validation functions with a shared forward."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import dataclasses
 from typing import Any
 
@@ -43,6 +43,18 @@ class Recipe:
             raise ValueError("Expected landscape dimensions aligned to 32")
         if not 0 < self.rate < 1:
             raise ValueError("Invalid learning rate")
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """Return the landscape canvas as width and height."""
+        return self.width, self.height
+
+    def resized(self, size: Sequence[int] | None) -> "Recipe":
+        """Change only the landscape dimensions. The loader handles rotation."""
+        if size is None:
+            return self
+        width, height = size
+        return dataclasses.replace(self, width=width, height=height)
 
 
 type State = dict[str, Any]

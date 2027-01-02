@@ -45,6 +45,25 @@ thumbnails. Report root mean square distance in units of 1 out of 255.
 A distance of 5 or below flags a similar layout for a sensitivity check.
 Different screens can share a layout. Report exact matches separately.
 
+## Measure the released D1 box interface
+
+Use the [offline CPU setup](baseline.md#setup). After scoring a policy at
+the desired size, run the original D1 box API on the same resized RGB
+frames. Pass the unmodified task instruction with `--no-header`.
+Use the reference's presence threshold of 0.5 and score the center of
+each returned box. Abstentions count as misses.
+
+```sh
+JAX_PLATFORMS=cpu HF_HUB_OFFLINE=1 python -u -m examples.skycua.baseline \
+  --root "$ROOT" --screenspot 768 512 --no-header \
+  --versus "$ROOT/parent.json" --output "$ROOT/d1-384.json"
+```
+
+The paired difference here is original D1 minus the specified policy.
+The comparison requires the same benchmark, overlap report and input
+size. Reuse the command with `1152 768`, a matching comparison and
+a fresh output path for larger frames.
+
 ## Score a checkpoint
 
 Run this after the overlap report is complete. Use a fresh output name

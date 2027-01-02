@@ -38,7 +38,11 @@ checkpoint to score all 4 validation files. Each stage has its own
 [report](metrics.md). Different stages can reuse validation rows.
 
 See [the second pass](continuation.md) for matched LoRA and full-weight
-training, checkpoint selection and retention measurements. The
+training, checkpoint selection and retention measurements.
+[Compare input sizes](continuation.md#compare-input-sizes) to separate
+the effect of more pixels at prediction time from training at that size.
+[Measure plan sensitivity](continuation.md#measure-plan-sensitivity) by
+removing a plan or replacing it with one of equal token length. The
 [operation check](continuation.md#isolate-operation-errors) tests which
 errors persist after exchanging the two operation heads.
 

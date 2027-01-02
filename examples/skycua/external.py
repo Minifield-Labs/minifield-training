@@ -2,7 +2,7 @@
 
 import argparse
 import collections
-import dataclasses
+from collections.abc import Callable
 import math
 from pathlib import Path
 from typing import Any
@@ -74,7 +74,7 @@ def groups(item: screenspot.Item, frame: dict[str, Any]) -> list[str]:
 
 
 def evaluate(
-    engine: predict.Predictor,
+    infer: Callable[[zipfile.ZipFile, list[screenspot.Item]], types.HostBatch],
     recipe: learn.Recipe,
     root: Path,
     overlap: dict[str, Any],
@@ -96,7 +96,7 @@ def evaluate(
             "grounding", [t.record for t in tasks], recipe.batch_size
         ):
             rows = [by_record[id(r)] for r in step.rows]
-            pred = engine(_inputs(archive, rows, engine, recipe))
+            pred = infer(archive, rows)
             hits = []
             for i, item in enumerate(rows[: step.valid]):
                 x, y = map(float, pred["point"][i])
@@ -135,18 +135,20 @@ def main() -> None:
     root = args.root
     overlap = files.read_json(root, "overlap.json")
     engine = predict.load(root / "model", args.snapshot)
-    recipe = engine.learner.recipe
-    if args.size:
-        recipe = dataclasses.replace(
-            recipe, width=args.size[0], height=args.size[1]
-        )
-    report = evaluate(engine, recipe, root / "screenspot", overlap)
+    recipe = engine.learner.recipe.resized(args.size)
+
+    def infer(
+        archive: zipfile.ZipFile, rows: list[screenspot.Item]
+    ) -> types.HostBatch:
+        return engine(_inputs(archive, rows, engine, recipe))
+
+    report = evaluate(infer, recipe, root / "screenspot", overlap)
     report.update(
         revision=screenspot.REVISION,
         snapshot=json_io.digest_file(args.snapshot / "manifest.json"),
         overlap=json_io.digest(overlap),
-        size=[recipe.width, recipe.height],
-        train_size=[engine.learner.recipe.width, engine.learner.recipe.height],
+        size=list(recipe.size),
+        train_size=list(engine.learner.recipe.size),
     )
     if args.versus:
         original = files.read_json(args.versus.parent, args.versus.name)

@@ -26,6 +26,13 @@ def resize(source: Image.Image, size: tuple[int, int]) -> Pixels:
     )
 
 
+def canvas(source: Image.Image, landscape: tuple[int, int]) -> Pixels:
+    """Use the transposed dimensions for portrait screenshots."""
+    return resize(
+        source, landscape[::-1] if source.width < source.height else landscape
+    )
+
+
 class Images:
     """Share a bounded archive and resized-image cache across batch threads."""
 

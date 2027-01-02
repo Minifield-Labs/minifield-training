@@ -86,12 +86,34 @@ class Change:
 class Review:
     """Keep one fixed compact baseline and never feed it to training."""
 
-    def __init__(self, run: train.Run, learner: learn.Learner) -> None:
+    def __init__(
+        self,
+        run: train.Run,
+        learner: learn.Learner,
+        *,
+        recipe: learn.Recipe | None = None,
+    ) -> None:
         self.run = run
         self.learner = learner
+        self.recipe = recipe or learner.recipe
         self.parent: dict[tuple[str, int], Decisions] = {}
         self.captures: dict[int, choices.Capture] = {}
         self.classify = jax.jit(self._classify)
+
+    def baseline(
+        self,
+        original: learn.Recipe,
+        policy: types.Parameters,
+        audit_report: dict[str, object],
+    ) -> dict[str, object]:
+        """Verify the first pass at its original size before measuring drift."""
+        audit_review = self
+        if self.recipe.size != original.size:
+            audit_review = Review(self.run, self.learner, recipe=original)
+        args = (0, self.run.encoder, self.run.base, policy)
+        results = audit_review.evaluate(*args)
+        verify(results, audit_report)
+        return results if audit_review is self else self.evaluate(*args)
 
     def _classify(
         self,
@@ -120,12 +142,14 @@ class Review:
     ) -> dict[str, dict[str, object]]:
         """Score the whole split. Keep Act and Find groups separate."""
         batches = schedule.batches(
-            phase, self.run.validation[phase], self.run.recipe.batch_size
+            phase, self.run.validation[phase], self.recipe.batch_size
         )
         reports = collections.defaultdict[str, metrics.Report](metrics.Report)
         changes = collections.defaultdict[str, Change](Change)
         screens = collections.defaultdict[str, metrics.Screens](metrics.Screens)
-        with contextlib.closing(self.run.stream(batches)) as inputs:
+        with contextlib.closing(
+            self.run.stream(batches, recipe=self.recipe)
+        ) as inputs:
             for index, (step, host) in enumerate(
                 zip(batches, inputs, strict=True)
             ):
@@ -243,6 +267,18 @@ def _match(report: dict[str, object], mode: str) -> str:
     return json_io.digest([identity, spec["order_seed"], spec["parent"]])
 
 
+def _screens(report: dict[str, object]) -> dict[str, dict[str, object]]:
+    scores = json_io.object_map(report["scores"])
+    return {
+        f"{stage}/{name}": json_io.object_map(
+            json_io.object_map(part)["screens"]
+        )
+        for stage in records.STAGES
+        for name, part in json_io.object_map(scores[stage]).items()
+        if name in ("all", "task", "plan")
+    }
+
+
 def paired(
     parent: dict[str, object],
     control: dict[str, object],
@@ -259,38 +295,68 @@ def paired(
         candidate, "full"
     ) != _match(control, "lora"):
         raise ValueError("Different parent, order or training settings")
-    reports = {}
-    for stage in records.STAGES:
-        base, low, dense = (
-            json_io.object_map(json_io.object_map(r["scores"])[stage])
-            for r in (parent, control, candidate)
-        )
-        for group in ("all", "task", "plan"):
-            if group not in base:
-                continue
-            ref, adapter, trained = (
-                json_io.object_map(json_io.object_map(part[group])["screens"])
-                for part in (base, low, dense)
-            )
-            reports[f"{stage}/{group}"] = {
-                "full_parent": compare.paired(trained, ref),
-                "control_parent": compare.paired(adapter, ref),
-                "full_control": compare.paired(trained, adapter),
-            }
+    base, low, dense = map(_screens, (parent, control, candidate))
+    reports = {
+        group: {
+            "full_parent": compare.paired(dense[group], ref),
+            "control_parent": compare.paired(low[group], ref),
+            "full_control": compare.paired(dense[group], low[group]),
+        }
+        for group, ref in base.items()
+    }
     return {"step": candidate["step"], "comparisons": reports}
+
+
+def _canvas(report: dict[str, object]) -> tuple[str, dict[str, object]]:
+    identity = json_io.object_map(report["identity"]).copy()
+    recipe = json_io.object_map(identity["recipe"]).copy()
+    size = [recipe.pop("width"), recipe.pop("height")]
+    scoring = identity.pop("score_size", size)
+    identity["recipe"] = recipe
+    return json_io.digest(identity), {"train": size, "score": scoring}
+
+
+def scale(
+    control: dict[str, object], candidate: dict[str, object]
+) -> dict[str, object]:
+    """Compare two canvases at a matched step with equal training settings."""
+    original, before = _canvas(control)
+    updated, after = _canvas(candidate)
+    if original != updated or control["step"] != candidate["step"]:
+        raise ValueError("Scale comparison requires a matched training run")
+    if before == after:
+        raise ValueError("Identical canvas sizes")
+    base, current = _screens(control), _screens(candidate)
+    if base.keys() != current.keys():
+        raise ValueError("Different validation groups")
+    return {
+        "step": candidate["step"],
+        "control": before,
+        "candidate": after,
+        "comparisons": {
+            k: compare.paired(current[k], v) for k, v in base.items()
+        },
+    }
 
 
 def main() -> None:
     """Report complete-decision changes in a matched continuation."""
     parser = argparse.ArgumentParser(description=__doc__)
-    for role in ("parent", "control", "candidate", "output"):
+    match = parser.add_mutually_exclusive_group(required=True)
+    match.add_argument("--parent", type=Path)
+    match.add_argument("--scale", action="store_true")
+    for role in ("control", "candidate", "output"):
         parser.add_argument("--" + role, type=Path, required=True)
     args = parser.parse_args()
-    reports = [
+    control, candidate = (
         files.read_json(p.parent, p.name)
-        for p in (args.parent, args.control, args.candidate)
-    ]
-    comparison = paired(*reports)
+        for p in (args.control, args.candidate)
+    )
+    if args.scale:
+        comparison = scale(control, candidate)
+    else:
+        parent = files.read_json(args.parent.parent, args.parent.name)
+        comparison = paired(parent, control, candidate)
     files.write_json(args.output, comparison)
     for group, values in json_io.object_map(comparison["comparisons"]).items():
         print("PAIRED", group, json_io.canonical(values))

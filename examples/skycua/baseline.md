@@ -26,6 +26,9 @@ Both steps check the metadata and weight digests before any model code
 runs. The offline step runs the [image parity probe](parity.md) before
 loading the decision engine. Use `--parity-only` to stop after that check.
 
+For a comparison at multiple resolutions, [run the native box interface
+on ScreenSpot-v2](screenspot.md#measure-the-released-d1-box-interface).
+
 ## Scoring
 
 Each request sends the exact resized RGB image and one visible prompt

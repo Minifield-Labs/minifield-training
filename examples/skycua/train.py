@@ -109,10 +109,10 @@ class Run:
         )
 
     def stream(
-        self, steps: list[schedule.Step]
+        self, steps: list[schedule.Step], *, recipe: learn.Recipe | None = None
     ) -> Generator[types.HostBatch, None, None]:
-        """Prefetch inputs for either training or validation."""
-        cfg = self.recipe
+        """Prefetch training inputs or score a fixed stream at another size."""
+        cfg = recipe or self.recipe
         return loader.stream(
             steps,
             self.root / "data",

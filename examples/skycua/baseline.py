@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 from typing import Any
+import zipfile
 
 import numpy as np
 from PIL import Image
@@ -16,11 +17,14 @@ from examples.skycua import batch
 from examples.skycua import compare
 from examples.skycua import corpus
 from examples.skycua import decisions
+from examples.skycua import external
 from examples.skycua import images
+from examples.skycua import learn
 from examples.skycua import metrics
 from examples.skycua import parity
 from examples.skycua import records
 from examples.skycua import schedule
+from examples.skycua import screenspot
 from examples.skycua import stage
 from examples.skycua import transfer
 from minifield_training.artifacts import files
@@ -94,6 +98,52 @@ def instruction(prompt: str, no_header: bool) -> str:
     return body
 
 
+def ask_boxes(
+    model: Any, inputs: list[tuple[str, Image.Image]], no_header: bool
+) -> types.HostBatch:
+    """Ask the released box question for each visible prompt and RGB frame."""
+    requests = []
+    for prompt, image in inputs:
+        target = {"type": "box", "instructions": instruction(prompt, no_header)}
+        requests.append((None, {"target": target}, [image]))
+    answers = model.system_one_batch(requests, set_size=1)
+    if len(answers) != len(inputs):
+        raise ValueError("Lost a reference answer")
+    return decode(answers)
+
+
+def screen_reference(
+    model: Any, root: Path, recipe: learn.Recipe, no_header: bool
+) -> dict[str, Any]:
+    """Use the trained policy's scoring, image sizes and screenshot groups."""
+    overlap = files.read_json(root, "overlap.json")
+    count = 0
+
+    def infer(
+        archive: zipfile.ZipFile, tasks: list[screenspot.Item]
+    ) -> types.HostBatch:
+        nonlocal count
+        inputs = []
+        for item in tasks:
+            source = screenspot.load_image(archive, item.filename)
+            rgb = images.canvas(source, recipe.size)
+            inputs.append((item.record.prompt, Image.fromarray(rgb)))
+        result = ask_boxes(model, inputs, no_header)
+        count += len(inputs)
+        if count % 40 == 0:
+            print("BOXES", count, flush=True)
+        return result
+
+    output = external.evaluate(infer, recipe, root / "screenspot", overlap)
+    return dict(
+        output,
+        revision=screenspot.REVISION,
+        overlap=json_io.digest(overlap),
+        size=list(recipe.size),
+        no_header=no_header,
+    )
+
+
 def evaluate(
     model: Any, root: Path, size: int, no_header: bool
 ) -> dict[str, object]:
@@ -112,22 +162,19 @@ def evaluate(
     ) as reader:
         for step in schedule.batches("grounding", rows, size):
             actual = step.rows[: step.valid]
-            requests = []
-            for row in actual:
-                rgb = reader.load(row.image, portrait=step.portrait)
-                questions = {
-                    "target": {
-                        "type": "box",
-                        "instructions": instruction(row.prompt, no_header),
-                    }
-                }
-                requests.append((None, questions, [Image.fromarray(rgb)]))
-            answers = model.system_one_batch(requests, set_size=1)
-            if len(answers) != len(actual):
-                raise ValueError("Lost a reference answer")
+            inputs = [
+                (
+                    row.prompt,
+                    Image.fromarray(
+                        reader.load(row.image, portrait=step.portrait)
+                    ),
+                )
+                for row in actual
+            ]
+            predictions = ask_boxes(model, inputs, no_header)
             labels = batch.pack(actual, tokenizer, 224)
             labels["valid"] = np.ones(len(actual), np.bool_)
-            hits = report.update_grounding(decode(answers), labels)
+            hits = report.update_grounding(predictions, labels)
             screens.update(actual, hits)
             count += len(actual)
             if count == size or count % 40 == 0 or count == len(rows):
@@ -156,6 +203,7 @@ def run(
     detach: bool = False,
     versus: Path | None = None,
     text_tasks: bool = False,
+    screen_size: list[int] | None = None,
 ) -> None:
     """Use only the verified offline directory for the released Python code."""
     if (
@@ -211,6 +259,20 @@ def run(
                 report["decisions"] = decisions.evaluate(
                     model, root / "decisions", size, versus
                 )
+        elif screen_size:
+            recipe = learn.Recipe(batch_size=size).resized(screen_size)
+            with torch.inference_mode():
+                report.update(screen_reference(model, root, recipe, no_header))
+            if versus:
+                prior = files.read_json(versus.parent, versus.name)
+                if any(
+                    report[k] != prior[k]
+                    for k in ("revision", "overlap", "size")
+                ):
+                    raise ValueError("Mismatched screen benchmark")
+                report["paired"] = compare.paired(
+                    json_io.object_map(report["screens"]), prior["screens"]
+                )
         elif not check_only:
             with torch.inference_mode():
                 report.update(evaluate(model, root, size, no_header))
@@ -248,6 +310,9 @@ def main() -> None:
     parser.add_argument("--parity-only", action="store_true")
     parser.add_argument("--no-header", action="store_true")
     parser.add_argument("--decisions", action="store_true")
+    parser.add_argument(
+        "--screenspot", type=int, nargs=2, metavar=("WIDTH", "HEIGHT")
+    )
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--detach-adapter", action="store_true")
@@ -255,6 +320,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.decisions and (args.parity_only or args.no_header or args.prepare):
         parser.error("Use --decisions independently of the grounding options")
+    if args.screenspot and any(
+        (args.decisions, args.parity_only, args.prepare, args.snapshot)
+    ):
+        parser.error("Use --screenspot with the original model only")
     if args.detach_adapter and not args.snapshot:
         parser.error("Provide --snapshot to detach its adapter")
     if args.prepare:
@@ -272,6 +341,7 @@ def main() -> None:
         detach=args.detach_adapter,
         versus=args.versus,
         text_tasks=args.decisions,
+        screen_size=args.screenspot,
     )
 
 

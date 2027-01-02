@@ -1,6 +1,7 @@
 """Micro-model checks for full SFT and paired retention metrics."""
 
 from pathlib import Path
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +14,7 @@ from examples.skycua import persist
 from examples.skycua import policy
 from examples.skycua import records
 from examples.skycua import retention
+from examples.skycua import train
 from minifield_training.kernels import types
 from minifield_training.models.d1_omni import text
 from minifield_training.models.d1_omni import vision
@@ -140,6 +142,43 @@ def test_full_gradient_and_resume(tmp_path: Path) -> None:
         np.testing.assert_array_equal(a, b)
 
 
+def test_scale_rechecks_parent_before_new_reference() -> None:
+    """A failed parent audit must stop scoring at the new scale."""
+    original = learn.Recipe()
+    large = original.resized([1152, 768])
+    assert original.size == (768, 512)
+    assert large.size == (1152, 768)
+    with pytest.raises(ValueError, match="aligned"):
+        original.resized([1153, 768])
+    run = mock.Mock(spec=train.Run, encoder=None, base={})
+    review = retention.Review(run, mock.Mock(recipe=large))
+    recorded = {
+        name: {"all": {"metrics": {"hits": 2}, "screens": [1, 1]}}
+        for name in records.STAGES
+    }
+    audit: dict[str, object] = {
+        "scores": {
+            name: {"collaboration": {"all": {"hits": 2}}}
+            for name in records.STAGES
+        },
+        "screens": [1, 1],
+    }
+    with mock.patch.object(
+        retention.Review,
+        "evaluate",
+        autospec=True,
+        side_effect=[recorded, {"new": 1}, recorded],
+    ) as score:
+        assert review.baseline(original, {}, audit) == {"new": 1}
+        first, second = score.call_args_list
+        assert first.args[0].recipe.size == (768, 512)
+        assert second.args[0] is review
+        assert first.args[1:] == second.args[1:]
+        with pytest.raises(ValueError, match="by screen"):
+            review.baseline(original, {}, dict(audit, screens=[2, 0]))
+        assert score.call_count == 3
+
+
 def test_turnover_and_kl() -> None:
     """A flat total can hide two opposite changes. Ignore the padded row."""
     old = retention.Decisions(
@@ -186,3 +225,26 @@ def test_mismatched_control() -> None:
         retention.paired(parent, report("lora", 3, 4), trained)
     measured = retention.paired(parent, report("lora", 5, 4), trained)
     assert measured["step"] == 5
+
+
+def test_scale_contrast() -> None:
+    """Hold visits and method fixed, even with a different prediction grid."""
+    screens = {"queries": "a", "counts": [1, 1], "hits": [0, 1]}
+    scores = {p: {"all": {"screens": screens}} for p in records.STAGES}
+    run = {"width": 768, "height": 512, "seed": 1}
+    control: dict[str, object] = {
+        "identity": {"recipe": run},
+        "step": 5,
+        "scores": scores,
+    }
+    high = dict(control, identity={"recipe": run, "score_size": [1152, 768]})
+    result = retention.scale(control, high)
+    assert result["candidate"] == {"train": [768, 512], "score": [1152, 768]}
+    changed = dict(run, width=1152, height=768)
+    result = retention.scale(high, dict(high, identity={"recipe": changed}))
+    assert result["candidate"] == {"train": [1152, 768], "score": [1152, 768]}
+    with pytest.raises(ValueError, match="matched"):
+        retention.scale(control, dict(high, step=6))
+    with pytest.raises(ValueError, match="matched"):
+        changed["seed"] = 2
+        retention.scale(control, dict(high, identity={"recipe": changed}))
