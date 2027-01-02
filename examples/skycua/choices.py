@@ -25,6 +25,36 @@ def _average_precision(
     return float(np.dot(precision, np.diff(hits, prepend=0)) / hits[-1])
 
 
+def keyboard(
+    logp: NDArray[np.float32],
+    actual: NDArray[np.int32],
+    other: NDArray[np.bool_],
+    confidence: NDArray[np.float32],
+) -> dict[str, float | int]:
+    """Test a merged keyboard operation with the original key prediction."""
+    key, shortcut = records.KEY_ACTIONS
+    needed = np.isin(actual, records.KEY_ACTIONS)
+    if not needed.any():
+        return {}
+    combined = np.logaddexp(logp[:, key], logp[:, shortcut])
+    winner = logp.argmax(axis=1)
+    selected = np.isin(winner, records.KEY_ACTIONS)
+    merged = selected | (combined > logp.max(axis=1))
+    correct = (winner == actual) & other
+    return {
+        "support": int(needed.sum()),
+        "operation_ap": _average_precision(combined, needed),
+        "payload_confidence_ap": _average_precision(confidence, needed),
+        "selected": int((needed & selected).sum()),
+        "false_positives": int((~needed & selected).sum()),
+        "complete": int((needed & correct).sum()),
+        "merged_selected": int((needed & merged).sum()),
+        "merged_false_positives": int((~needed & merged).sum()),
+        "merged_complete": int((needed & merged & other).sum()),
+        "merged_all": int(np.where(merged, needed & other, correct).sum()),
+    }
+
+
 @dataclasses.dataclass
 class Capture:
     """Keep only the Act features and independent decision checks in memory."""
@@ -34,6 +64,9 @@ class Capture:
         default_factory=dict
     )
     slots: list[types.HostArray] = dataclasses.field(default_factory=list)
+    confidence: list[NDArray[np.float32]] = dataclasses.field(
+        default_factory=list
+    )
     checks: list[NDArray[np.int32]] = dataclasses.field(default_factory=list)
 
     def locate(
@@ -108,6 +141,9 @@ class Capture:
         spatial = metrics.Report().update_grounding(fixed, labels)
         rest = metrics.Report().update(fixed, labels)
         self.slots.append(outputs["slot"][valid])
+        self.confidence.append(
+            np.asarray(outputs["key_confidence"][valid], np.float32)
+        )
         results = np.stack([actual, outputs["action"], spatial, rest, complete])
         self.checks.append(results[:, valid].astype(np.int32))
 
@@ -162,6 +198,12 @@ class Capture:
             "operations": int(hit.sum()),
             "complete": int(success.sum()),
             "classes": classes,
+            "keyboard": keyboard(
+                logp,
+                expected,
+                other.astype(bool),
+                np.concatenate(self.confidence),
+            ),
         }
 
 

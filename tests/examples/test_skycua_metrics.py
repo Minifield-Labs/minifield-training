@@ -146,6 +146,7 @@ def test_operation_swap() -> None:
         guess = _labels("right_click", "click", "click", "click", "right_click")
         guess["point"][:] = 0.5
         guess["point"][0] = 0.9
+        guess["key_confidence"] = np.ones(5, np.float32)
         guess["slot"] = np.array(
             [[1, 0], [0, 1], [0, 1], [1, 0], [0, 1]], np.float32
         )
@@ -220,3 +221,25 @@ def test_cell_reach() -> None:
     assert capture.targets["action/small"]["adjacent"] == 1
     assert capture.targets["action/large"]["offset"] == 1
     assert capture.targets["action/right_click"]["far_top_five"] == 1
+
+
+def test_keyboard_group() -> None:
+    """Recover one shortcut while turning a correct click into a false alarm."""
+    keys = np.array(records.KEY_ACTIONS)
+    chances = np.full((4, len(records.ACTIONS)), 1e-8, np.float32)
+    chances[:, 0] = [0.4, 0.1, 0.45, 0.9]
+    chances[:, keys] = [[0.3, 0.3], [0.8, 0.1], [0.36, 0.19], [0.05, 0.05]]
+    result = choices.keyboard(
+        np.log(chances),
+        np.array([keys[1], keys[0], 0, 0], np.int32),
+        np.array([True, True, True, False]),
+        np.ones(4, np.float32),
+    )
+    assert result["operation_ap"] == 1
+    assert result["payload_confidence_ap"] == 0.5
+    assert (result["complete"], result["merged_complete"]) == (1, 2)
+    assert (result["false_positives"], result["merged_false_positives"]) == (
+        0,
+        1,
+    )
+    assert result["merged_all"] == 2

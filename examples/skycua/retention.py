@@ -104,6 +104,7 @@ class Review:
         result["logp"] = jax.nn.log_softmax(scores["action"])
         if self.run.args.evaluate_only:
             result["slot"] = scores["slot"]
+            result["key_confidence"] = jax.nn.softmax(scores["key"]).max(axis=1)
             result["grid"] = inputs["grid"]
             result["patches"] = jax.lax.top_k(scores["patch"][:, 0], 5)[1]
         return result

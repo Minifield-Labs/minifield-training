@@ -114,6 +114,20 @@ split. The weights and features can adapt together. A failed exchange
 alone cannot establish that the model lost the skill. The report saves
 aggregate counts and scores. Features and labels stay in memory only.
 
+### Test when to use the keyboard
+
+The `keyboard` report ranks all action tasks twice. One ranking uses the
+sum of the predicted probabilities for keys and shortcuts. The other uses
+the confidence of the most likely key combination. Both measure average
+precision for identifying when the task requires a keyboard operation.
+
+The offline comparison groups the two operations. It selects the keyboard
+when either operation wins or their combined probability exceeds the
+winning probability. The predicted key determines the operation subtype.
+The key vocabulary distinguishes single keys from shortcuts. Count false
+positives on other tasks and complete decisions on all rows (`merged_all`).
+This comparison leaves the model and primary scores unchanged.
+
 ### Check where the pointer misses
 
 `targets` counts start locations on action tasks and grounding queries.
