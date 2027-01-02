@@ -45,6 +45,8 @@ the effect of more pixels at prediction time from training at that size.
 removing a plan or replacing it with one of equal token length. The
 [operation check](continuation.md#isolate-operation-errors) tests which
 errors persist after exchanging the two operation heads.
+[Rank proposed clicks](continuation.md#rank-proposed-clicks) by the existing
+operation and patch scores at fixed call limits.
 
 ## Predict one decision
 

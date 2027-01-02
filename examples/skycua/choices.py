@@ -117,6 +117,9 @@ class Capture:
     confidence: list[NDArray[np.float32]] = dataclasses.field(
         default_factory=list
     )
+    probabilities: list[NDArray[np.float32]] = dataclasses.field(
+        default_factory=list
+    )
     checks: list[NDArray[np.int32]] = dataclasses.field(default_factory=list)
 
     def locate(
@@ -197,6 +200,54 @@ class Capture:
         )
         results = np.stack([actual, outputs["action"], spatial, rest, complete])
         self.checks.append(results[:, valid].astype(np.int32))
+        self.probabilities.append(
+            np.stack(
+                [
+                    outputs["action_probability"][valid],
+                    outputs["patch_probability"][valid],
+                ]
+            ).astype(np.float32)
+        )
+
+    def ranked_clicks(
+        self, limits: tuple[int, ...] = (200, 500, 1000)
+    ) -> dict[str, object]:
+        """Rank proposed clicks without exposing outcomes to the selection."""
+        if any(n < 0 for n in limits):
+            raise ValueError("Negative click limit")
+        actual, chosen, _, _, success = np.concatenate(self.checks, axis=1)
+        click = records.ACTIONS.index("click")
+        calls = chosen == click
+        correct = actual[calls] == click
+        complete = success[calls].astype(bool)
+        op, patch = np.concatenate(self.probabilities, axis=1)[:, calls]
+        if not all(np.all((p >= 0) & (p <= 1)) for p in (op, patch)):
+            raise ValueError("Invalid confidence for a predicted click")
+
+        def counts(selected: NDArray[np.bool_]) -> dict[str, int]:
+            return {
+                "calls": int(selected.sum()),
+                "operations": int((selected & correct).sum()),
+                "complete": int((selected & complete).sum()),
+            }
+
+        report: dict[str, object] = {
+            "tasks": int(actual.size),
+            "all": counts(np.ones_like(correct)),
+        }
+        for name, score in (
+            ("operation", op),
+            ("patch", patch),
+            ("product", op * patch),
+        ):
+            ordered = np.sort(score)[::-1]
+            report[name] = {
+                str(n): counts(
+                    score > (ordered[n] if n < len(score) else -np.inf)
+                )
+                for n in limits
+            }
+        return report
 
     def score(self, head: jax.Array) -> dict[str, object]:
         """Apply one operation matrix. Leave all other outputs unchanged."""

@@ -192,6 +192,13 @@ class Continuation(train.Run):
                 },
             )
             self._record("keyboard", step, **link, comparisons=ranks | extra)
+            self._record(
+                "clicks",
+                step,
+                **link,
+                parent=captures[0].ranked_clicks(),
+                updated=captures[step].ranked_clicks(),
+            )
         stats = jax.devices()[0].memory_stats() or {}
         print(
             "REVIEWED",

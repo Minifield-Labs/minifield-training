@@ -128,6 +128,42 @@ def test_replayable_targets() -> None:
     assert scores["supported_accuracy_support"] == 3
 
 
+def test_ranked_clicks() -> None:
+    """Include wrong operations, preserve boundary ties and omit padding."""
+    guess = _labels("click", "click", "click", "click", "wait", "click")
+    actual = _labels("click", "wait", "click", "click", "wait", "click")
+    guess["action_probability"] = np.array([0.6, 1, 0.8, 0.8, 1, 1], np.float32)
+    guess["patch_probability"] = np.array(
+        [0.9, 0.2, 0.8, 0.4, 1, 1], np.float32
+    )
+    guess["key_confidence"] = np.zeros(6, np.float32)
+    guess["slot"] = np.zeros((6, 1), np.float32)
+    guess["operation_logits"] = np.zeros((6, len(records.ACTIONS)), np.float32)
+    actual["valid"][-1] = False
+    seen = np.ones(6, bool)
+    complete = np.array([False, False, True, True, True, True])
+    captured = choices.Capture(jnp.ones((len(records.ACTIONS), 1)))
+    captured.add(guess, actual, seen, complete)
+    scores = captured.ranked_clicks((1, 2, 6))
+    assert scores["tasks"] == 5
+    assert scores["all"] == {"calls": 4, "operations": 3, "complete": 2}
+    op = json_io.object_map(scores["operation"])
+    patch = json_io.object_map(scores["patch"])
+    joint = json_io.object_map(scores["product"])
+    assert op["2"] == {"calls": 1, "operations": 0, "complete": 0}
+    assert patch["1"] == {"calls": 1, "operations": 1, "complete": 0}
+    assert joint["1"] == {"calls": 1, "operations": 1, "complete": 1}
+    assert joint["2"] == {"calls": 2, "operations": 2, "complete": 1}
+    assert joint["6"] == scores["all"]
+    only_wait = choices.Capture(captured.head)
+    only_wait.add(guess, actual, guess["action"] != 0, complete)
+    assert only_wait.ranked_clicks()["all"] == {
+        "calls": 0,
+        "operations": 0,
+        "complete": 0,
+    }
+
+
 def test_click_probe() -> None:
     """A label change only recovers a task if the other fields match."""
     logits = np.full((4, len(records.ACTIONS)), -1, np.float32)
@@ -166,6 +202,8 @@ def test_operation_swap() -> None:
         guess["point"][:] = 0.5
         guess["point"][0] = 0.9
         guess["key_confidence"] = np.ones(5, np.float32)
+        guess["action_probability"] = np.ones(5, np.float32)
+        guess["patch_probability"] = np.ones(5, np.float32)
         guess["slot"] = np.array(
             [[1, 0], [0, 1], [0, 1], [1, 0], [0, 1]], np.float32
         )

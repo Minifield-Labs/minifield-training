@@ -238,6 +238,25 @@ Report actual false positives. Count retrieved tasks and exact payload
 matches separately for single keys and shortcuts. Use labeled validation rows
 to inspect ranking. They supply no threshold to the policy.
 
+### Rank proposed clicks
+
+The restored evaluation writes `clicks-XXXXXXXX.json` for the parent
+and restored policy. Use every predicted ordinary click on the 2,027
+Act tasks, including calls where another action was required. Count
+correct operations and complete decisions separately.
+
+Rank the calls 3 ways. Use the probability of the chosen operation,
+the probability of the most likely start patch and their product.
+Keep up to 200, 500 or 1,000 calls per ranking. If a tie crosses the
+limit, leave out that entire tie. Report the actual number selected.
+Use complete divided by selected for precision and selected divided
+by 2,027 for overall coverage.
+
+These scores measure how well the existing outputs rank clicks. A
+target can occupy several patches. Compare rankings within a resolution.
+The product serves as a ranking score. The policy makes the same
+predictions throughout.
+
 ### Check where the pointer misses
 
 `targets` counts start locations on action tasks and grounding queries.
