@@ -5,7 +5,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from examples.skycua import external
 from examples.skycua import overlap
 from examples.skycua import records
 from examples.skycua import screenspot
@@ -34,8 +33,8 @@ def test_native_boxes() -> None:
     edge = screenspot.admit(row, "desktop", "0" * 64, (20, 40))
     assert edge.clipped and edge.record.box == (0.5, 0.5, 1, 1)
     click = records.ACTIONS.index("click")
-    assert external.outcome(edge, click, 1, 1) == "hit"
-    assert external.outcome(edge, click, 1.01, 1) == "edge"
+    assert screenspot.outcome(edge, click, 1, 1) == "hit"
+    assert screenspot.outcome(edge, click, 1.01, 1) == "edge"
     with pytest.raises(ValueError, match="outside"):
         screenspot.admit(row, "desktop", "0" * 64, (20, 20))
 
@@ -54,24 +53,24 @@ def test_evaluate_visible_control() -> None:
         (100, 100),
     )
     click = records.ACTIONS.index("click")
-    assert external.outcome(task, click, 0.3, 0.2) == "hit"
-    assert external.outcome(task, click, 0.31, 0.2) == "edge"
-    assert external.outcome(task, click, 0.35, 0.2) == "near"
-    assert external.outcome(task, click, 0.38, 0.12) == "far"
+    assert screenspot.outcome(task, click, 0.3, 0.2) == "hit"
+    assert screenspot.outcome(task, click, 0.31, 0.2) == "edge"
+    assert screenspot.outcome(task, click, 0.35, 0.2) == "near"
+    assert screenspot.outcome(task, click, 0.38, 0.12) == "far"
     absent = records.ACTIONS.index("absent")
-    assert external.outcome(task, absent, 0.2, 0.3) == "other"
+    assert screenspot.outcome(task, absent, 0.2, 0.3) == "other"
     frame = {"same_pixels": False, "same_bytes": False, "thumbnail_rmse": 5}
-    assert external.groups(task, frame) == [
+    assert screenspot.groups(task, frame) == [
         "all",
         "web",
         "text",
         "web/text",
         "no_exact",
     ]
-    assert "no_exact" not in external.groups(
+    assert "no_exact" not in screenspot.groups(
         task, dict(frame, same_pixels=True)
     )
-    assert "distinct" in external.groups(task, dict(frame, thumbnail_rmse=6))
+    assert "distinct" in screenspot.groups(task, dict(frame, thumbnail_rmse=6))
 
 
 def test_nearest_screen() -> None:

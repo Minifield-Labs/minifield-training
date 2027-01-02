@@ -11,7 +11,8 @@ Use a separate CPU environment for the reference. Keep the training
 environment and checkout unchanged. The comparison needs the numerical,
 storage and image dependencies plus Transformers 5.19.0 with matching CPU
 builds of Torch, torchvision and torchaudio. Use the same staged model
-and dataset as the trainer.
+and dataset as the trainer. The reference imports JAX for parity checks.
+It runs without Optax.
 
 ```sh
 export JAX_PLATFORMS=cpu

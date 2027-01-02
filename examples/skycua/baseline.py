@@ -17,11 +17,10 @@ from examples.skycua import batch
 from examples.skycua import compare
 from examples.skycua import corpus
 from examples.skycua import decisions
-from examples.skycua import external
 from examples.skycua import images
-from examples.skycua import learn
 from examples.skycua import metrics
 from examples.skycua import parity
+from examples.skycua import policy
 from examples.skycua import records
 from examples.skycua import schedule
 from examples.skycua import screenspot
@@ -113,9 +112,14 @@ def ask_boxes(
 
 
 def screen_reference(
-    model: Any, root: Path, recipe: learn.Recipe, no_header: bool
+    model: Any,
+    root: Path,
+    size: tuple[int, int],
+    batch_size: int,
+    no_header: bool,
 ) -> dict[str, Any]:
     """Use the trained policy's scoring, image sizes and screenshot groups."""
+    policy.validate_canvas(*size)
     overlap = files.read_json(root, "overlap.json")
     count = 0
 
@@ -126,7 +130,7 @@ def screen_reference(
         inputs = []
         for item in tasks:
             source = screenspot.load_image(archive, item.filename)
-            rgb = images.canvas(source, recipe.size)
+            rgb = images.canvas(source, size)
             inputs.append((item.record.prompt, Image.fromarray(rgb)))
         result = ask_boxes(model, inputs, no_header)
         count += len(inputs)
@@ -134,12 +138,14 @@ def screen_reference(
             print("BOXES", count, flush=True)
         return result
 
-    output = external.evaluate(infer, recipe, root / "screenspot", overlap)
+    output = screenspot.evaluate(
+        infer, batch_size, root / "screenspot", overlap
+    )
     return dict(
         output,
         revision=screenspot.REVISION,
         overlap=json_io.digest(overlap),
-        size=list(recipe.size),
+        size=list(size),
         no_header=no_header,
     )
 
@@ -260,9 +266,13 @@ def run(
                     model, root / "decisions", size, versus
                 )
         elif screen_size:
-            recipe = learn.Recipe(batch_size=size).resized(screen_size)
+            width, height = screen_size
             with torch.inference_mode():
-                report.update(screen_reference(model, root, recipe, no_header))
+                report.update(
+                    screen_reference(
+                        model, root, (width, height), size, no_header
+                    )
+                )
             if versus:
                 prior = files.read_json(versus.parent, versus.name)
                 if any(

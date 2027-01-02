@@ -47,6 +47,11 @@ Different screens can share a layout. Report exact matches separately.
 
 ## Measure the released D1 box interface
 
+Both interfaces use `screenspot.evaluate` to batch tasks, group them by
+platform and target type, measure miss distances and count hits per
+screen. Both input dimensions must be positive multiples of 32.
+Supply the longer edge first. The loader swaps the dimensions for portrait frames.
+
 Use the [offline CPU setup](baseline.md#setup). After scoring a policy at
 the desired size, run the original D1 box API on the same resized RGB
 frames. Pass the unmodified task instruction with `--no-header`.

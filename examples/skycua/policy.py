@@ -26,6 +26,18 @@ CATEGORIES = {
 }
 
 
+def validate_canvas(width: int, height: int) -> None:
+    """Both D1 interfaces require a whole number of merged image patches."""
+    if (
+        not 0 < height <= width
+        or width % vision.STRIDE
+        or height % vision.STRIDE
+    ):
+        raise ValueError(
+            f"Expected landscape dimensions aligned to {vision.STRIDE}"
+        )
+
+
 def is_adapter(name: str) -> bool:
     """Identify the two language factors of a projection."""
     return name.endswith((".lora_A", ".lora_B"))

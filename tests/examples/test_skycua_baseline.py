@@ -9,7 +9,6 @@ from PIL import Image
 import pytest
 
 from examples.skycua import baseline
-from examples.skycua import learn
 from examples.skycua import metrics
 from examples.skycua import records
 from examples.skycua import screenspot
@@ -77,9 +76,7 @@ def test_original_at_matched_size(tmp_path: Path) -> None:
             screenspot, "load_image", return_value=Image.new("RGB", (64, 128))
         ),
     ):
-        report = baseline.screen_reference(
-            model, tmp_path, learn.Recipe(batch_size=2), True
-        )
+        report = baseline.screen_reference(model, tmp_path, (768, 512), 2, True)
     assert report["scores"]["all"] == [1, 1]
     assert report["screens"]["hits"] == [1]
     request = model.system_one_batch.call_args.args[0][0]
@@ -87,6 +84,12 @@ def test_original_at_matched_size(tmp_path: Path) -> None:
         "target": {"type": "box", "instructions": "Choose the title"}
     }
     assert request[2][0].size == (512, 768)
+
+
+def test_reference_needs_whole_patches(tmp_path: Path) -> None:
+    """Reject misaligned frames before reading the benchmark or running D1."""
+    with pytest.raises(ValueError, match="aligned"):
+        baseline.screen_reference(None, tmp_path, (1151, 768), 4, True)
 
 
 def test_box_presence_and_joint_accuracy() -> None:

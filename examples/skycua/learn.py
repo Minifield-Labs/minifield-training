@@ -28,19 +28,9 @@ class Recipe:
     rate: float = 8e-5
 
     def __post_init__(self) -> None:
-        if (
-            min(
-                self.batch_size, self.height, self.width, self.length, self.rank
-            )
-            < 1
-        ):
+        if min(self.batch_size, self.length, self.rank) < 1:
             raise ValueError("Invalid training dimensions")
-        if (
-            self.height % vision.STRIDE
-            or self.width % vision.STRIDE
-            or self.height > self.width
-        ):
-            raise ValueError("Expected landscape dimensions aligned to 32")
+        policy.validate_canvas(self.width, self.height)
         if not 0 < self.rate < 1:
             raise ValueError("Invalid learning rate")
 

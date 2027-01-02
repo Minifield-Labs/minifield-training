@@ -106,7 +106,9 @@ It evaluates the final model on all published validation rows.
 
 Use the [native D1 comparison](baseline.md) to check projected features
 and score the original box API on the same grounding queries.
-[Check ScreenSpot-v2](screenspot.md) for independent grounding results.
+[Check ScreenSpot-v2](screenspot.md) with the same evaluator for the native
+box interface and trained pointer. The CPU reference runs independently
+of the training optimizer.
 [Compare each stage checkpoint](metrics.md#compare-checkpoints) on all
 validation splits to measure how much earlier skills change.
 [Verify the final checkpoint](metrics.md#verify-the-restore-and-compare-the-original-d1)
