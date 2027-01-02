@@ -1,0 +1,99 @@
+"""Read one screenshot and prompt with a verified SkyCUA policy."""
+
+import argparse
+import dataclasses
+from pathlib import Path
+
+import jax
+import numpy as np
+from PIL import Image
+from tokenizers import Tokenizer  # type: ignore[import-untyped]
+
+from examples.skycua import batch
+from examples.skycua import images
+from examples.skycua import learn
+from examples.skycua import persist
+from examples.skycua import policy
+from examples.skycua import records
+from minifield_training.core import json_io
+from minifield_training.kernels import types
+from minifield_training.models.d1_omni import pretrained
+from minifield_training.models.d1_omni import text
+from minifield_training.models.d1_omni import vision
+
+
+def observation(
+    image: Image.Image, prompt: str, tokenizer: Tokenizer, recipe: learn.Recipe
+) -> types.HostBatch:
+    """Build the 3 input tensors independently of any training record."""
+    tokens = tokenizer.encode(prompt, add_special_tokens=False)
+    visible, _, _ = batch.window(tokens.ids, recipe.length)
+    ids = np.zeros((1, recipe.length), np.int32)
+    ids[0, : len(visible)] = visible
+    size = (recipe.width, recipe.height)
+    if image.width < image.height:
+        size = (recipe.height, recipe.width)
+    return {
+        "pixels": images.resize(image, size)[None],
+        "ids": ids,
+        "lengths": np.array([len(visible)], np.int32),
+    }
+
+
+def predict(
+    model: Path, snapshot: Path, image: Image.Image, prompt: str
+) -> dict[str, object]:
+    """Return all parallel head values from one label-free forward pass."""
+    identity, params = persist.adapter(snapshot)
+    if identity["version"] != 1 or identity["base"] != pretrained.BASE.revision:
+        raise ValueError("Expected a SkyCUA adapter for the pinned D1 revision")
+    recipe = learn.Recipe(**identity["recipe"])
+    cfg = text.Config()
+    expected = jax.eval_shape(
+        lambda key: policy.init(cfg, key, recipe.rank), jax.random.key(0)
+    )
+    types.validate_parameter_masters(
+        params, {k: v.shape for k, v in expected.items()}
+    )
+    tower = vision.Config()
+    pixels, base = policy.load(model, tower)
+    tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
+    frame = policy.layout(tokenizer)
+    if json_io.digest(dataclasses.asdict(frame)) != json_io.digest(
+        identity["layout"]
+    ):
+        raise ValueError("Tokenizer layout differs from training")
+    learner = learn.Learner(cfg, frame, recipe, identity["steps"])
+    inputs = observation(image, prompt, tokenizer, recipe)
+    encoded = learn.Encoder(tower, pixels)(inputs)
+    pred = jax.device_get(learner.predict(params, base, encoded))
+    result: dict[str, object] = {
+        name: value[0].tolist() for name, value in pred.items()
+    }
+    for key, vocab in (
+        ("action", records.ACTIONS),
+        ("key", records.KEYS),
+        ("direction", records.DIRECTIONS),
+        ("amount", records.AMOUNTS),
+    ):
+        result[key] = vocab[int(pred[key][0])]
+    return result
+
+
+def main() -> None:
+    """Print a prediction and leave all execution decisions to the caller."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--snapshot", type=Path, required=True)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--prompt", required=True)
+    args = parser.parse_args()
+    with Image.open(args.image) as image:
+        result = predict(args.model, args.snapshot, image, args.prompt)
+    print(json_io.canonical(result))
+
+
+if __name__ == "__main__":
+    main()

@@ -18,6 +18,14 @@ from minifield_training.artifacts import files
 type Pixels = npt.NDArray[np.uint8]
 
 
+def resize(source: Image.Image, size: tuple[int, int]) -> Pixels:
+    """Use the same RGB conversion and bicubic filter for each observation."""
+    rgb = source if source.mode == "RGB" else source.convert("RGB")
+    return np.asarray(
+        rgb.resize(size, Image.Resampling.BICUBIC), dtype=np.uint8
+    )
+
+
 class Images:
     """Share a bounded archive and resized-image cache across batch threads."""
 
@@ -91,9 +99,7 @@ class Images:
         if hashlib.sha256(encoded).hexdigest() != image:
             raise ValueError(f"Screenshot SHA-256 mismatch: {image}")
         with Image.open(io.BytesIO(encoded)) as source:
-            rgb = source if source.mode == "RGB" else source.convert("RGB")
-            resized = rgb.resize(self._size, Image.Resampling.BICUBIC)
-            pixels = np.asarray(resized, dtype=np.uint8)
+            pixels = resize(source, self._size)
         pixels.setflags(write=False)
         with self._lock:
             if self._capacity and not self._closed:

@@ -78,6 +78,14 @@ def _fetch(root: Path, entry: files.FileEntry) -> None:
             time.sleep(2**attempt)
 
 
+def model_entries() -> list[files.FileEntry]:
+    """Return the pinned model files used by both training and prediction."""
+    return [
+        files.FileEntry(f"model/{name}", digest)
+        for name, digest in _WEIGHTS.items()
+    ]
+
+
 def download(root: Path, workers: int = 8, limit_shards: int = 256) -> None:
     """Fetch exact inputs, leaving verified files reusable across restarts."""
     if not 1 <= workers <= 32 or not 0 <= limit_shards <= 256:
@@ -86,10 +94,7 @@ def download(root: Path, workers: int = 8, limit_shards: int = 256) -> None:
     fetch(_SUMS)
     lines = (root / _SUMS.path).read_text(encoding="ascii").splitlines()
     hashes = {name: digest for digest, name in map(str.split, lines)}
-    entries = [
-        files.FileEntry(f"model/{name}", digest)
-        for name, digest in _WEIGHTS.items()
-    ]
+    entries = model_entries()
     entries.extend(
         files.FileEntry(f"data/{name}", hashes[name]) for name in _LABELS
     )
@@ -114,6 +119,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--limit-shards", type=int, default=256)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--limit-shards", type=int, default=256)
+    selection.add_argument("--model-only", action="store_true")
     args = parser.parse_args()
-    download(args.root, args.workers, args.limit_shards)
+    if args.model_only:
+        for model_file in model_entries():
+            _fetch(args.root, model_file)
+        print("VERIFIED model")
+    else:
+        download(args.root, args.workers, args.limit_shards)

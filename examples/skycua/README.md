@@ -37,6 +37,33 @@ Use `--resume /path/to/step-XXXXXXXX` to restart from a saved update.
 checkpoint to score all 4 validation files. Each stage has its own
 [report](metrics.md). Different stages can reuse validation rows.
 
+## Predict one decision
+
+Use a checkout with the [training dependencies](#train) and a directory
+named `step-XXXXXXXX` from a [checkpoint](checkpoints.md). Copy
+`manifest.json` and `params.safetensors` into that directory. The base
+weights are separate. Skip the first command if the base is already staged.
+
+```sh
+python -m examples.skycua.stage --root "$HOME/sky" --model-only
+python -m examples.skycua.predict --model "$HOME/sky/model" \
+  --snapshot "$CHECKPOINT" --image screen.png \
+  --prompt "Act (desktop, landscape): Open the project named BaseJump."
+```
+
+For a grounding query, use a prompt like `Find (web, portrait): Search box`.
+Use the [training format](records.md#what-d1-sees) for history and prior
+plans. The command reads a local screenshot and prints one JSON object.
+It requires only the base and adapter. It executes no UI actions.
+
+The result contains every prediction head. Use the operation to select
+applicable fields from the [record contract](records.md#targets). For
+example, a click uses `point` and a drag uses both `point` and `end`.
+The auxiliary box contains normalized left, top, right and bottom edges.
+The `span` gives inclusive indices in the retained prompt tokens.
+`action_probability` and `patch_probability` refer to their separate
+heads. The host checks applicability, permission and screen freshness.
+
 ## Model
 
 The [scheduler](schedule.md) adds 12% rehearsal from prior stages.

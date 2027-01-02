@@ -42,22 +42,27 @@ def _name(step: object) -> str:
     return f"step-{step:08d}"
 
 
-def _inspect(directory: Path) -> dict[str, Any]:
+def _inspect(directory: Path, *, adapter_only: bool = False) -> dict[str, Any]:
     manifest = files.read_json(directory, _MANIFEST)
+    expected = {_PARAMS} if adapter_only else {_PARAMS, _OPT}
+    inventory = {path.name for path in directory.iterdir()}
+    if adapter_only:
+        inventory.discard(_OPT)
     if (
         manifest.get("format") != _FORMAT
         or _name(manifest.get("step")) != directory.name
         or not json_io.object_map(manifest.get("identity"))
         or not manifest.get("optimizer_tree")
-        or {path.name for path in directory.iterdir()}
-        != {_MANIFEST, _PARAMS, _OPT}
+        or inventory != expected | {_MANIFEST}
     ):
         raise ValueError("Wrong checkpoint format, step or inventory")
     hashes = json_io.object_map(manifest.pop("files", None))
+    if set(hashes) != {_PARAMS, _OPT}:
+        raise ValueError("Wrong checkpoint manifest inventory")
     paths = files.verify(
         directory,
-        (files.FileEntry(k, str(v)) for k, v in hashes.items()),
-        expected_paths=frozenset({_PARAMS, _OPT}),
+        (files.FileEntry(k, str(hashes[k])) for k in expected),
+        expected_paths=frozenset(expected),
     )
     metadata = {"snapshot": json_io.digest(manifest)}
     for path in paths.values():
@@ -65,6 +70,16 @@ def _inspect(directory: Path) -> dict[str, Any]:
             if source.metadata() != metadata:
                 raise ValueError("Checkpoint metadata mismatch")
     return manifest
+
+
+def adapter(directory: Path) -> tuple[dict[str, Any], types.Parameters]:
+    """Verify the manifest and read just the adapter and decision heads."""
+    manifest = _inspect(directory, adapter_only=True)
+    with safe_open(
+        directory / _PARAMS, framework="flax", backend="pread"
+    ) as source:
+        params = {key: source.get_tensor(key) for key in sorted(source.keys())}
+    return manifest["identity"], params
 
 
 def save(

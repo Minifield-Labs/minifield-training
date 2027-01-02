@@ -3,12 +3,15 @@
 import dataclasses
 
 import numpy as np
+from PIL import Image
 from tokenizers import Tokenizer  # type: ignore[import-untyped]
 from tokenizers import models
 from tokenizers import pre_tokenizers
 from tokenizers import processors
 
 from examples.skycua import batch
+from examples.skycua import learn
+from examples.skycua import predict
 from examples.skycua import records
 
 
@@ -70,6 +73,18 @@ def test_inputs_and_labels() -> None:
     for key, value in result.items():
         spatial = key in ("point", "end", "box")
         assert value.dtype == (np.float32 if spatial else np.int32)
+
+
+def test_unlabeled_screenshot() -> None:
+    """A standalone prompt keeps both text ends and the original orientation."""
+    frame = Image.new("L", (7, 13), color=90)
+    recipe = learn.Recipe(width=64, height=32, length=5)
+    inputs = predict.observation(frame, "a b c d e f g", _tokenizer(), recipe)
+    assert inputs.keys() == {"pixels", "ids", "lengths"}
+    assert inputs["pixels"].shape == (1, 64, 32, 3)
+    assert np.all(inputs["pixels"] == 90)
+    np.testing.assert_array_equal(inputs["ids"], [[3, 4, 7, 8, 9]])
+    np.testing.assert_array_equal(inputs["lengths"], [5])
 
 
 def test_retained_copy_only() -> None:

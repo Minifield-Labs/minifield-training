@@ -37,6 +37,17 @@ def _copy_span(
     return -1, -1
 
 
+def window(original: list[int], length: int) -> tuple[list[int], int, int]:
+    """Keep both prompt ends and report where the middle was removed."""
+    if not original or length < 1:
+        raise ValueError("Empty SkyCUA prompt")
+    head = round(0.4 * length)
+    dropped = max(0, len(original) - length)
+    if not dropped:
+        return original, head, 0
+    return original[:head] + original[head + dropped :], head, dropped
+
+
 def pack(
     rows: list[records.Record], tokenizer: Tokenizer, length: int
 ) -> types.HostBatch:
@@ -52,15 +63,9 @@ def pack(
     lengths = np.empty(len(rows), dtype=np.int32)
     span = np.full((len(rows), 2), -1, dtype=np.int32)
     handoff = np.asarray([row.handoff for row in rows], dtype=np.int32)
-    head = round(0.4 * length)
     for i, (row, tokens) in enumerate(zip(rows, encoded, strict=True)):
         original: list[int] = tokens.ids
-        if not original:
-            raise ValueError("Empty SkyCUA prompt")
-        dropped = max(0, len(original) - length)
-        visible = original
-        if dropped:
-            visible = original[:head] + original[head + dropped :]
+        visible, head, dropped = window(original, length)
         lengths[i] = len(visible)
         ids[i, : len(visible)] = visible
         if row.action in records.COPY_ACTIONS:

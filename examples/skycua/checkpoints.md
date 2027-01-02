@@ -17,6 +17,13 @@ Each immutable `step-XXXXXXXX/` directory has 3 files.
   and SHA-256 of both files. Each tensor file also binds the step and recipe
   in its metadata.
 
+For [standalone prediction](README.md#predict-one-decision), use
+`persist.adapter(directory)` with the manifest and parameters. It checks
+the parameter digest and the embedded snapshot identity. The predictor
+also checks the pinned base revision, tokenizer layout and parameter
+names, shapes, dtypes and finiteness. Only a full snapshot can resume
+training.
+
 The local writer checks finiteness and stages a whole directory before
 renaming it. A second save at the same step raises `FileExistsError`.
 

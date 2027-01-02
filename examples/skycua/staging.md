@@ -8,6 +8,9 @@ package and JAX installed. Use a dedicated directory on the VM with at least
 python -m examples.skycua.stage --root "$HOME/sky" --workers 8
 ```
 
+For standalone prediction, add `--model-only`. This selects only the 5
+base files and skips all dataset downloads.
+
 The command streams public files without credentials. It limits parallel
 transfers to 8 by default. Use 1 to 32 workers. It checks SHA-256 before
 each atomic rename. A transfer can take up to 6 attempts. Rerun the same

@@ -50,6 +50,15 @@ def test_optax_continuation(tmp_path: Path) -> None:
     (path / "optimizer.safetensors").write_bytes(b"truncated")
     with pytest.raises(ValueError, match="SHA-256"):
         persist.restore(path, template, _IDENTITY)
+    (path / "optimizer.safetensors").unlink()
+    identity, adapter = persist.adapter(path)
+    assert identity == {"seed": 43, "phases": ["grounding", "action"]}
+    np.testing.assert_array_equal(adapter["box"], current["box"])
+    with pytest.raises(ValueError, match="inventory"):
+        persist.restore(path, template, _IDENTITY)
+    (path / "params.safetensors").write_bytes(b"truncated")
+    with pytest.raises(ValueError, match="SHA-256"):
+        persist.adapter(path)
 
 
 def test_failure_is_atomic(tmp_path: Path) -> None:
