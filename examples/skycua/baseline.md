@@ -32,6 +32,14 @@ Each request sends the exact resized RGB image and one visible prompt
 to D1's native `box` question. The engine processes each question
 independently with `set_size=1`. The default batch size is 4 requests.
 
+Run a second comparison with `--no-header` and a fresh output path.
+This strips the Find prefix, platform and orientation from the prompt.
+It keeps the instruction text and any following context. Both versions
+use identical pixels and scoring. The output includes the prompt mode
+and per-screen success counts in screenshot digest order. A single
+fingerprint binds those counts to all parsed queries, independent of
+the batch size.
+
 The released engine returns no box when its calibrated presence falls
 below 0.5. Map this result to `absent`. Otherwise, use the box center
 for the click. Count missing predictions on visible controls as misses.

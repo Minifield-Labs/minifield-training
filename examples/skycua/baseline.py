@@ -82,7 +82,19 @@ def decode(answers: list[dict[str, Any]]) -> types.HostBatch:
     }
 
 
-def evaluate(model: Any, root: Path, size: int) -> dict[str, float | int]:
+def instruction(prompt: str, no_header: bool) -> str:
+    """Optionally remove the task mode, platform and orientation prefix."""
+    if not no_header:
+        return prompt
+    head, separator, body = prompt.partition(": ")
+    if not separator or not head.startswith("Find (") or not body:
+        raise ValueError("Unexpected grounding prompt")
+    return body
+
+
+def evaluate(
+    model: Any, root: Path, size: int, no_header: bool
+) -> dict[str, object]:
     """Score independent questions with the same pixels as the new policy."""
     data = root / "data"
     rows = corpus.grounding_validation(data)
@@ -90,6 +102,7 @@ def evaluate(model: Any, root: Path, size: int) -> dict[str, float | int]:
     tokenizer.no_padding()
     tokenizer.no_truncation()
     report = metrics.Report()
+    screens = metrics.Screens()
     start = time.monotonic()
     count = 0
     with contextlib.ExitStack() as stack:
@@ -103,7 +116,10 @@ def evaluate(model: Any, root: Path, size: int) -> dict[str, float | int]:
             for row in actual:
                 rgb = readers[step.portrait].load(row.image)
                 questions = {
-                    "target": {"type": "box", "instructions": row.prompt}
+                    "target": {
+                        "type": "box",
+                        "instructions": instruction(row.prompt, no_header),
+                    }
                 }
                 requests.append((None, questions, [Image.fromarray(rgb)]))
             answers = model.system_one_batch(requests, set_size=1)
@@ -111,7 +127,8 @@ def evaluate(model: Any, root: Path, size: int) -> dict[str, float | int]:
                 raise ValueError("Lost a reference answer")
             labels = batch.pack(actual, tokenizer, 224)
             labels["valid"] = np.ones(len(actual), np.bool_)
-            report.update_grounding(decode(answers), labels)
+            hits = report.update_grounding(decode(answers), labels)
+            screens.update(actual, hits)
             count += len(actual)
             if count == size or count % 40 == 0 or count == len(rows):
                 print(
@@ -121,10 +138,16 @@ def evaluate(model: Any, root: Path, size: int) -> dict[str, float | int]:
                     round(time.monotonic() - start, 2),
                     flush=True,
                 )
-    return report.result()
+    return {
+        "grounding": report.result(),
+        "screens": screens.result(),
+        "no_header": no_header,
+    }
 
 
-def run(root: Path, output: Path, size: int, check_only: bool) -> None:
+def run(
+    root: Path, output: Path, size: int, check_only: bool, no_header: bool
+) -> None:
     """Use only the verified offline directory for the released Python code."""
     if (
         os.environ.get("JAX_PLATFORMS") != "cpu"
@@ -162,9 +185,15 @@ def run(root: Path, output: Path, size: int, check_only: bool) -> None:
         }
         if not check_only:
             with torch.inference_mode():
-                report["grounding"] = evaluate(model, root, size)
+                report.update(evaluate(model, root, size, no_header))
         files.write_json(output, report)
-        print("REFERENCE", json_io.canonical(report), flush=True)
+        print(
+            "REFERENCE",
+            json_io.canonical(
+                {k: v for k, v in report.items() if k != "screens"}
+            ),
+            flush=True,
+        )
 
 
 def main() -> None:
@@ -174,6 +203,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--parity-only", action="store_true")
+    parser.add_argument("--no-header", action="store_true")
     parser.add_argument("--batch-size", type=int, default=4)
     args = parser.parse_args()
     if args.prepare:
@@ -181,7 +211,13 @@ def main() -> None:
         return
     if not args.output or args.output.exists() or args.batch_size < 1:
         parser.error("Specify a fresh --output and positive --batch-size")
-    run(args.root, args.output, args.batch_size, args.parity_only)
+    run(
+        args.root,
+        args.output,
+        args.batch_size,
+        args.parity_only,
+        args.no_header,
+    )
 
 
 if __name__ == "__main__":

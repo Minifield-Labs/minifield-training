@@ -1,11 +1,13 @@
 """Accumulate SkyCUA evaluation scores without retaining observations."""
 
 import collections
+import dataclasses
 
 import numpy as np
 from numpy.typing import NDArray
 
 from examples.skycua import records
+from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 _ABSENT = records.ACTIONS.index("absent")
@@ -24,6 +26,33 @@ def _iou(
     result = np.zeros(len(target), dtype=np.float32)
     np.divide(overlap, union, out=result, where=union > 0)
     return result
+
+
+class Screens:
+    """Collect joint grounding counts by screenshot across different batches."""
+
+    def __init__(self) -> None:
+        self._queries: list[str] = []
+        self._correct = collections.Counter[str]()
+        self._count = collections.Counter[str]()
+
+    def update(
+        self, rows: list[records.Record], hits: NDArray[np.bool_]
+    ) -> None:
+        """Count only real rows and bind results to the same parsed queries."""
+        for row, hit in zip(rows, hits, strict=True):
+            self._queries.append(json_io.digest(dataclasses.asdict(row)))
+            self._count[row.image] += 1
+            self._correct[row.image] += int(hit)
+
+    def result(self) -> dict[str, object]:
+        """Exclude screenshot IDs and prompts from the published counters."""
+        ids = sorted(self._count)
+        return {
+            "queries": json_io.digest(sorted(self._queries)),
+            "counts": [self._count[k] for k in ids],
+            "hits": [self._correct[k] for k in ids],
+        }
 
 
 class Report:
@@ -81,6 +110,7 @@ class Report:
         np.add.at(self._correct, action[active & correct], 1)
         self._add("action_accuracy", correct[active])
         absent = pred["action"] == _ABSENT
+        self._add("predicted_absent", absent[active])
         self._add("absent_precision", correct[active & absent])
         self._add("absent_recall", correct[active & (action == _ABSENT)])
 
@@ -103,6 +133,7 @@ class Report:
         spatial("drag_both_within_03", hit & end_hit, drag)
         box = labels["box"].astype(np.float32, copy=False)
         boxed = active & (box >= 0).all(axis=1)
+        spatial("unboxed_within_03", hit, points & ~boxed)
         point = pred["point"]
         inside = ((point >= box[:, :2]) & (point <= box[:, 2:])).all(axis=1)
         spatial("point_in_box", np.asarray(inside, np.bool_), boxed)

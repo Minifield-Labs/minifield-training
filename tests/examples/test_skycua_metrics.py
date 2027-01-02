@@ -70,6 +70,8 @@ def test_spatial_hits() -> None:
     report = metrics.Report()
     report.update(pred, labels)
     scores = report.result()
+    assert scores["unboxed_within_03_support"] == 3
+    assert scores["action_unboxed_within_03"] == 1 / 3
     assert scores["point_within_03"] == 0.75
     assert scores["action_point_within_03"] == 0.25
     assert scores["drag_both_within_03"] == 1 / 3
