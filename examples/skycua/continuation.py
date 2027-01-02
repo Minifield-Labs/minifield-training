@@ -156,6 +156,10 @@ class Continuation(train.Run):
                 ),
                 evaluation=json_io.digest(results),
                 comparisons=choices.compare(captures[0], captures[step]),
+                targets={
+                    "parent": captures[0].targets,
+                    "updated": captures[step].targets,
+                },
             )
         stats = jax.devices()[0].memory_stats() or {}
         print(

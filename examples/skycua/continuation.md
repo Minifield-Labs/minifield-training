@@ -86,7 +86,7 @@ to check for changes with the SkyCUA heads removed.
 
 Use `--evaluate-only --resume "$CHECKPOINT"` with the original output
 directory. The evaluation checks the original scores before it writes
-`choices-XXXXXXXX.json`. The report covers only Act rows on the action
+`choices-XXXXXXXX.json`. The head comparison covers only Act rows on the action
 split. With `--gcs` it also verifies a private copy.
 
 At each restore, capture the final features from the parent and the
@@ -113,3 +113,24 @@ A successful exchange shows which combination recovers a skill on this
 split. The weights and features can adapt together. A failed exchange
 alone cannot establish that the model lost the skill. The report saves
 aggregate counts and scores. Features and labels stay in memory only.
+
+### Check where the pointer misses
+
+`targets` counts start locations on action tasks and grounding queries.
+It scores locations independently of the selected operation. Separate
+points without boxes from annotated boxes. A small box has at least one
+side shorter than a grid cell. The right-click counts overlap these groups.
+
+Each labeled start belongs to one group of outcomes.
+
+- `hit` means the predicted point meets the original scoring rule.
+- `offset` means the selected patch contains a possible hit.
+- `adjacent` means only a neighboring patch could reach the target within
+  one cell of the selection.
+- `far` means neither the selection nor a neighbor could reach it.
+
+Use the closed patch boundary for these upper bounds. For points,
+measure the shortest normalized distance from the cell to the point.
+For boxes, check whether the cell intersects the box. `far_top_five`
+counts the far misses where one of the 5 highest-ranked patches could
+reach the target. The model never receives the target during prediction.

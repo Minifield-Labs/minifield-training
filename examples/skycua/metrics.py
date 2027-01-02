@@ -10,6 +10,7 @@ from examples.skycua import records
 from minifield_training.core import json_io
 from minifield_training.kernels import types
 
+POINT_TOLERANCE = 0.03
 _ABSENT = records.ACTIONS.index("absent")
 _DRAG = records.ACTIONS.index("drag")
 
@@ -126,7 +127,9 @@ class Report:
         def close(field: str) -> NDArray[np.bool_]:
             guess = pred[field].astype(np.float32, copy=False)
             delta = guess - labels[field].astype(np.float32, copy=False)
-            return np.asarray(np.linalg.norm(delta, axis=1) <= 0.03, np.bool_)
+            return np.asarray(
+                np.linalg.norm(delta, axis=1) <= POINT_TOLERANCE, np.bool_
+            )
 
         points = active & (labels["point"] >= 0).all(axis=1)
         hit = close("point")

@@ -183,3 +183,40 @@ def test_operation_swap() -> None:
     original.checks[0][1, 0] = 0
     with pytest.raises(ValueError, match="replay"):
         choices.compare(original, updated)
+
+
+def test_cell_reach() -> None:
+    """Bound offset and reranking gains on a rectangular patch grid."""
+    labels = _labels(
+        "click", "click", "click", "right_click", "click", "click", "click"
+    )
+    labels["valid"][-1] = False
+    labels["point"][:] = [
+        (0.03, 0.12),
+        (0.15, 0.2),
+        (0.2, 0.1),
+        (0.83, 0.12),
+        (0.21, 0.1),
+        (0.34, 0.5),
+        (0.03, 0.12),
+    ]
+    labels["box"][4] = [0.20, 0.05, 0.25, 0.14]
+    labels["box"][5] = [0.085, 0.08, 0.5, 0.8]
+    outputs: types.HostBatch = {
+        "grid": np.array([8, 4], np.int32),
+        "patches": np.tile(np.array([0, 1, 8, 4, 6], np.int32), (7, 1)),
+        "point": np.tile(np.array([0.03, 0.12], np.float32), (7, 1)),
+    }
+    capture = choices.Capture(jnp.ones((len(records.ACTIONS), 2)))
+    capture.locate("action", outputs, labels, np.ones(7, np.bool_))
+    assert capture.targets["action/point"] == {
+        "rows": 4,
+        "hit": 1,
+        "offset": 1,
+        "adjacent": 1,
+        "far": 1,
+        "far_top_five": 1,
+    }
+    assert capture.targets["action/small"]["adjacent"] == 1
+    assert capture.targets["action/large"]["offset"] == 1
+    assert capture.targets["action/right_click"]["far_top_five"] == 1

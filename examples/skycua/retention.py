@@ -104,6 +104,8 @@ class Review:
         result["logp"] = jax.nn.log_softmax(scores["action"])
         if self.run.args.evaluate_only:
             result["slot"] = scores["slot"]
+            result["grid"] = inputs["grid"]
+            result["patches"] = jax.lax.top_k(scores["patch"][:, 0], 5)[1]
         return result
 
     def stage(
@@ -133,8 +135,12 @@ class Review:
                     raise FloatingPointError("Invalid operation distribution")
                 groups = audit.slices(step)
                 hits = reports["all"].update(predictions, host)
-                if capture is not None and "task" in groups:
-                    capture.add(predictions, host, groups["task"], hits)
+                if capture is not None:
+                    if phase == "grounding":
+                        capture.locate(phase, predictions, host, groups["all"])
+                    elif "task" in groups:
+                        capture.locate(phase, predictions, host, groups["task"])
+                        capture.add(predictions, host, groups["task"], hits)
                 point = np.where(
                     host["point"] >= 0, predictions["point"], -1.0
                 ).astype(np.float32)
@@ -175,11 +181,14 @@ class Review:
     ) -> dict[str, object]:
         """Measure each checkpoint against the same initial decisions."""
         results: dict[str, object] = {}
+        if self.run.args.evaluate_only:
+            self.captures[step] = choices.Capture(policy["action"])
         for phase in records.STAGES:
-            capture = None
-            if self.run.args.evaluate_only and phase == "action":
-                capture = choices.Capture(policy["action"])
-                self.captures[step] = capture
+            capture = (
+                self.captures.get(step)
+                if phase in ("grounding", "action")
+                else None
+            )
             splits = self.stage(phase, encoder, language, policy, capture)
             results[phase] = splits
             name = "task" if "task" in splits else "all"

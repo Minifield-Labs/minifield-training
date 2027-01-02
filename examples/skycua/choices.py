@@ -30,8 +30,69 @@ class Capture:
     """Keep only the Act features and independent decision checks in memory."""
 
     head: jax.Array
+    targets: dict[str, collections.Counter[str]] = dataclasses.field(
+        default_factory=dict
+    )
     slots: list[types.HostArray] = dataclasses.field(default_factory=list)
     checks: list[NDArray[np.int32]] = dataclasses.field(default_factory=list)
+
+    def locate(
+        self,
+        stage: str,
+        outputs: types.HostBatch,
+        labels: types.HostBatch,
+        mask: NDArray[np.bool_],
+    ) -> None:
+        """Bound the number of recoverable start locations per patch."""
+        grid = np.asarray(outputs["grid"], np.float32)
+        y, x = np.divmod(outputs["patches"], int(grid[0]))
+        cell = np.stack([x, y], -1).astype(np.float32)
+        box = labels["box"].astype(np.float32)
+        boxed = np.asarray((box >= 0).all(axis=1), np.bool_)
+        point = labels["point"].astype(np.float32)
+        start = np.where(boxed[:, None], box[:, :2], point)[:, None]
+        stop = np.where(boxed[:, None], box[:, 2:], point)[:, None]
+        radius = (~boxed[:, None]).astype(np.float32) * metrics.POINT_TOLERANCE
+
+        def reachable(
+            low: NDArray[np.float32], high: NDArray[np.float32]
+        ) -> NDArray[np.bool_]:
+            gap = np.maximum(np.maximum(start - high, low - stop), 0)
+            return np.asarray(np.linalg.norm(gap, axis=-1) <= radius, np.bool_)
+
+        guess = outputs["point"][:, None].astype(np.float32)
+        hit = reachable(guess, guess)[:, 0]
+        choices = reachable(cell / grid, (cell + 1) / grid)
+        same = choices[:, 0]
+        near = reachable((cell[:, :1] - 1) / grid, (cell[:, :1] + 2) / grid)[
+            :, 0
+        ]
+        valid = mask & labels["valid"].astype(bool) & (point >= 0).all(axis=1)
+        small = ((box[:, 2:] - box[:, :2]) * grid < 1).any(axis=1)
+        for name, subset in (
+            ("point", ~boxed),
+            ("small", boxed & small),
+            ("large", boxed & ~small),
+            (
+                "right_click",
+                labels["action"] == records.ACTIONS.index("right_click"),
+            ),
+        ):
+            active = valid & subset
+            if not active.any():
+                continue
+            counter = self.targets.setdefault(
+                stage + "/" + name, collections.Counter()
+            )
+            far = active & ~hit & ~near
+            counter.update(
+                rows=int(active.sum()),
+                hit=int((active & hit).sum()),
+                offset=int((active & ~hit & same).sum()),
+                adjacent=int((active & ~hit & ~same & near).sum()),
+                far=int(far.sum()),
+                far_top_five=int((far & choices.any(axis=1)).sum()),
+            )
 
     def add(
         self,
@@ -62,7 +123,7 @@ class Capture:
         raw = np.asarray(scores)
         logp = np.asarray(jax.nn.log_softmax(scores))
         equal = np.asarray(jax.nn.log_softmax(scores * (norms.mean() / norms)))
-        if not np.isfinite(logp).all():
+        if not np.isfinite(logp).all() or not np.isfinite(equal).all():
             raise ValueError("Nonfinite operation probabilities")
         expected, chosen, spatial, other, complete = np.concatenate(
             self.checks, axis=1
