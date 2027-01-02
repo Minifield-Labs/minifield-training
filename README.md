@@ -56,6 +56,11 @@ The local commit hook runs the fast structural checks. CI runs the full quality
 command. GitHub branch protection must require the `CPU quality and package`
 job; local hooks can be bypassed. Repository files don't enforce server settings.
 
+## Interface decisions
+
+The [SkyCUA example](examples/skycua/README.md) uses the d1-Omni vision and
+language components for screen grounding and action selection.
+
 ## Package boundaries
 
 The [executable dependency policy](architecture.toml) assigns 15 owners:
