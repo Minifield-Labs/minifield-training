@@ -73,6 +73,41 @@ the next section with `--scale` in place of `--parent PATH`. It checks
 the update, settings and screenshot groups, and records the training
 and scoring sizes for both runs.
 
+## Test patch-to-word attention
+
+The screen comes before the instruction in the causal backbone. The last
+slot sees both. The patch features can only see earlier tokens.
+Use `--mode lora --match-prompt` in a fresh continuation to test whether
+individual patches benefit from selecting words in the instruction.
+
+The new branch uses 4 heads of width 64. Each normalized 256-dimensional
+patch queries the final prompt states. The mask excludes the assistant
+suffix and padding. Both the start and end queries see the refined patch
+keys. The offset and box path keeps the original features. The action
+slot, objective and order of observations stay the same.
+
+The key and value projections use the continuation seed. A zero output
+projection preserves the original pointer at step 0. The new 1,114,112
+weights get their own optimizer group with norm clipping at 1 and a
+learning rate 10 times the continued adapter rate. At the default
+settings this peaks at 0.0001 after 300 updates. Gradients flow through
+the shared adapters.
+
+Keep `--match-prompt` on restore. Compare with the ordinary LoRA
+continuation from the same parent, at the same size and step. Score
+the trained checkpoint again with each of these flags in a fresh
+evaluation directory. They also work in `examples.skycua.external`.
+
+- `--ablate uniform` averages the visible prompt values for every patch.
+- `--ablate off` removes the direct residual at the output projection.
+
+Use `examples.skycua.retention --matcher` with the ordinary run or an
+ablation as `--control` and the learned matcher as `--candidate`. Check
+complete actions first, then inspect distant misses and ScreenSpot-v2.
+Compare against the disabled branch to measure what remains after training
+when the residual is removed. The uniform branch tests whether the model
+needs patch-specific weights.
+
 ## Measure plan sensitivity
 
 Compare the same 100 collaboration examples with their prior plan

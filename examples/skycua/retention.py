@@ -326,6 +326,39 @@ def scale(
         raise ValueError("Scale comparison requires a matched training run")
     if before == after:
         raise ValueError("Identical canvas sizes")
+    return _contrast(control, candidate, before, after)
+
+
+def matcher(
+    control: dict[str, object], candidate: dict[str, object]
+) -> dict[str, object]:
+    """Compare a learned matcher with a matched control."""
+    trained = json_io.object_map(candidate["identity"])
+    if (
+        trained.get("matcher") != "four-head-v1"
+        or "ablate" in trained
+        or not control["step"]
+        or control["step"] != candidate["step"]
+    ):
+        raise ValueError("Expected matched steps with a learned matcher")
+    plain = trained.copy()
+    plain.pop("matcher")
+    for name, expected in (
+        ("unchanged", plain),
+        ("off", dict(trained, ablate="off")),
+        ("uniform", dict(trained, ablate="uniform")),
+    ):
+        if control["identity"] == expected:
+            return _contrast(control, candidate, name, "four-head-v1")
+    raise ValueError("Expected matched settings and one control")
+
+
+def _contrast(
+    control: dict[str, object],
+    candidate: dict[str, object],
+    before: object,
+    after: object,
+) -> dict[str, object]:
     base, current = _screens(control), _screens(candidate)
     if base.keys() != current.keys():
         raise ValueError("Different validation groups")
@@ -345,6 +378,7 @@ def main() -> None:
     match = parser.add_mutually_exclusive_group(required=True)
     match.add_argument("--parent", type=Path)
     match.add_argument("--scale", action="store_true")
+    match.add_argument("--matcher", action="store_true")
     for role in ("control", "candidate", "output"):
         parser.add_argument("--" + role, type=Path, required=True)
     args = parser.parse_args()
@@ -354,6 +388,8 @@ def main() -> None:
     )
     if args.scale:
         comparison = scale(control, candidate)
+    elif args.matcher:
+        comparison = matcher(control, candidate)
     else:
         parent = files.read_json(args.parent.parent, args.parent.name)
         comparison = paired(parent, control, candidate)

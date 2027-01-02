@@ -94,6 +94,10 @@ geometry at the target patch. Inference selects the highest scoring
 patch. Two text queries select the inclusive endpoints of a copy span.
 The host validates span order and applicability before use.
 
+The [optional prompt matcher](continuation.md#test-patch-to-word-attention)
+lets each patch read individual prompt tokens in the same pass. The
+prediction loader detects the extra weights from the checkpoint.
+
 The loss adds operation and patch cross-entropy, twice the mean absolute
 offset error, mean absolute box error and 0.25 times the sum of applicable
 parameter and proxy losses. Each term uses only its labeled rows. The

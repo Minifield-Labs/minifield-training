@@ -1,6 +1,7 @@
 """Score one direct UI decision per ScreenSpot-v2 instruction."""
 
 import argparse
+import dataclasses
 from pathlib import Path
 import zipfile
 
@@ -9,6 +10,7 @@ import numpy as np
 from examples.skycua import compare
 from examples.skycua import learn
 from examples.skycua import persist
+from examples.skycua import policy
 from examples.skycua import predict
 from examples.skycua import screenspot
 from minifield_training.artifacts import files
@@ -45,6 +47,7 @@ def main() -> None:
     parser.add_argument(
         "--size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT")
     )
+    parser.add_argument("--ablate", choices=("off", "uniform"))
     parser.add_argument("--versus", type=Path)
     parser.add_argument("--gcs")
     args = parser.parse_args()
@@ -53,6 +56,10 @@ def main() -> None:
     root = args.root
     overlap = files.read_json(root, "overlap.json")
     engine = predict.load(root / "model", args.snapshot)
+    if args.ablate:
+        engine = dataclasses.replace(
+            engine, params=policy.ablate(engine.params, args.ablate)
+        )
     recipe = engine.learner.recipe.resized(args.size)
 
     def infer(
@@ -70,6 +77,8 @@ def main() -> None:
         size=list(recipe.size),
         train_size=list(engine.learner.recipe.size),
     )
+    if args.ablate:
+        report["ablate"] = args.ablate
     if args.versus:
         original = files.read_json(args.versus.parent, args.versus.name)
         if report["overlap"] != original["overlap"]:

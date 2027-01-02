@@ -74,6 +74,70 @@ def _fixture() -> tuple[full.Full, learn.State, types.HostBatch]:
     return trainer, state, host
 
 
+def test_prompt_matcher() -> None:
+    """A zero residual preserves initial logits and still learns on step one."""
+    trainer, state, host = _fixture()
+    opt = trainer.learner
+    body, heads = policy.split(state["params"])
+    pixels, base = full.compute(body)
+    batch = learn.Encoder(trainer.tower, pixels)(host)
+    model = learn.Learner(
+        opt.cfg,
+        opt.layout,
+        opt.recipe,
+        20,
+        separate_heads=True,
+        match_prompt=True,
+    )
+    params = heads | policy.init_match(opt.cfg, jax.random.key(2), depth=8)
+    before = opt.scores(heads, base, batch)
+    initial = model.scores(params, base, batch)
+    for name in before:
+        np.testing.assert_array_equal(before[name], initial[name])
+    first = {"params": params, "opt": model.tx.init(params)}
+    second, terms = model.train(first, base, batch)
+    assert float(terms["match_grad"]) > 0
+    assert bool(jnp.any(second["params"]["match.output"]))
+    for _ in range(9):
+        second, _ = model.train(second, base, batch)
+    updated = model.scores(second["params"], base, batch)
+    muted = model.scores(policy.ablate(second["params"], "off"), base, batch)
+    assert bool(jnp.any(updated["patch"] != muted["patch"]))
+    for name in updated.keys() - {"patch"}:
+        np.testing.assert_array_equal(updated[name], muted[name])
+    with pytest.raises(ValueError, match="trained"):
+        policy.ablate({}, "uniform")
+
+
+def test_matching_mask() -> None:
+    """Ignore suffix tokens, padding and examples with no prompt."""
+    eye = jnp.eye(4)
+    params = {name: eye for name in policy.MATCH_KEYS}
+    patches = jnp.array([[[1.0, 1.0, 1.0, 1.0], [-1.0, -1.0, -1.0, -1.0]]] * 2)
+    tokens = jnp.array(
+        [[[1.0, 1.0, 1.0, 1.0], [-1.0, -1.0, -1.0, -1.0], [20.0] * 4]] * 2
+    )
+    live = jnp.arange(3) < jnp.array([2, 0])[:, None, None]
+    points = policy.match_prompt(params, patches, tokens, live)
+    np.testing.assert_array_equal(points[1], patches[1])
+    assert float(points[0, 0, 0]) > 1.5 and float(points[0, 1, 0]) < -1.5
+    changed = tokens.at[:, 2].set(-20.0)
+    np.testing.assert_array_equal(
+        policy.match_prompt(params, patches, changed, live), points
+    )
+    pooled = policy.ablate(params, "uniform")
+    np.testing.assert_array_equal(
+        policy.match_prompt(pooled, patches, tokens, live), patches
+    )
+    assert np.all(
+        np.isfinite(
+            jax.grad(
+                lambda v: policy.match_prompt(params, patches, v, live).sum()
+            )(tokens)
+        )
+    )
+
+
 def test_full_gradient_and_resume(tmp_path: Path) -> None:
     """Compare split backpropagation with a single differentiated graph."""
     trainer, state, host = _fixture()
@@ -248,3 +312,12 @@ def test_scale_contrast() -> None:
     with pytest.raises(ValueError, match="matched"):
         changed["seed"] = 2
         retention.scale(control, dict(high, identity={"recipe": changed}))
+    match = {"recipe": run, "matcher": "four-head-v1"}
+    learned = dict(control, identity=match)
+    pooled = dict(control, identity=dict(match, ablate="uniform"))
+    assert retention.matcher(control, learned)["control"] == "unchanged"
+    assert retention.matcher(pooled, learned)["control"] == "uniform"
+    with pytest.raises(ValueError, match="matched"):
+        retention.matcher(high, learned)
+    with pytest.raises(ValueError, match="matched"):
+        retention.matcher(learned, learned)
