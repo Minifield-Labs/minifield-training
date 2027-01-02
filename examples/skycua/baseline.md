@@ -47,3 +47,40 @@ Compare `action_point_in_box`, `action_point_within_03`, absent precision
 and absent recall using the [common score definitions](metrics.md).
 This comparison measures grounding only. Score action selection on its
 own validation split.
+
+## Test retention with the original box head
+
+Use the same offline CPU environment as the native reference. Start
+a fresh process for each checkpoint. The loader measures the original
+projection parity first. It then updates the reference model in memory
+before the engine fuses its weights. The native box head stays fixed.
+The SkyCUA decision heads never enter the native box engine.
+
+```sh
+export JAX_PLATFORMS=cpu HF_HUB_OFFLINE=1
+python -u -m examples.skycua.baseline --root "$HOME/sky" --no-header \
+  --snapshot "$PARENT" --versus "$HOME/sky/plain.json" \
+  --output "$HOME/sky/native-parent.json"
+python -u -m examples.skycua.baseline --root "$HOME/sky" --no-header \
+  --snapshot "$FULL" --versus "$HOME/sky/native-parent.json" \
+  --output "$HOME/sky/native-full.json"
+python -u -m examples.skycua.baseline --root "$HOME/sky" --no-header \
+  --snapshot "$FULL" --detach-adapter --versus "$HOME/sky/plain.json" \
+  --output "$HOME/sky/native-backbone.json"
+```
+
+Set `PARENT` to the final first-pass checkpoint. Set `FULL` to a full
+checkpoint. Use the unmodified model's plain-instruction report as
+`plain.json`. Each comparison checks the same queries and resamples
+whole screenshots.
+
+The adapter path adds `2 BA` to the 70 language projections in FP32.
+Full checkpoints first install their image, merger and language weights
+at the BF16 forward precision. `--detach-adapter` keeps only the changes
+to those weights. This isolates how full training affected the original
+box behavior after the adapter is removed.
+
+The report counts changed FP32 parameters and those still changed after
+BF16 rounding. It also gives the change in weights as a fraction of
+their original L2 norm, before adding the adapter. Use `--parity-only`
+with a snapshot to inspect the weights without running the queries.

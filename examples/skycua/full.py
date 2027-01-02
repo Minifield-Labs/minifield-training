@@ -5,38 +5,30 @@ import jax.numpy as jnp
 import numpy as np
 
 from examples.skycua import learn
+from examples.skycua import policy
 from minifield_training.kernels import types
 from minifield_training.models.d1_omni import vision
 from minifield_training.optimizers import adafactor
 
-_BACKBONE = "backbone."
-
-
-def split(
-    params: types.Parameters,
-) -> tuple[types.Parameters, types.Parameters]:
-    """Separate the learned backbone masters from the original policy layout."""
-    return (
-        types.slice_parameters(params, _BACKBONE),
-        {k: v for k, v in params.items() if not k.startswith(_BACKBONE)},
-    )
-
 
 def _partition(
-    policy: types.Parameters,
+    params: types.Parameters,
 ) -> tuple[types.Parameters, types.Parameters]:
-    fixed = {k: v for k, v in policy.items() if learn.is_adapter(k)}
-    heads = {k: v for k, v in policy.items() if k not in fixed}
+    fixed = {k: v for k, v in params.items() if policy.is_adapter(k)}
+    heads = {k: v for k, v in params.items() if k not in fixed}
     if not fixed or not heads:
         raise ValueError("Expected the parent LoRA and decision heads")
     return fixed, heads
 
 
 def _state(
-    body: adafactor.State, policy: types.Parameters, slots: object
+    body: adafactor.State, params: types.Parameters, slots: object
 ) -> learn.State:
     return {
-        "params": {_BACKBONE + k: v for k, v in body.params.items()} | policy,
+        "params": {
+            policy.BACKBONE_PREFIX + k: v for k, v in body.params.items()
+        }
+        | params,
         "opt": {"heads": slots, "rows": body.rows, "columns": body.columns},
     }
 
@@ -68,18 +60,18 @@ class Full:
         self.update = jax.jit(learner.apply, donate_argnums=(0,))
 
     def initialize(
-        self, base: types.Parameters, policy: types.Parameters
+        self, base: types.Parameters, params: types.Parameters
     ) -> learn.State:
         """Allocate masters and new moments. Keep the adapter separate."""
-        _, heads = _partition(policy)
-        if any(k.startswith(vision.PREFIXES) for k in policy):
+        _, heads = _partition(params)
+        if any(k.startswith(vision.PREFIXES) for k in params):
             raise ValueError(
                 "Expected only language adapters and decision heads"
             )
         masters = {k: v.astype(jnp.float32) for k, v in base.items()}
         return _state(
             adafactor.initialize(masters, fp32=True),
-            policy,
+            params,
             self.learner.tx.init(heads),
         )
 
@@ -109,12 +101,12 @@ class Full:
     def gradient(
         self,
         body: types.Parameters,
-        policy: types.Parameters,
+        params: types.Parameters,
         host: types.HostBatch,
     ) -> tuple[types.DeviceBatch, types.Parameters, types.Parameters]:
         """Return metrics, dense backbone gradients and decision gradients."""
         image, text = compute(body)
-        fixed, heads = _partition(policy)
+        fixed, heads = _partition(params)
         pixels = jax.device_put(host["pixels"])
         features = self.encode(self.tower, image, pixels)
         (value, terms), (dh, dt, dx) = self.language(
@@ -134,9 +126,9 @@ class Full:
         rate: jax.Array,
     ) -> tuple[learn.State, types.DeviceBatch]:
         """Update all weights and keep both optimizer states resumable."""
-        body, policy = split(state["params"])
-        fixed, heads = _partition(policy)
-        terms, grads, dh = self.gradient(body, policy, host)
+        body, params = policy.split(state["params"])
+        fixed, heads = _partition(params)
+        terms, grads, dh = self.gradient(body, params, host)
         slots = state["opt"]
         updated, terms = self.update(
             {"params": heads, "opt": slots["heads"]}, dh, terms

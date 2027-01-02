@@ -14,6 +14,7 @@ from PIL import Image
 from tokenizers import Tokenizer  # type: ignore[import-untyped]
 
 from examples.skycua import batch
+from examples.skycua import compare
 from examples.skycua import corpus
 from examples.skycua import images
 from examples.skycua import metrics
@@ -21,6 +22,7 @@ from examples.skycua import parity
 from examples.skycua import records
 from examples.skycua import schedule
 from examples.skycua import stage
+from examples.skycua import transfer
 from minifield_training.artifacts import files
 from minifield_training.core import json_io
 from minifield_training.kernels import types
@@ -146,7 +148,15 @@ def evaluate(
 
 
 def run(
-    root: Path, output: Path, size: int, check_only: bool, no_header: bool
+    root: Path,
+    output: Path,
+    size: int,
+    check_only: bool,
+    no_header: bool,
+    *,
+    snapshot: Path | None = None,
+    detach: bool = False,
+    versus: Path | None = None,
 ) -> None:
     """Use only the verified offline directory for the released Python code."""
     if (
@@ -183,9 +193,34 @@ def run(
             "transformers": importlib.metadata.version("transformers"),
             "parity": parity.compare(model, pinned),
         }
+        if snapshot is not None:
+            weights = {
+                k: v.detach().numpy()
+                for k, v in model.state_dict().items()
+                if k.startswith(
+                    (
+                        "model.vision_tower.",
+                        "model.multi_modal_projector.",
+                        "model.language_model.",
+                    )
+                )
+            }
+            report["transfer"] = transfer.install(weights, snapshot, detach)
+            print("TRANSFER", json_io.canonical(report["transfer"]), flush=True)
         if not check_only:
             with torch.inference_mode():
                 report.update(evaluate(model, root, size, no_header))
+            if versus:
+                original = files.read_json(versus.parent, versus.name)
+                if (
+                    original["no_header"] != no_header
+                    or original["base"] != report["base"]
+                    or original["data"] != report["data"]
+                ):
+                    raise ValueError("Native reference has different inputs")
+                report["paired"] = compare.paired(
+                    json_io.object_map(report["screens"]), original["screens"]
+                )
         files.write_json(output, report)
         print(
             "REFERENCE",
@@ -205,7 +240,12 @@ def main() -> None:
     parser.add_argument("--parity-only", action="store_true")
     parser.add_argument("--no-header", action="store_true")
     parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--detach-adapter", action="store_true")
+    parser.add_argument("--versus", type=Path)
     args = parser.parse_args()
+    if args.detach_adapter and not args.snapshot:
+        parser.error("Provide --snapshot to detach its adapter")
     if args.prepare:
         prepare(args.root)
         return
@@ -217,6 +257,9 @@ def main() -> None:
         args.batch_size,
         args.parity_only,
         args.no_header,
+        snapshot=args.snapshot,
+        detach=args.detach_adapter,
+        versus=args.versus,
     )
 
 

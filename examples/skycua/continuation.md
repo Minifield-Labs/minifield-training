@@ -78,3 +78,6 @@ reports the difference in complete decisions and a 95% interval.
 Compare full updates with the second LoRA pass to measure the gain
 from the two training recipes at equal exposure. The optimizers differ.
 These scores measure single decisions on the SkyCUA validation splits.
+
+[Retest the native box interface](baseline.md#test-retention-with-the-original-box-head)
+to check for changes with the SkyCUA heads removed.

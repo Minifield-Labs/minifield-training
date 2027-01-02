@@ -46,7 +46,7 @@ def predict(
 ) -> dict[str, object]:
     """Return all parallel head values from one label-free forward pass."""
     identity, weights = persist.adapter(snapshot)
-    masters, params = full.split(weights)
+    masters, params = policy.split(weights)
     if identity["version"] != 1 or identity["base"] != pretrained.BASE.revision:
         raise ValueError("Expected a SkyCUA adapter for the pinned D1 revision")
     recipe = learn.Recipe(**identity["recipe"])

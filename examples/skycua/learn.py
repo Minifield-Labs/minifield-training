@@ -48,11 +48,6 @@ class Recipe:
 type State = dict[str, Any]
 
 
-def is_adapter(name: str) -> bool:
-    """Identify the two language factors of a projection."""
-    return name.endswith((".lora_A", ".lora_B"))
-
-
 class Learner:
     """Keep frozen weights as explicit arguments to every compiled kernel."""
 
@@ -83,7 +78,7 @@ class Learner:
         if separate_heads:
             self.tx = optax.partition(
                 {False: self.tx, True: self.tx},
-                lambda params: {k: is_adapter(k) for k in params},
+                lambda params: {k: policy.is_adapter(k) for k in params},
             )
         self.train: Callable[
             [State, types.Parameters, types.DeviceBatch],
@@ -145,7 +140,7 @@ class Learner:
         terms["grad"] = optax.tree.norm(gradients)
         if self.separate_heads:
             norm = optax.tree.norm(
-                {k: v for k, v in gradients.items() if not is_adapter(k)}
+                {k: v for k, v in gradients.items() if not policy.is_adapter(k)}
             )
             terms.update(
                 head_grad=norm, head_clip=(norm > 1.0).astype(jnp.float32)

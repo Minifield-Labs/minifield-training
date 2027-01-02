@@ -75,7 +75,7 @@ def _fixture() -> tuple[full.Full, learn.State, types.HostBatch]:
 def test_full_gradient_and_resume(tmp_path: Path) -> None:
     """Compare split backpropagation with a single differentiated graph."""
     trainer, state, host = _fixture()
-    body, params = full.split(state["params"])
+    body, params = policy.split(state["params"])
     visual, language = full.compute(body)
     batch = learn.place(host)
 
@@ -117,7 +117,7 @@ def test_full_gradient_and_resume(tmp_path: Path) -> None:
     before = {k: np.array(body[k]) for k in samples}
     residual = {k: np.array(v) for k, v in params.items() if ".lora_" in k}
     state, _ = trainer.advance(state, host, 0, jnp.asarray(1e-6))
-    masters, after = full.split(state["params"])
+    masters, after = policy.split(state["params"])
     for k in samples:
         assert masters[k].dtype == jnp.float32
         assert np.any(before[k] != np.asarray(masters[k]))

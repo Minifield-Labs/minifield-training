@@ -11,6 +11,7 @@ import jax.numpy as jnp
 from examples.skycua import full
 from examples.skycua import learn
 from examples.skycua import persist
+from examples.skycua import policy
 from examples.skycua import retention
 from examples.skycua import schedule
 from examples.skycua import train
@@ -73,7 +74,7 @@ class Continuation(train.Run):
         size = sum(
             x.size
             for k, x in self.policy.items()
-            if not (self.dense and learn.is_adapter(k))
+            if not (self.dense and policy.is_adapter(k))
         )
         if self.dense:
             size += sum(
@@ -90,13 +91,13 @@ class Continuation(train.Run):
     def initialize(self) -> learn.State:
         """Score the parent first and create fresh optimizer slots."""
         self.evaluate(self.policy, 0, ())
-        policy = self.policy
+        heads = self.policy
         self.policy = {}
         if not self.dense:
-            return {"params": policy, "opt": self.model.tx.init(policy)}
+            return {"params": heads, "opt": self.model.tx.init(heads)}
         if self.encoder.weights.keys() & self.base.keys():
             raise ValueError("Overlapping language and image weights")
-        state = self.dense.initialize(self.encoder.weights | self.base, policy)
+        state = self.dense.initialize(self.encoder.weights | self.base, heads)
         self.encoder.weights.clear()
         self.base.clear()
         return state
@@ -131,13 +132,13 @@ class Continuation(train.Run):
     ) -> None:
         """Always score all validation rows and compare with the same parent."""
         del names, limit
-        masters, policy = full.split(params)
+        masters, heads = policy.split(params)
         if self.dense and step:
             pixels, language = full.compute(masters)
             encoder = learn.Encoder(self.encoder.tower, pixels)
         else:
             language, encoder = self.base, self.encoder
-        results = self.review.evaluate(step, encoder, language, policy)
+        results = self.review.evaluate(step, encoder, language, heads)
         if not step:
             baseline = files.read_json(
                 self.args.audit.parent, self.args.audit.name
