@@ -70,3 +70,11 @@ remaining groups report platform, text or icon and the combinations
 of those categories. With `--versus`, the evaluator pairs the full set
 by screenshot and reports a 95% interval from 10,000 cluster resamples.
 Use `--gcs` to store and verify each report with the private checkpoints.
+
+Compare miss distances separately for text and icons in `outcomes`.
+A click inside the box or on its boundary counts as a hit. For a miss,
+measure the shortest Euclidean distance to the box after dividing each
+axis by the corresponding screen dimension. The `edge` group ends at
+0.03, `near` ends at 0.1, and `far` covers larger errors. These distances
+stay fixed across resolutions. Other operations count as misses in
+`other`, regardless of the predicted location.

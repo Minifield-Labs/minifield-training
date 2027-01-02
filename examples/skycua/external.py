@@ -3,6 +3,7 @@
 import argparse
 import collections
 import dataclasses
+import math
 from pathlib import Path
 from typing import Any
 import zipfile
@@ -23,16 +24,21 @@ from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 
-def hit(item: screenspot.Item, action: int, x: float, y: float) -> bool:
-    """Require a click within both inclusive native intervals."""
+def outcome(item: screenspot.Item, action: int, x: float, y: float) -> str:
+    """Use the same normalized distance bands at every input size."""
     box = item.record.box
     if box is None or not np.isfinite([x, y]).all():
         raise ValueError("Missing box or nonfinite point")
-    return (
-        action == records.ACTIONS.index("click")
-        and box[0] <= x <= box[2]
-        and box[1] <= y <= box[3]
-    )
+    if action != records.ACTIONS.index("click"):
+        return "other"
+    dx = max(box[0] - x, 0, x - box[2])
+    dy = max(box[1] - y, 0, y - box[3])
+    gap = math.hypot(dx, dy)
+    if gap == 0:
+        return "hit"
+    if gap <= metrics.POINT_TOLERANCE:
+        return "edge"
+    return "near" if gap <= 0.1 else "far"
 
 
 def _inputs(
@@ -81,6 +87,7 @@ def evaluate(
         raise ValueError("Mismatched overlap report")
     counts = collections.Counter[str]()
     successes = collections.Counter[str]()
+    outcomes = {kind: collections.Counter[str]() for kind in ("text", "icon")}
     clusters = metrics.Screens()
     with screenspot.open_archive(root) as archive:
         tasks = screenspot.questions(root, archive)
@@ -93,7 +100,9 @@ def evaluate(
             hits = []
             for i, item in enumerate(rows[: step.valid]):
                 x, y = map(float, pred["point"][i])
-                ok = hit(item, int(pred["action"][i]), x, y)
+                result = outcome(item, int(pred["action"][i]), x, y)
+                outcomes[item.kind][result] += 1
+                ok = result == "hit"
                 hits.append(ok)
                 tags = groups(item, overlap["frames"][item.record.image])
                 counts.update(tags)
@@ -104,6 +113,7 @@ def evaluate(
         raise ValueError("Dropped benchmark items")
     return {
         "screens": clusters.result(),
+        "outcomes": outcomes,
         "scores": {k: [successes[k], n] for k, n in counts.items()},
     }
 

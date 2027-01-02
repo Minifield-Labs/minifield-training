@@ -33,8 +33,9 @@ def test_native_boxes() -> None:
     )
     edge = screenspot.admit(row, "desktop", "0" * 64, (20, 40))
     assert edge.clipped and edge.record.box == (0.5, 0.5, 1, 1)
-    assert external.hit(edge, records.ACTIONS.index("click"), 1, 1)
-    assert not external.hit(edge, records.ACTIONS.index("click"), 1.01, 1)
+    click = records.ACTIONS.index("click")
+    assert external.outcome(edge, click, 1, 1) == "hit"
+    assert external.outcome(edge, click, 1.01, 1) == "edge"
     with pytest.raises(ValueError, match="outside"):
         screenspot.admit(row, "desktop", "0" * 64, (20, 20))
 
@@ -53,9 +54,12 @@ def test_evaluate_visible_control() -> None:
         (100, 100),
     )
     click = records.ACTIONS.index("click")
-    assert external.hit(task, click, 0.3, 0.2)
-    assert not external.hit(task, click, 0.31, 0.2)
-    assert not external.hit(task, records.ACTIONS.index("absent"), 0.2, 0.3)
+    assert external.outcome(task, click, 0.3, 0.2) == "hit"
+    assert external.outcome(task, click, 0.31, 0.2) == "edge"
+    assert external.outcome(task, click, 0.35, 0.2) == "near"
+    assert external.outcome(task, click, 0.38, 0.12) == "far"
+    absent = records.ACTIONS.index("absent")
+    assert external.outcome(task, absent, 0.2, 0.3) == "other"
     frame = {"same_pixels": False, "same_bytes": False, "thumbnail_rmse": 5}
     assert external.groups(task, frame) == [
         "all",
