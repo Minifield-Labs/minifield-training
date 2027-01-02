@@ -9,10 +9,14 @@ optimizer settings.
 
 Each immutable `step-XXXXXXXX/` directory has 3 files.
 
-- `params.safetensors` holds the trainable tensors under the original flat
+- `params.safetensors` holds the policy tensors under the original flat
   parameter names. Retain the pinned frozen base for inference.
+  [Full-weight runs](continuation.md) also store the packed FP32 text,
+  image and merger weights with a `backbone.` prefix. The original
+  low-rank factors stay in the policy.
 - `optimizer.safetensors` holds the Optax leaves, including moments and
-  counters. A fresh optimizer template supplies the container types.
+  counters. Full-weight runs include Adafactor row and column moments.
+  A fresh optimizer template supplies the container types.
 - `manifest.json` records the step, recipe, optimizer structure fingerprint
   and SHA-256 of both files. Each tensor file also binds the step and recipe
   in its metadata.

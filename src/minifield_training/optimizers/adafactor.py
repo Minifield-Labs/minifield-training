@@ -1,4 +1,4 @@
-"""Low-memory Adafactor with stochastic BF16 storage and FP32 updates."""
+"""Low-memory Adafactor with FP32 updates and BF16 or FP32 storage."""
 
 import functools
 from typing import NamedTuple
@@ -20,10 +20,12 @@ class State(NamedTuple):
     columns: types.Parameters
 
 
-def initialize(params: types.Parameters) -> State:
+def initialize(params: types.Parameters, *, fp32: bool = False) -> State:
     """Factor the last two dimensions of sufficiently large matrices."""
-    if not params or any(x.dtype != jnp.bfloat16 for x in params.values()):
-        raise ValueError("Expected nonempty BF16 parameter tree")
+    dtype = jnp.float32 if fp32 else jnp.bfloat16
+    if not params or any(x.dtype != dtype for x in params.values()):
+        name = "FP32" if fp32 else "BF16"
+        raise ValueError(f"Expected nonempty {name} parameter tree")
     rows = {}
     columns = {}
     for name, x in params.items():
@@ -84,7 +86,11 @@ def _leaf(
     candidate = param.astype(jnp.float32) - rate * direction / jnp.maximum(
         1.0, rms
     )
-    updated = stochastic_round(candidate, jax.random.fold_in(key, index))
+    updated = (
+        candidate
+        if param.dtype == jnp.float32
+        else stochastic_round(candidate, jax.random.fold_in(key, index))
+    )
     valid = (
         jnp.isfinite(candidate).all()
         & jnp.isfinite(updated).all()

@@ -16,6 +16,7 @@ from minifield_training.models.d1_omni import text
 from minifield_training.models.d1_omni import vision
 from minifield_training.strategies import pretrained as loading
 
+BACKBONE_PREFIX = "backbone."
 CATEGORIES = {
     "action": len(records.ACTIONS),
     "key": len(records.KEYS),
@@ -23,6 +24,21 @@ CATEGORIES = {
     "amount": len(records.AMOUNTS),
     "handoff": 2,
 }
+
+
+def is_adapter(name: str) -> bool:
+    """Identify the two language factors of a projection."""
+    return name.endswith((".lora_A", ".lora_B"))
+
+
+def split(
+    params: types.Parameters,
+) -> tuple[types.Parameters, types.Parameters]:
+    """Separate learned backbone masters from factors and decision heads."""
+    return (
+        types.slice_parameters(params, BACKBONE_PREFIX),
+        {k: v for k, v in params.items() if not k.startswith(BACKBONE_PREFIX)},
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -130,10 +146,10 @@ def encode(
     inputs = jnp.concatenate([prefix, images, body], axis=1)
     states = _unit(text.states(cfg, base, params, inputs, alpha=alpha))
     start = len(frame.prefix)
-    split = start + images.shape[1]
-    first = split + len(frame.between)
+    image_end = start + images.shape[1]
+    first = image_end + len(frame.between)
     slot = states[rows, first + tail[:, -1]]
-    return slot, states[:, start:split], states[:, first : first + length]
+    return slot, states[:, start:image_end], states[:, first : first + length]
 
 
 def forward(
@@ -165,6 +181,7 @@ def forward(
     }
     return {
         **scores,
+        "slot": slot,
         "patch": _pointer(project("pointer"), keys),
         "geometry": project("geometry", local).astype(jnp.float32),
         "span": jnp.where(live, spans, -1e4),

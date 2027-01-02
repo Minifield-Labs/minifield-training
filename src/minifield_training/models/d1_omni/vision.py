@@ -1,4 +1,4 @@
-"""Frozen d1-Omni image tower and 2-by-2 patch merger."""
+"""d1-Omni image tower and 2-by-2 patch merger."""
 
 from collections.abc import Mapping
 import dataclasses
@@ -218,7 +218,10 @@ def _tower(
     for i in range(2):
         hidden = block(hidden, types.slice_parameters(base, f"{_LAYERS}{i}."))
     groups = types.slice_parameters(base, _GROUPS)
-    hidden, _ = jax.lax.scan(pair, hidden, groups)
+    checkpoint = jax.checkpoint  # type: ignore[attr-defined]
+    hidden, _ = jax.lax.scan(
+        checkpoint(pair, prevent_cse=False), hidden, groups
+    )
     return hidden
 
 
@@ -240,8 +243,14 @@ def _merge(
     )
 
 
-def encode(cfg: Config, base: types.Parameters, pixels: jax.Array) -> jax.Array:
-    """Map a batch of RGB uint8 images to frozen row-major text embeddings.
+def encode(
+    cfg: Config,
+    base: types.Parameters,
+    pixels: jax.Array,
+    *,
+    trainable: bool = False,
+) -> jax.Array:
+    """Map RGB uint8 images to row-major embeddings, frozen by default.
 
     Resize to [batch, height, width, 3] with height and width multiples of
     32 before calling. The output is [batch, height * width / 1024, output]
@@ -263,4 +272,4 @@ def encode(cfg: Config, base: types.Parameters, pixels: jax.Array) -> jax.Array:
     )
     features = _tower(cfg, base, hidden, grid)
     outputs = _merge(types.slice_parameters(base, _MERGER), features, grid)
-    return jax.lax.stop_gradient(outputs)
+    return outputs if trainable else jax.lax.stop_gradient(outputs)

@@ -50,7 +50,10 @@ def _progress(
 ) -> None:
     rows = jax.device_get(window)
     values = {
-        key: round(float(np.mean([row[key] for row in rows])), 5)
+        key: round(
+            float(np.mean([row[key] for row in rows])),
+            11 if key.endswith("_lr") else 5,
+        )
         for key in rows[0]
     }
     rate = count / max(1e-6, time.monotonic() - start)
@@ -60,7 +63,7 @@ def _progress(
 
 
 class Run:
-    """Keep training and evaluation on the same frozen model and data split."""
+    """Share the data split, stream, save protocol and training loop."""
 
     def __init__(self, args: argparse.Namespace, recipe: learn.Recipe) -> None:
         self.args = args
@@ -160,9 +163,34 @@ class Run:
         if self.args.gcs:
             persist.upload_report(target, self.args.gcs)
 
+    def initialize(self) -> learn.State:
+        """Return the initial policy and its optimizer state."""
+        return self.model.initialize()
+
+    def advance(
+        self, state: learn.State, host: types.HostBatch, index: int
+    ) -> tuple[learn.State, types.DeviceBatch]:
+        """Update once. Index counts previously committed steps."""
+        del index
+        return self.model.train(state, self.base, self.encoder(host))
+
+    def interval(self, cursor: int, last_save: float) -> tuple[bool, bool]:
+        """Return save and validation flags at this update."""
+        end = cursor == len(self.steps)
+        boundary = (
+            end or self.steps[cursor - 1].stage != self.steps[cursor].stage
+        )
+        save = (
+            boundary
+            or cursor == 10
+            or cursor % 1000 == 0
+            or time.monotonic() - last_save >= 1800
+        )
+        return save, cursor == 500 or (boundary and not end)
+
     def train(self) -> None:
         """Restore a verified cursor or start a new single pass."""
-        state = self.model.initialize()
+        state = self.initialize()
         start = 0
         if self.args.resume:
             start, state = persist.restore(
@@ -173,7 +201,7 @@ class Run:
         _event(
             "START",
             step=start,
-            trainable=sum(x.size for x in state["params"].values()),
+            parameters=sum(x.size for x in state["params"].values()),
         )
         if self.args.evaluate_only:
             if not start:
@@ -200,22 +228,12 @@ class Run:
         with contextlib.closing(self.stream(self.steps[start:])) as stream:
             for cursor, host in enumerate(stream, start + 1):
                 current = self.steps[cursor - 1]
-                state, terms = self.model.train(
-                    state, self.base, self.encoder(host)
-                )
+                state, terms = self.advance(state, host, cursor - 1)
                 window.append(terms)
                 count += current.valid
-                end = cursor == len(self.steps)
-                boundary = end or current.stage != self.steps[cursor].stage
                 stop = self._expired() or cursor == self.args.until_step
-                save = (
-                    boundary
-                    or stop
-                    or cursor == 10
-                    or cursor % 1000 == 0
-                    or time.monotonic() - last_save >= 1800
-                )
-                probe = cursor == 500 or (boundary and not end)
+                save, probe = self.interval(cursor, last_save)
+                save = save or stop
                 if save or probe or cursor % 50 == 0 or cursor == start + 1:
                     _progress(window, cursor, current.stage, mark, count)
                     count = 0
@@ -246,9 +264,9 @@ class Run:
         return state, cursor
 
 
-def main() -> None:
-    """Run one training recipe on the provisioned chip."""
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(description: str | None) -> argparse.ArgumentParser:
+    """Common training, recovery and evaluation options."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
@@ -257,6 +275,12 @@ def main() -> None:
     parser.add_argument("--until-step", type=int, default=0)
     parser.add_argument("--evaluate-only", action="store_true")
     parser.add_argument("--workers", type=int, default=10)
+    return parser
+
+
+def main() -> None:
+    """Run one training recipe on the provisioned chip."""
+    parser = arguments(__doc__)
     defaults = learn.Recipe()
     for key, value in dataclasses.asdict(defaults).items():
         parser.add_argument(

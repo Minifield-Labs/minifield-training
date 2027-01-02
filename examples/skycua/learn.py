@@ -1,5 +1,6 @@
 """Single-chip D1 optimizer and validation functions with a shared forward."""
 
+from collections.abc import Callable
 import dataclasses
 from typing import Any
 
@@ -56,6 +57,8 @@ class Learner:
         layout: policy.Layout,
         recipe: Recipe,
         steps: int,
+        *,
+        separate_heads: bool = False,
     ) -> None:
         self.cfg = cfg
         self.layout = layout
@@ -71,7 +74,16 @@ class Learner:
             optax.clip_by_global_norm(1.0),
             optax.adamw(self.rate, weight_decay=0.01),
         )
-        self.train = jax.jit(self._train, donate_argnums=(0,))
+        self.separate_heads = separate_heads
+        if separate_heads:
+            self.tx = optax.partition(
+                {False: self.tx, True: self.tx},
+                lambda params: {k: policy.is_adapter(k) for k in params},
+            )
+        self.train: Callable[
+            [State, types.Parameters, types.DeviceBatch],
+            tuple[State, types.DeviceBatch],
+        ] = jax.jit(self._train, donate_argnums=(0,))
         self.predict = jax.jit(self._predict)
 
     def initialize(self) -> State:
@@ -81,12 +93,13 @@ class Learner:
         )
         return {"params": params, "opt": self.tx.init(params)}
 
-    def _scores(
+    def scores(
         self,
         params: types.Parameters,
         base: types.Parameters,
         batch: types.DeviceBatch,
     ) -> types.DeviceBatch:
+        """Return unnormalized policy predictions without reading labels."""
         return policy.forward(
             self.cfg,
             self.layout,
@@ -98,23 +111,40 @@ class Learner:
             2.0 * self.recipe.rank,
         )
 
-    def _loss(
+    def loss(
         self,
         params: types.Parameters,
         base: types.Parameters,
         batch: types.DeviceBatch,
     ) -> tuple[jax.Array, types.DeviceBatch]:
+        """Compute the same masked objective for either gradient path."""
         return objective.loss(
-            self._scores(params, base, batch), batch, batch["grid"]
+            self.scores(params, base, batch), batch, batch["grid"]
         )
 
     def _train(
         self, state: State, base: types.Parameters, batch: types.DeviceBatch
     ) -> tuple[State, types.DeviceBatch]:
-        (_, terms), gradients = jax.value_and_grad(self._loss, has_aux=True)(
+        (_, terms), gradients = jax.value_and_grad(self.loss, has_aux=True)(
             state["params"], base, batch
         )
+        return self.apply(state, gradients, terms)
+
+    def apply(
+        self,
+        state: State,
+        gradients: types.Parameters,
+        terms: types.DeviceBatch,
+    ) -> tuple[State, types.DeviceBatch]:
+        """Update the trainable policy factors and heads with AdamW."""
         terms["grad"] = optax.tree.norm(gradients)
+        if self.separate_heads:
+            norm = optax.tree.norm(
+                {k: v for k, v in gradients.items() if not policy.is_adapter(k)}
+            )
+            terms.update(
+                head_grad=norm, head_clip=(norm > 1.0).astype(jnp.float32)
+            )
         updates, slots = self.tx.update(
             gradients, state["opt"], state["params"]
         )
@@ -127,9 +157,7 @@ class Learner:
         base: types.Parameters,
         batch: types.DeviceBatch,
     ) -> types.DeviceBatch:
-        return objective.decode(
-            self._scores(params, base, batch), batch["grid"]
-        )
+        return objective.decode(self.scores(params, base, batch), batch["grid"])
 
 
 class Encoder:
@@ -142,13 +170,18 @@ class Encoder:
 
     def __call__(self, host: types.HostBatch) -> types.DeviceBatch:
         """Send a host batch to the accelerator and replace the pixels."""
-        pixels = host["pixels"]
-        _, height, width, _ = pixels.shape
-        inputs: types.DeviceBatch = jax.device_put(
-            {k: v for k, v in host.items() if k != "pixels"}
-        )
-        inputs["images"] = self.encode(self.tower, self.weights, pixels)
-        inputs["grid"] = jnp.asarray(
-            [width // vision.STRIDE, height // vision.STRIDE], jnp.int32
-        )
+        inputs = place(host)
+        inputs["images"] = self.encode(self.tower, self.weights, host["pixels"])
         return inputs
+
+
+def place(host: types.HostBatch) -> types.DeviceBatch:
+    """Place the labels, text and grid on the accelerator."""
+    _, height, width, _ = host["pixels"].shape
+    inputs: types.DeviceBatch = jax.device_put(
+        {k: v for k, v in host.items() if k != "pixels"}
+    )
+    inputs["grid"] = jnp.asarray(
+        [width // vision.STRIDE, height // vision.STRIDE], jnp.int32
+    )
+    return inputs

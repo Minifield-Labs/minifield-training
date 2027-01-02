@@ -10,7 +10,7 @@ all language layers and the entire tied embedding table. The selected
 answer codes share those embeddings. Rows absent from both the prompt
 and the selected output receive zero gradient.
 
-Weights and gradients use BF16. The [Adafactor implementation](../../src/minifield_training/optimizers/README.md#bf16-adafactor)
+Weights and gradients use BF16. The [Adafactor implementation](../../src/minifield_training/optimizers/README.md#adafactor)
 keeps FP32 second moments. Its FP32 update uses stochastic rounding
 when writing BF16 parameters, so a step smaller than a BF16 spacing
 can still move a weight. Matrix updates use independent row and column

@@ -151,7 +151,7 @@ A small 24-layer fixture compares packed and flat logits with and without
 adapters. It checks all 140 gradient tensors and reports relative L2
 and maximum absolute error with full-strength residual branches.
 
-### Frozen d1 image features
+### d1 image features
 
 `vision.shapes(vision.Config())` selects the 138 image encoder and projector
 tensors (189,380,352 parameters) at the same revision. Load them with
@@ -163,10 +163,13 @@ in NHWC order. Resize each screen with bicubic interpolation to a fixed
 height and width divisible by 32. Apply that same geometry to labels.
 The encoder normalizes pixels to [-1, 1], repeats the still image across
 both temporal slices and processes 16-pixel patches in raster order.
-The projector merges each 2-by-2 block into one frozen token. A 384 by
+The projector merges each 2-by-2 block into one token. A 384 by
 640 image gives 240 tokens in 12 rows of 20, each 2,048 channels wide.
 Insert those tokens between the vision markers. Dense attention is the
 default. `vision.Config(backend="splash")` selects the TPU kernel.
+The default encoder stops gradients at the output. Pass `trainable=True` for
+full updates through both the image tower and projector. Backpropagation
+recomputes each scanned pair to limit activation memory.
 
 `tests/models/test_d1_vision.py` compares the full 14-layer schedule at
 reduced widths with an independent block-ordered NumPy oracle. Its CPU

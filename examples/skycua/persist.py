@@ -73,13 +73,27 @@ def _inspect(directory: Path, *, adapter_only: bool = False) -> dict[str, Any]:
 
 
 def adapter(directory: Path) -> tuple[dict[str, Any], types.Parameters]:
-    """Verify the manifest and read just the adapter and decision heads."""
+    """Load the verified policy weights without the optimizer state."""
     manifest = _inspect(directory, adapter_only=True)
     with safe_open(
         directory / _PARAMS, framework="flax", backend="pread"
     ) as source:
         params = {key: source.get_tensor(key) for key in sorted(source.keys())}
     return manifest["identity"], params
+
+
+def operation_head(directory: Path, identity: dict[str, object]) -> jax.Array:
+    """Verify the snapshot but load only its operation matrix into memory."""
+    manifest = _inspect(directory, adapter_only=True)
+    if json_io.digest(manifest["identity"]) != json_io.digest(identity):
+        raise ValueError(
+            "Operation reference has a different training identity"
+        )
+    with safe_open(
+        directory / _PARAMS, framework="flax", backend="pread"
+    ) as source:
+        head: jax.Array = source.get_tensor("action")
+        return head
 
 
 def save(

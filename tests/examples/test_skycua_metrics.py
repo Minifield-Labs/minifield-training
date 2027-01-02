@@ -2,11 +2,14 @@
 
 import json
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from examples.skycua import choices
 from examples.skycua import metrics
 from examples.skycua import records
+from minifield_training.core import json_io
 from minifield_training.kernels import types
 
 
@@ -123,3 +126,149 @@ def test_replayable_targets() -> None:
     assert scores["recorded_action"] == 3 / 5
     assert scores["supported_accuracy"] == 1.0
     assert scores["supported_accuracy_support"] == 3
+
+
+def test_click_probe() -> None:
+    """A label change only recovers a task if the other fields match."""
+    logits = np.full((4, len(records.ACTIONS)), -1, np.float32)
+    logits[:, records.ACTIONS.index("click")] = [0.1, 0.2, 0.05, 0.3]
+    logits[:, records.ACTIONS.index("right_click")] = 0
+    gold = _labels("right_click", "click", "right_click", "click")
+    other = np.array([True, True, False, True])
+    actual = np.asarray(gold["action"], np.int32)
+    assert choices.click_probe(logits, actual, other) == {
+        "flips": 3,
+        "calls": 1,
+        "operations": 3,
+        "gained": 1,
+        "lost": 1,
+        "complete": 2,
+    }
+    assert np.all(logits.argmax(axis=1) == records.ACTIONS.index("click"))
+
+
+def test_operation_swap() -> None:
+    """Check tied ranks and separate operation hits from target hits."""
+    gold = _labels(
+        "right_click", "click", "right_click", "click", "right_click"
+    )
+    gold["valid"][-1] = False
+    gold["point"][:] = 0.5
+    tasks = np.array([True, True, True, False, True])
+    logits = np.full((len(records.ACTIONS), 2), -0.25, np.float32)
+    logits[0] = [1, 2]
+    logits[2] = [2, 1]
+
+    def capture(reverse: bool) -> choices.Capture:
+        weights = jnp.asarray(logits[:, ::-1] if reverse else logits)
+        data = choices.Capture(weights)
+        guess = _labels("right_click", "click", "click", "click", "right_click")
+        guess["point"][:] = 0.5
+        guess["point"][0] = 0.9
+        guess["key_confidence"] = np.ones(5, np.float32)
+        guess["slot"] = np.array(
+            [[1, 0], [0, 1], [0, 1], [1, 0], [0, 1]], np.float32
+        )
+        guess["operation_logits"] = guess["slot"] @ np.asarray(weights).T
+        if reverse:
+            guess["action"][:3] = [0, 2, 2]
+        data.add(
+            guess,
+            gold,
+            tasks,
+            np.array([False, not reverse, reverse, False, False]),
+        )
+        return data
+
+    original, updated = capture(False), capture(True)
+    result = choices.compare(original, updated)
+    assert result["parent"] == result["updated_with_parent_head"]
+    assert result["updated"] == result["parent_with_updated_head"]
+    parent = json_io.object_map(result["parent"])
+    assert (parent["rows"], parent["operations"], parent["complete"]) == (
+        3,
+        2,
+        1,
+    )
+    classes = json_io.object_map(parent["classes"])
+    right = json_io.object_map(classes["right_click"])
+    for field in ("average_precision", "raw_ap", "equal_norm_ap"):
+        assert right[field] == pytest.approx(5 / 6)
+    assert right["predictions"] == {"click": 1, "right_click": 1}
+    assert (right["top_two"], right["locations"], right["complete"]) == (
+        2,
+        1,
+        0,
+    )
+    assert json_io.object_map(classes["click"])["false_positives"] == 1
+    drift = capture(False)
+    drift.slots[0][0] = [0.49, 0.51]
+    measured = drift.score(drift.head)
+    assert measured["reprojection_flips"] == 1
+    assert measured["operations"] == 2
+    assert measured["complete"] == 1
+    assert drift.score(updated.head)["operations"] == 2
+    original.checks[0][1, 0] = 0
+    with pytest.raises(ValueError, match="replay"):
+        choices.compare(original, updated)
+
+
+def test_cell_reach() -> None:
+    """Bound offset and reranking gains on a rectangular patch grid."""
+    labels = _labels(
+        "click", "click", "click", "right_click", "click", "click", "click"
+    )
+    labels["valid"][-1] = False
+    labels["point"][:] = [
+        (0.03, 0.12),
+        (0.15, 0.2),
+        (0.2, 0.1),
+        (0.83, 0.12),
+        (0.21, 0.1),
+        (0.34, 0.5),
+        (0.03, 0.12),
+    ]
+    labels["box"][4] = [0.20, 0.05, 0.25, 0.14]
+    labels["box"][5] = [0.085, 0.08, 0.5, 0.8]
+    outputs: types.HostBatch = {
+        "grid": np.array([8, 4], np.int32),
+        "patches": np.tile(np.array([0, 1, 8, 4, 6], np.int32), (7, 1)),
+        "point": np.tile(np.array([0.03, 0.12], np.float32), (7, 1)),
+    }
+    capture = choices.Capture(jnp.ones((len(records.ACTIONS), 2)))
+    capture.locate("action", outputs, labels, np.ones(7, np.bool_))
+    assert capture.targets["action/point"] == {
+        "rows": 4,
+        "hit": 1,
+        "offset": 1,
+        "adjacent": 1,
+        "far": 1,
+        "far_top_five": 1,
+    }
+    assert capture.targets["action/small"]["adjacent"] == 1
+    assert capture.targets["action/large"]["offset"] == 1
+    assert capture.targets["action/right_click"]["far_top_five"] == 1
+
+
+def test_keyboard_group() -> None:
+    """Separate a subtype fix from a recovered shortcut and a lost click."""
+    keys = np.array(records.KEY_ACTIONS)
+    chances = np.full((4, len(records.ACTIONS)), 1e-8, np.float32)
+    chances[:, 0] = [0.4, 0.1, 0.45, 0.9]
+    chances[:, keys] = [[0.3, 0.3], [0.8, 0.1], [0.36, 0.19], [0.05, 0.05]]
+    result = choices.keyboard(
+        np.log(chances),
+        np.array([keys[1], keys[1], 0, 0], np.int32),
+        np.array([True, True, True, False]),
+        np.ones(4, np.float32),
+    )
+    assert result["operation_ap"] == 1
+    assert result["payload_confidence_ap"] == 0.5
+    assert result["complete"] == 0
+    assert result["selected_complete"] == 1
+    assert result["merged_complete"] == 2
+    assert (result["false_positives"], result["merged_false_positives"]) == (
+        0,
+        1,
+    )
+    assert result["merged_all"] == 2

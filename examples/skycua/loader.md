@@ -14,7 +14,9 @@ by orientation. Landscape and square batches have shape
 
 The producer schedules image reads and tokenizes on one thread. It can
 queue 3 batches and prepare 1 more. Both orientations share the tokenizer
-and worker pool. Each orientation has a [ZIP and image cache](images.md)
-with up to 256 open archives. Reads return in scheduled order.
+and worker pool. Both orientations share
+one [image reader](images.md) with up to 256 open archives and 256 MiB
+of resized pixels per stream. Training and a concurrent validation stream
+hold up to 512 cached archives together. Reads return in scheduled order.
 Closing the stream stops the producer, cancels queued work, waits for
 active reads and closes the archives.
