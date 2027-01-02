@@ -1,0 +1,154 @@
+"""Single-chip D1 optimizer and validation functions with a shared forward."""
+
+import dataclasses
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import optax  # type: ignore[import-untyped]
+
+from examples.skycua import objective
+from examples.skycua import policy
+from minifield_training.kernels import types
+from minifield_training.models.d1_omni import text
+from minifield_training.models.d1_omni import vision
+
+
+@dataclasses.dataclass(frozen=True)
+class Recipe:
+    """Everything needed to reconstruct a shuffled optimizer trajectory."""
+
+    batch_size: int = 8
+    height: int = 512
+    width: int = 768
+    length: int = 224
+    seed: int = 401
+    rank: int = 32
+    rate: float = 8e-5
+
+    def __post_init__(self) -> None:
+        if (
+            min(
+                self.batch_size, self.height, self.width, self.length, self.rank
+            )
+            < 1
+        ):
+            raise ValueError("Invalid training dimensions")
+        if (
+            self.height % vision.STRIDE
+            or self.width % vision.STRIDE
+            or self.height > self.width
+        ):
+            raise ValueError("Expected landscape dimensions aligned to 32")
+        if not 0 < self.rate < 1:
+            raise ValueError("Invalid learning rate")
+
+
+type State = dict[str, Any]
+
+
+class Learner:
+    """Keep frozen weights as explicit arguments to every compiled kernel."""
+
+    def __init__(
+        self,
+        cfg: text.Config,
+        layout: policy.Layout,
+        recipe: Recipe,
+        steps: int,
+    ) -> None:
+        self.cfg = cfg
+        self.layout = layout
+        self.recipe = recipe
+        self.rate = optax.warmup_cosine_decay_schedule(
+            init_value=recipe.rate / 10,
+            peak_value=recipe.rate,
+            warmup_steps=min(300, max(1, steps // 40)),
+            decay_steps=max(steps, 2),
+            end_value=recipe.rate / 4,
+        )
+        self.tx = optax.chain(
+            optax.clip_by_global_norm(1.0),
+            optax.adamw(self.rate, weight_decay=0.01),
+        )
+        self.train = jax.jit(self._train, donate_argnums=(0,))
+        self.predict = jax.jit(self._predict)
+
+    def initialize(self) -> State:
+        """Initialize only the low-rank factors, heads and AdamW state."""
+        params = policy.init(
+            self.cfg, jax.random.key(self.recipe.seed), self.recipe.rank
+        )
+        return {"params": params, "opt": self.tx.init(params)}
+
+    def _scores(
+        self,
+        params: types.Parameters,
+        base: types.Parameters,
+        batch: types.DeviceBatch,
+    ) -> types.DeviceBatch:
+        return policy.forward(
+            self.cfg,
+            self.layout,
+            base,
+            params,
+            batch["images"],
+            batch["ids"],
+            batch["lengths"],
+            2.0 * self.recipe.rank,
+        )
+
+    def _loss(
+        self,
+        params: types.Parameters,
+        base: types.Parameters,
+        batch: types.DeviceBatch,
+    ) -> tuple[jax.Array, types.DeviceBatch]:
+        return objective.loss(
+            self._scores(params, base, batch), batch, batch["grid"]
+        )
+
+    def _train(
+        self, state: State, base: types.Parameters, batch: types.DeviceBatch
+    ) -> tuple[State, types.DeviceBatch]:
+        (_, terms), gradients = jax.value_and_grad(self._loss, has_aux=True)(
+            state["params"], base, batch
+        )
+        terms["grad"] = optax.tree.norm(gradients)
+        updates, slots = self.tx.update(
+            gradients, state["opt"], state["params"]
+        )
+        params = optax.apply_updates(state["params"], updates)
+        return {"params": params, "opt": slots}, terms
+
+    def _predict(
+        self,
+        params: types.Parameters,
+        base: types.Parameters,
+        batch: types.DeviceBatch,
+    ) -> types.DeviceBatch:
+        return objective.decode(
+            self._scores(params, base, batch), batch["grid"]
+        )
+
+
+class Encoder:
+    """Compile the frozen tower separately for the two orientations."""
+
+    def __init__(self, tower: vision.Config, weights: types.Parameters) -> None:
+        self.weights = weights
+        self.tower = tower
+        self.encode = jax.jit(vision.encode, static_argnums=(0,))
+
+    def __call__(self, host: types.HostBatch) -> types.DeviceBatch:
+        """Send a host batch to the accelerator and replace the pixels."""
+        pixels = host["pixels"]
+        _, height, width, _ = pixels.shape
+        inputs: types.DeviceBatch = jax.device_put(
+            {k: v for k, v in host.items() if k != "pixels"}
+        )
+        inputs["images"] = self.encode(self.tower, self.weights, pixels)
+        inputs["grid"] = jnp.asarray(
+            [width // vision.STRIDE, height // vision.STRIDE], jnp.int32
+        )
+        return inputs

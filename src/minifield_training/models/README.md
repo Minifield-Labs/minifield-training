@@ -111,8 +111,14 @@ shapes to `strategies.pretrained.load_frozen` to skip unrelated towers.
 tensors contain 1,728,801,536 parameters. The default adapter updates the 13
 convolution input/output pairs and 11 sets of Q/K/V/O projections,
 adding 9,797,632 parameters at rank 32. The tied embedding and per-head
-gates stay fixed. Supply a separate adapter mapping only for the turn
-task. Other tasks can still use the original weights.
+gates stay fixed. Use separate adapters per task.
+
+`text.states(cfg, base, adapters, embeddings, slots=None)` returns the
+normalized causal features for every position. Supply `[batch, count]`
+indices to select states before the final normalization. `text.logits`
+uses the selected form. The [SkyCUA policy](../../../examples/skycua/README.md)
+reads image patches, prompt tokens and the final assistant slot together.
+`tests/examples/test_skycua_policy.py` checks its gradients and padding.
 
 `text.init_lora(cfg, key, rank, placement="all")` accepts `"attention"`
 for Q/K/V/O across full and sliding attention or `"conv"` for convolution
@@ -144,6 +150,33 @@ prefix isolation, and FP32 gradients through both adapter factors.
 A small 24-layer fixture compares packed and flat logits with and without
 adapters. It checks all 140 gradient tensors and reports relative L2
 and maximum absolute error with full-strength residual branches.
+
+### Frozen d1 image features
+
+`vision.shapes(vision.Config())` selects the 138 image encoder and projector
+tensors (189,380,352 parameters) at the same revision. Load them with
+`strategies.pretrained.load_frozen` and `prefixes=vision.PREFIXES`. Call
+`vision.pack(weights)` once to group the last 12 layers into 6 pairs.
+
+`vision.encode(cfg, packed, pixels)` accepts a batch of RGB uint8 images
+in NHWC order. Resize each screen with bicubic interpolation to a fixed
+height and width divisible by 32. Apply that same geometry to labels.
+The encoder normalizes pixels to [-1, 1], repeats the still image across
+both temporal slices and processes 16-pixel patches in raster order.
+The projector merges each 2-by-2 block into one frozen token. A 384 by
+640 image gives 240 tokens in 12 rows of 20, each 2,048 channels wide.
+Insert those tokens between the vision markers. Dense attention is the
+default. `vision.Config(backend="splash")` selects the TPU kernel.
+
+`tests/models/test_d1_vision.py` compares the full 14-layer schedule at
+reduced widths with an independent block-ordered NumPy oracle. Its CPU
+bounds are `rtol=3e-5, atol=4e-6` for FP32 and relative L2 below 3% for
+BF16. The frozen output blocks gradients at the projector. To qualify
+release weights, compare identical resized RGB inputs against the pinned
+processor and `get_image_features` on both landscape and portrait grids
+before evaluating the downstream policy.
+
+### d1 audio features
 
 See the [audio guide](../../../examples/turn_detection/audio.md) for the
 speech tower, temporal alignment and projector.

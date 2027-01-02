@@ -9,7 +9,12 @@ import numpy.typing as npt
 
 type Parameters = dict[str, jax.Array]
 type DeviceBatch = dict[str, jax.Array]
-type HostArray = npt.NDArray[np.int32] | npt.NDArray[np.float32]
+type HostArray = (
+    npt.NDArray[np.int32]
+    | npt.NDArray[np.float32]
+    | npt.NDArray[np.uint8]
+    | npt.NDArray[np.bool_]
+)
 type HostBatch = dict[str, HostArray]
 type DType = jax.typing.DTypeLike
 

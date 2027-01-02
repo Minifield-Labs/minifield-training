@@ -1,6 +1,7 @@
 """Verified pretrained admission through caller-supplied model adapters."""
 
 from collections.abc import Mapping
+import hashlib
 import json
 from pathlib import Path
 from typing import cast
@@ -8,10 +9,35 @@ from typing import cast
 import jax
 import jax.numpy as jnp
 
+from minifield_training.artifacts import files
 from minifield_training.checkpoints import tensors
 from minifield_training.core import json_io
 from minifield_training.kernels import types
 from minifield_training.models import contracts
+
+
+def stage_reference(
+    model: Path,
+    destination: Path,
+    source: contracts.PretrainedSource,
+    metadata_sha256: str,
+) -> None:
+    """Admit a pinned Python, JSON and Jinja snapshot before reference use."""
+    destination.mkdir()
+    digests = {}
+    for path in model.iterdir():
+        if path.suffix in (".py", ".json", ".jinja"):
+            content = files.contained_file(model, path.name).read_bytes()
+            digests[path.name] = hashlib.sha256(content).hexdigest()
+            (destination / path.name).write_bytes(content)
+    digest = json_io.digest(digests)
+    if digest != metadata_sha256:
+        raise ValueError("Unverified reference code or configuration")
+    name = "model.safetensors"
+    weights = files.verify(
+        model, [files.FileEntry(name, source.weights_sha256)]
+    )[name]
+    (destination / name).symlink_to(weights.resolve())
 
 
 def _verify_metadata(

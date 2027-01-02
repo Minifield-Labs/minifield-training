@@ -8,6 +8,14 @@ mapping and source dtype belong to the model family. The shared loader has no
 default family or release. It returns the parsed config and admitted backbone;
 task head initialization remains a separate composition step.
 
+Reference runs with checkpoint code use
+`pretrained.stage_reference(model, destination, source, metadata_sha256)`.
+It copies the top-level Python, JSON and Jinja files into a new directory,
+checks the combined digest and verifies the original weights before linking
+them. The caller supplies both pins and loads the staged copy offline.
+The D1 audio and SkyCUA reference runs share this admission path.
+`tests/examples/test_turn_verify.py` covers modified and extra files.
+
 ## Causal SFT
 
 `sft.make_lfm2_5_step(cfg, inventory, optimizer, dtype=jnp.bfloat16)` binds the
