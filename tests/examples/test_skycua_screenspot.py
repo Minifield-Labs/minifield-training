@@ -31,6 +31,10 @@ def test_native_boxes() -> None:
         )
         == item
     )
+    edge = screenspot.admit(row, "desktop", "0" * 64, (20, 40))
+    assert edge.clipped and edge.record.box == (0.5, 0.5, 1, 1)
+    assert external.hit(edge, records.ACTIONS.index("click"), 1, 1)
+    assert not external.hit(edge, records.ACTIONS.index("click"), 1.01, 1)
     with pytest.raises(ValueError, match="outside"):
         screenspot.admit(row, "desktop", "0" * 64, (20, 20))
 

@@ -35,6 +35,7 @@ class Item:
     platform: str
     kind: str
     record: records.Record
+    clipped: bool
 
 
 def admit(
@@ -49,7 +50,9 @@ def admit(
         bottom += top
     elif fmt != "xyxy":
         raise ValueError("Unsupported ScreenSpot box")
-    if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+    clipped = right > width or bottom > height
+    right, bottom = min(right, width), min(bottom, height)
+    if not (0 <= left < right and 0 <= top < bottom):
         raise ValueError("Box outside the native frame")
     if platform not in _INDEX or row["data_type"] not in ("text", "icon"):
         raise ValueError("Unexpected ScreenSpot group")
@@ -73,7 +76,9 @@ def admit(
             },
         },
     )
-    return Item(row["img_filename"], platform, row["data_type"], record)
+    return Item(
+        row["img_filename"], platform, row["data_type"], record, clipped
+    )
 
 
 def open_archive(root: Path) -> zipfile.ZipFile:

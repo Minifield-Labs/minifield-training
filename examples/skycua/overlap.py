@@ -46,7 +46,15 @@ def audit(root: Path, workers: int) -> dict[str, object]:
     targets = {}
     spot = root / "screenspot"
     with screenspot.open_archive(spot) as archive:
-        for item in screenspot.questions(spot, archive):
+        items = screenspot.questions(spot, archive)
+        print(
+            "ANNOTATIONS",
+            len(items),
+            "clipped",
+            sum(t.clipped for t in items),
+            flush=True,
+        )
+        for item in items:
             record = item.record
             if record.image not in targets:
                 size = (

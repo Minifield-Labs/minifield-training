@@ -5,7 +5,10 @@ for evaluation only. It has 334 desktop, 501 mobile and 437 web requests.
 The [SkyCUA evaluator](https://github.com/Accio-org/SkyCUA/blob/41490cd327296e3fdfae4b166487cea679f2cfa6/tools/evaluate.py)
 uses the top-left corner, width and height unless the row specifies
 two opposite corners. Divide x by native width and y by native height.
-Include points on the boundary. Refusals on visible targets miss.
+Include points on the boundary. Some labels extend past the bottom or
+right edge. Intersect them with the visible frame and retain those rows
+in the total. This preserves the inclusive test for on-screen predictions.
+The `clipped` subset tracks these labels. Refusals on visible targets miss.
 
 ## Prepare the files
 

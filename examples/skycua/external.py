@@ -58,6 +58,8 @@ def _inputs(
 def groups(item: screenspot.Item, frame: dict[str, Any]) -> list[str]:
     """Retain the published set and report sensitivity to similar frames."""
     names = ["all", item.platform, item.kind, item.platform + "/" + item.kind]
+    if item.clipped:
+        names.append("clipped")
     if not frame["same_bytes"] and not frame["same_pixels"]:
         names.append("no_exact")
         if frame["thumbnail_rmse"] > 5:
