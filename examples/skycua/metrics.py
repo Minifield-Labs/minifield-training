@@ -68,8 +68,10 @@ class Report:
         self._sums[name] += float(scores.sum(dtype=np.float64))
         self._counts[name] += scores.size
 
-    def update(self, pred: types.HostBatch, labels: types.HostBatch) -> None:
-        """Score one batch of decoded decisions, skipping padding and masks."""
+    def update(
+        self, pred: types.HostBatch, labels: types.HostBatch
+    ) -> NDArray[np.bool_]:
+        """Score one batch and return complete per-row decision matches."""
         reproduced = self.update_grounding(pred, labels)
         valid = labels["valid"] > 0
         for name in ("key", "direction", "amount", "handoff", "flags"):
@@ -97,6 +99,7 @@ class Report:
         self._add("representable", possible[active])
         self._add("recorded_action", reproduced[active])
         self._add("supported_accuracy", reproduced[active & possible])
+        return reproduced
 
     def update_grounding(
         self, pred: types.HostBatch, labels: types.HostBatch

@@ -58,11 +58,34 @@ checkpoints to measure retention. Several splits reuse validation rows.
 
 `checkpoints.json` contains the recipe, revisions, step numbers and
 aggregate scores. Within each split, `all` covers every real row.
-`task` covers the Act prompts. `plan` covers rows with an extracted prior
-plan. These groups can overlap. The report also groups rows by orientation
-and reference operation.
+`task` covers the Act prompts. `lookup` covers Find prompts in later stages.
+`plan` covers rows with an extracted prior plan. The plan group can overlap
+other groups. The report also groups rows by orientation and reference
+operation. Each `MATRIX` log entry pairs each score with its denominator.
+The log omits scores with no observations.
 
-Two controls repeat grounding with the final weights. One replaces each
-RGB channel with 127. The other replaces each prompt with “Find the
-control.” Compare each control to the unmodified score to check whether
-both inputs affect grounding.
+Two controls repeat grounding with the final weights and original labels.
+One permutes the images. The other permutes the tokenized prompts. Each
+control sorts by screenshot digest within each orientation and rotates
+the rows by half the group. Every donor comes from a different screenshot.
+Both controls preserve the marginal distribution of the inputs.
+
+## Verify the restore and compare the original D1
+
+Use the complete final evaluation, the audit and the
+[reference](baseline.md) run that recorded screen counts.
+
+```sh
+python -m examples.skycua.compare --audit "$HOME/sky/assessment/checkpoints.json" \
+  --evaluation "$FULL_EVALUATION" --reference "$REFERENCE_JSON" \
+  --output "$HOME/sky/assessment/comparison.json"
+```
+
+The comparison checks every score and denominator in the original final
+evaluation against the restored policy. It verifies the model revision,
+dataset revision, grounding query fingerprint and per-screen counts.
+It then compares `action_and_target` for all 1,045 grounding queries.
+The 95% percentile interval uses 10,000 paired bootstrap draws of 263
+whole screenshots with replacement, seed 401. Each draw divides the
+difference in correct decisions by its total number of queries.
+This interval captures variation across screens in this validation set.

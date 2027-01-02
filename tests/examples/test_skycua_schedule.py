@@ -4,9 +4,12 @@ import collections
 import dataclasses
 import itertools
 
+import numpy as np
 import pytest
 
 from examples.skycua import audit
+from examples.skycua import compare
+from examples.skycua import metrics
 from examples.skycua import records
 from examples.skycua import schedule
 
@@ -120,8 +123,43 @@ def test_checkpoint_groups() -> None:
     masks = audit.slices(schedule.batches("handoff", rows, 3)[0])
     assert masks["all"].tolist() == [True, True, False]
     assert masks["op_click"].tolist() == [True, False, False]
+    assert masks["lookup"].tolist() == [True, False, False]
     assert (
         masks["plan"].tolist() == masks["task"].tolist() == [False, True, False]
     )
     assert masks["op_wait"].tolist() == [False, True, False]
     assert "landscape" in masks and "portrait" not in masks
+
+
+def test_control_preserves_inputs() -> None:
+    """A repeated screenshot must never swap with a different query on it."""
+    rows = _pool("grounding", 5)
+    rows[1] = dataclasses.replace(rows[1], image=rows[0].image)
+    rows += [dataclasses.replace(row, height=64) for row in rows[::2]]
+    donors = audit.mismatch(rows)
+    assert collections.Counter(donors) == collections.Counter(rows)
+    assert all(
+        a.image != b.image and a.height == b.height
+        for a, b in zip(rows, donors, strict=True)
+    )
+    with pytest.raises(ValueError, match="dominant"):
+        audit.mismatch(rows[:2])
+
+
+def test_paired_grounding_counts() -> None:
+    """Pair by screenshot across model batch orders and reject query drift."""
+    a, b, c = _pool("grounding", 3)
+    c = dataclasses.replace(c, image=a.image)
+    current, native = metrics.Screens(), metrics.Screens()
+    current.update([a, b], np.array([True, False]))
+    current.update([c], np.array([True]))
+    native.update([b, c, a], np.array([True, False, False]))
+    assert current.result()["counts"] == [2, 1]
+    result = compare.paired(current.result(), native.result())
+    assert result["screens"] == 2
+    assert result["delta"] == 1 / 3
+    assert result["ci95"] == [-1.0, 1.0]
+    with pytest.raises(ValueError, match="queries"):
+        compare.paired(current.result(), dict(native.result(), queries="other"))
+    with pytest.raises(ValueError, match="counts"):
+        compare.paired(current.result(), dict(native.result(), hits=[3, 0]))

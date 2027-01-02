@@ -71,6 +71,8 @@ Use the [native D1 comparison](baseline.md) to check projected features
 and score the original box API on the same grounding queries.
 [Compare each stage checkpoint](metrics.md#compare-checkpoints) on all
 validation splits to measure how much earlier skills change.
+[Verify the final checkpoint](metrics.md#verify-the-restore-and-compare-the-original-d1)
+and compare grounding decisions by screenshot.
 
 Sources: [SkyCUA-Data](https://huggingface.co/datasets/Accio-Lab/SkyCUA-Data)
 by Guo et al., [SkyCUA paper](https://arxiv.org/abs/2612.48821) and

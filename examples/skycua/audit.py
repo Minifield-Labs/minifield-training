@@ -38,6 +38,7 @@ def slices(step: schedule.Step) -> dict[str, NDArray[np.bool_]]:
         masks["task"] = actual & np.array(
             [r.prompt.startswith("Act (") for r in step.rows]
         )
+        masks["lookup"] = actual & ~masks["task"]
         masks["plan"] = actual & np.array([r.has_plan for r in step.rows])
     targets = np.array([r.action for r in step.rows])
     for code in np.unique(targets[actual]):
@@ -49,6 +50,7 @@ def _score(
     run: train.Run,
     phase: str,
     weights: dict[str, types.Parameters],
+    screens: metrics.Screens,
 ) -> dict[str, dict[str, dict[str, float | int]]]:
     reports: dict[str, Reports] = {
         name: collections.defaultdict(metrics.Report) for name in weights
@@ -65,23 +67,40 @@ def _score(
                     run.model.predict(params, run.base, encoded)
                 )
                 for group, mask in groups.items():
-                    reports[name][group].update(pred, dict(host, valid=mask))
+                    hits = reports[name][group].update(
+                        pred, dict(host, valid=mask)
+                    )
+                    if (
+                        phase == "grounding"
+                        and name == "collaboration"
+                        and group == "all"
+                    ):
+                        screens.update(
+                            step.rows[: step.valid], hits[: step.valid]
+                        )
     result = {}
     for name, rows in reports.items():
         result[name] = {k: v.result() for k, v in rows.items()}
-        for group in ("all", "task", "plan"):
+        for group in ("all", "task", "plan", "lookup"):
             if group in result[name]:
                 scores = result[name][group]
                 keys = (
-                    "action_accuracy_support",
+                    "action_and_target",
                     "action_accuracy",
                     "action_macro_recall",
                     "action_point_in_box",
                     "action_point_within_03",
                     "recorded_action",
+                    "supported_accuracy",
+                    "handoff_precision",
+                    "handoff_recall",
                     "absent_recall",
                 )
-                brief = {k: round(scores[k], 5) for k in keys}
+                brief = {
+                    k: [round(scores[k], 5), scores[k + "_support"]]
+                    for k in keys
+                    if scores[k + "_support"]
+                }
                 print(
                     "MATRIX",
                     name,
@@ -93,46 +112,64 @@ def _score(
     return result
 
 
+def mismatch(rows: list[records.Record]) -> list[records.Record]:
+    """Permute whole queries onto different screens of the same orientation."""
+    partners = rows.copy()
+    for portrait in (False, True):
+        order = sorted(
+            (
+                i
+                for i, row in enumerate(rows)
+                if (row.height > row.width) == portrait
+            ),
+            key=lambda i: rows[i].image,
+        )
+        split = len(order) // 2
+        for i, j in zip(order, order[split:] + order[:split], strict=True):
+            if rows[i].image == rows[j].image:
+                raise ValueError("Cannot permute the dominant screenshot")
+            partners[i] = rows[j]
+    return partners
+
+
 def _controls(
     run: train.Run, params: types.Parameters
 ) -> dict[str, dict[str, float | int]]:
-    """Measure the final grounding policy with either input removed."""
+    """Keep original labels while swapping real images or tokenized prompts."""
     rows = run.validation["grounding"]
     steps = schedule.batches("grounding", rows, run.recipe.batch_size)
+    donors = schedule.batches(
+        "grounding", mismatch(rows), run.recipe.batch_size
+    )
     reports = {
-        "gray_image": metrics.Report(),
-        "generic_prompt": metrics.Report(),
+        "other_image": metrics.Report(),
+        "other_prompt": metrics.Report(),
     }
-    ids = run.tokenizer.encode(
-        "Find the control.", add_special_tokens=False
-    ).ids
-    with contextlib.closing(run.stream(steps)) as inputs:
-        for host in inputs:
-            blank = run.encoder(
-                dict(host, pixels=np.full_like(host["pixels"], 127))
-            )
-            words = run.encoder(host)
-            words["ids"] = jax.device_put(
-                np.broadcast_to(
-                    np.pad(
-                        np.asarray(ids, np.int32),
-                        (0, run.recipe.length - len(ids)),
-                    ),
-                    host["ids"].shape,
-                )
-            )
-            words["lengths"] = jax.device_put(
-                np.full_like(host["lengths"], len(ids))
-            )
+    with (
+        contextlib.closing(run.stream(steps)) as inputs,
+        contextlib.closing(run.stream(donors)) as others,
+    ):
+        for host, donor in zip(inputs, others, strict=True):
             for name, observed in (
-                ("gray_image", blank),
-                ("generic_prompt", words),
+                ("other_image", dict(host, pixels=donor["pixels"])),
+                (
+                    "other_prompt",
+                    dict(host, ids=donor["ids"], lengths=donor["lengths"]),
+                ),
             ):
-                outputs = run.model.predict(params, run.base, observed)
+                outputs = run.model.predict(
+                    params, run.base, run.encoder(observed)
+                )
                 reports[name].update_grounding(jax.device_get(outputs), host)
     scores = {k: v.result() for k, v in reports.items()}
     for k, v in scores.items():
-        print("CONTROL", k, v["action_point_in_box"], flush=True)
+        print(
+            "CONTROL",
+            k,
+            v["action_point_in_box"],
+            v["predicted_absent"],
+            flush=True,
+        )
     return scores
 
 
@@ -163,15 +200,18 @@ def main() -> None:
         _, state = persist.restore(path, template, run.identity)
         weights[name] = state["params"]
         print("RESTORED", name, step, flush=True)
+    screens = metrics.Screens()
     report = {
         "commit": run.commit,
         "identity": run.identity,
         "steps": cursors,
         "scores": {
-            stage: _score(run, stage, weights) for stage in records.STAGES
+            stage: _score(run, stage, weights, screens)
+            for stage in records.STAGES
         },
         "controls": _controls(run, weights["collaboration"]),
     }
+    report["screens"] = screens.result()
     path = run.out / "checkpoints.json"
     files.write_json(path, report)
     if args.gcs:
