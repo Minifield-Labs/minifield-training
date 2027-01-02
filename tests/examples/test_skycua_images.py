@@ -4,6 +4,7 @@ from concurrent import futures
 import hashlib
 import io
 from pathlib import Path
+from unittest import mock
 import zipfile
 
 import numpy as np
@@ -59,3 +60,22 @@ def test_invalid_screen_references(tmp_path: Path) -> None:
             reader.load("../" + key)
         with pytest.raises(ValueError, match="SHA-256 mismatch"):
             reader.load(key)
+
+
+def test_orientations_share_one_archive(tmp_path: Path) -> None:
+    """A nested review holds one ZIP per stream across both orientations."""
+    data = io.BytesIO()
+    with Image.new("RGB", (4, 8)) as image:
+        image.save(data, format="PNG")
+    key = _store(tmp_path, data.getvalue())
+    with (
+        mock.patch.object(zipfile, "ZipFile", wraps=zipfile.ZipFile) as opened,
+        images.Images(tmp_path, 32, 64) as train,
+        images.Images(tmp_path, 32, 64) as review,
+    ):
+        for reader in (train, review):
+            wide = reader.load(key)
+            assert reader.load(key, portrait=True).shape == (64, 32, 3)
+            assert reader.load(key) is wide
+            assert wide.shape == (32, 64, 3)
+        assert opened.call_count == 2

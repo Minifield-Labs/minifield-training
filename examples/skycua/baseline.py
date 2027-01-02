@@ -1,7 +1,6 @@
 """Compare the released d1 box API on the SkyCUA grounding holdout."""
 
 import argparse
-import contextlib
 import importlib.metadata
 import os
 from pathlib import Path
@@ -107,16 +106,14 @@ def evaluate(
     screens = metrics.Screens()
     start = time.monotonic()
     count = 0
-    with contextlib.ExitStack() as stack:
-        readers = {
-            p: stack.enter_context(images.Images(data, h, w, max_open=256))
-            for p, h, w in ((False, 512, 768), (True, 768, 512))
-        }
+    with images.Images(
+        data, 512, 768, max_open=256, cache_bytes=256 << 20
+    ) as reader:
         for step in schedule.batches("grounding", rows, size):
             actual = step.rows[: step.valid]
             requests = []
             for row in actual:
-                rgb = readers[step.portrait].load(row.image)
+                rgb = reader.load(row.image, portrait=step.portrait)
                 questions = {
                     "target": {
                         "type": "box",

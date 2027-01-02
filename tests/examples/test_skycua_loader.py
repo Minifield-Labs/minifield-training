@@ -36,12 +36,9 @@ def _item(value: int) -> records.Record:
     )
 
 
-def _reader(height: int, width: int) -> mock.MagicMock:
-    reader = mock.MagicMock()
-    reader.__enter__.return_value.load.side_effect = lambda key: np.full(
-        (height, width, 3), int(key[0]), np.uint8
-    )
-    return reader
+def _load(key: str, *, portrait: bool) -> images.Pixels:
+    shape = (8, 4, 3) if portrait else (4, 8, 3)
+    return np.full(shape, int(key[0]), np.uint8)
 
 
 def test_bounded_load(tmp_path: Path) -> None:
@@ -56,16 +53,15 @@ def test_bounded_load(tmp_path: Path) -> None:
             read.append(i)
             yield steps[i % 2]
 
-    readers = [_reader(4, 8), _reader(8, 4)]
-    with mock.patch.object(images, "Images", side_effect=readers) as factory:
+    with mock.patch.object(images, "Images") as factory:
+        reader = factory.return_value
+        reader.__enter__.return_value.load.side_effect = _load
         batches = loader.stream(source(), tmp_path, tokenizer, 1, 4, 8, 2)
         with contextlib.closing(batches):
             first, last = next(batches), next(batches)
-        assert factory.call_args_list == [
-            mock.call(tmp_path, 4, 8, max_open=256),
-            mock.call(tmp_path, 8, 4, max_open=256),
-        ]
-    for reader in readers:
+        factory.assert_called_once_with(
+            tmp_path, 4, 8, max_open=256, cache_bytes=256 << 20
+        )
         reader.__exit__.assert_called_once()
     assert 2 <= len(read) <= 6
     assert first["pixels"].shape == (2, 4, 8, 3)
@@ -81,15 +77,12 @@ def test_bounded_load(tmp_path: Path) -> None:
 
 
 def test_load_error_closes_cache(tmp_path: Path) -> None:
-    """Surface a background decoding error and close both image readers."""
+    """Surface a background decoding error and close the image reader."""
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "1": 1}))
     steps = schedule.batches("grounding", [_item(1)], 1)
-    readers = [_reader(4, 8), _reader(8, 4)]
-    readers[0].__enter__.return_value.load.side_effect = ValueError("bad image")
-    with (
-        mock.patch.object(images, "Images", side_effect=readers),
-        pytest.raises(ValueError, match="bad image"),
-    ):
-        next(loader.stream(steps, tmp_path, tokenizer, 1, 4, 8, 1))
-    for reader in readers:
+    with mock.patch.object(images, "Images") as factory:
+        reader = factory.return_value
+        reader.__enter__.return_value.load.side_effect = ValueError("bad image")
+        with pytest.raises(ValueError, match="bad image"):
+            next(loader.stream(steps, tmp_path, tokenizer, 1, 4, 8, 1))
         reader.__exit__.assert_called_once()

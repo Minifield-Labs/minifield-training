@@ -1,8 +1,9 @@
-"""Prefetch ordered SkyCUA steps with a screenshot cache per orientation."""
+"""Prefetch ordered SkyCUA steps with one archive pool per stream."""
 
 from collections.abc import Generator, Iterable, Iterator
 from concurrent import futures
 import contextlib
+import functools
 from pathlib import Path
 
 import numpy as np
@@ -26,11 +27,10 @@ def stream(
 ) -> Generator[types.HostBatch, None, None]:
     """Return one host batch per step. Use contextlib.closing on early exit."""
     with contextlib.ExitStack() as stack:
-        landscape = stack.enter_context(
-            images.Images(root, height, width, max_open=256)
-        )
-        portrait = stack.enter_context(
-            images.Images(root, width, height, max_open=256)
+        reader = stack.enter_context(
+            images.Images(
+                root, height, width, max_open=256, cache_bytes=256 << 20
+            )
         )
         pool = futures.ThreadPoolExecutor(max_workers=workers)
         stack.callback(pool.shutdown, cancel_futures=True)
@@ -41,8 +41,8 @@ def stream(
             for step in steps:
                 if not 0 < step.valid <= len(step.rows):
                     raise ValueError("Invalid SkyCUA row count")
-                reader = portrait if step.portrait else landscape
-                pending = pool.map(reader.load, (r.image for r in step.rows))
+                load = functools.partial(reader.load, portrait=step.portrait)
+                pending = pool.map(load, (r.image for r in step.rows))
                 inputs = batch.pack(step.rows, tokenizer, length)
                 inputs["valid"] = np.arange(len(step.rows)) < step.valid
                 yield inputs, pending

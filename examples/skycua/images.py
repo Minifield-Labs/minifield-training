@@ -44,7 +44,7 @@ class Images:
         self._size = (width, height)
         self._capacity = cache_bytes // (3 * height * width)
         self._limit = max_open
-        self._images: collections.OrderedDict[str, Pixels] = (
+        self._images: collections.OrderedDict[tuple[str, bool], Pixels] = (
             collections.OrderedDict()
         )
         self._shards: collections.OrderedDict[str, zipfile.ZipFile] = (
@@ -83,27 +83,29 @@ class Images:
             raise ValueError(f"Oversized screenshot: {image}")
         return archive.open(info)
 
-    def load(self, image: str) -> Pixels:
+    def load(self, image: str, *, portrait: bool = False) -> Pixels:
         """Return an immutable uint8 [height, width, 3] array for a bare SHA."""
         if not re.fullmatch("[0-9a-f]{64}", image):
             raise ValueError("Expected a lowercase screenshot SHA-256")
+        key = (image, portrait)
         with self._lock:
             if self._closed:
                 raise ValueError("Image reader closed")
-            if image in self._images:
-                self._images.move_to_end(image)
-                return self._images[image]
+            if key in self._images:
+                self._images.move_to_end(key)
+                return self._images[key]
             member = self._open(image)
         with member:
             encoded = member.read()
         if hashlib.sha256(encoded).hexdigest() != image:
             raise ValueError(f"Screenshot SHA-256 mismatch: {image}")
         with Image.open(io.BytesIO(encoded)) as source:
-            pixels = resize(source, self._size)
+            width, height = self._size
+            pixels = resize(source, (height, width) if portrait else self._size)
         pixels.setflags(write=False)
         with self._lock:
             if self._capacity and not self._closed:
-                self._images[image] = pixels
+                self._images[key] = pixels
                 if len(self._images) > self._capacity:
                     self._images.popitem(last=False)
         return pixels
