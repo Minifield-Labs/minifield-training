@@ -37,6 +37,9 @@ Use `--resume /path/to/step-XXXXXXXX` to restart from a saved update.
 checkpoint to score all 4 validation files. Each stage has its own
 [report](metrics.md). Different stages can reuse validation rows.
 
+See [the second pass](continuation.md) for matched LoRA and full-weight
+training, checkpoint selection and retention measurements.
+
 ## Predict one decision
 
 Use a checkout with the [training dependencies](#train) and a directory
@@ -54,7 +57,8 @@ python -m examples.skycua.predict --model "$HOME/sky/model" \
 For a grounding query, use a prompt like `Find (web, portrait): Search box`.
 Use the [training format](records.md#what-d1-sees) for history and prior
 plans. The command reads a local screenshot and prints one JSON object.
-It requires only the base and adapter. It executes no UI actions.
+It loads the pinned base and the saved policy. For full-weight snapshots
+it uses the learned image and text weights. It executes no UI actions.
 
 The result contains every prediction head. Use the operation to select
 applicable fields from the [record contract](records.md#targets). For

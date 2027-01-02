@@ -1,0 +1,192 @@
+"""Continue the same SkyCUA checkpoint with low-rank or full-weight updates."""
+
+import argparse
+import dataclasses
+from pathlib import Path
+import random
+
+import jax
+import jax.numpy as jnp
+
+from examples.skycua import full
+from examples.skycua import learn
+from examples.skycua import persist
+from examples.skycua import retention
+from examples.skycua import schedule
+from examples.skycua import train
+from minifield_training.artifacts import files
+from minifield_training.core import json_io
+from minifield_training.kernels import types
+from minifield_training.optimizers import schedule as rates
+
+
+def shuffle(
+    steps: list[schedule.Step], size: int, seed: int
+) -> list[schedule.Step]:
+    """Reshuffle the first pass with its replay rows. Drop padding."""
+    rows = [r for s in steps for r in s.rows[: s.valid]]
+    random.Random(seed).shuffle(rows)
+    return schedule.batches("mixed", rows, size)
+
+
+class Continuation(train.Run):
+    """Compare two strategies on the same parent and observations."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        parent, self.policy = persist.adapter(args.parent)
+        recipe = learn.Recipe(**parent["recipe"])
+        super().__init__(args, recipe)
+        if (
+            json_io.digest(self.identity) != json_io.digest(parent)
+            or args.parent.name != f"step-{len(self.steps):08d}"
+        ):
+            raise ValueError("Expected the completed original curriculum")
+        self.recipe = dataclasses.replace(recipe, rate=args.rate)
+        self.steps = shuffle(self.steps, recipe.batch_size, args.seed)
+        count = len(self.steps)
+        self.model = learn.Learner(
+            self.model.cfg,
+            self.model.layout,
+            self.recipe,
+            count,
+            separate_heads=True,
+        )
+        self.review = retention.Review(self, self.model)
+        self.dense = (
+            full.Full(self.model, self.encoder) if args.mode == "full" else None
+        )
+        if not 0 < args.backbone_rate < 1 or not 0 <= args.until_step <= count:
+            raise ValueError("Invalid SFT rate or stop step")
+        curve = rates.WarmupCosine(round(count * 0.03), count)
+        self.scale = jax.jit(curve.factor)
+        self.identity.update(
+            recipe=dataclasses.asdict(self.recipe),
+            steps=count,
+            continuation={
+                "mode": args.mode,
+                "order_seed": args.seed,
+                "backbone_rate": args.backbone_rate if self.dense else None,
+                "schedule": dataclasses.asdict(curve) if self.dense else None,
+                "parent": json_io.digest_file(args.parent / "manifest.json"),
+            },
+        )
+        size = sum(
+            x.size
+            for k, x in self.policy.items()
+            if not (self.dense and learn.is_adapter(k))
+        )
+        if self.dense:
+            size += sum(
+                x.size for x in (self.encoder.weights | self.base).values()
+            )
+        print(
+            "CONTINUATION",
+            json_io.canonical(self.identity),
+            "trainable",
+            size,
+            flush=True,
+        )
+
+    def initialize(self) -> learn.State:
+        """Score the parent first and create fresh optimizer slots."""
+        self.evaluate(self.policy, 0, ())
+        policy = self.policy
+        self.policy = {}
+        if not self.dense:
+            return {"params": policy, "opt": self.model.tx.init(policy)}
+        if self.encoder.weights.keys() & self.base.keys():
+            raise ValueError("Overlapping language and image weights")
+        state = self.dense.initialize(self.encoder.weights | self.base, policy)
+        self.encoder.weights.clear()
+        self.base.clear()
+        return state
+
+    def advance(
+        self, state: learn.State, host: types.HostBatch, index: int
+    ) -> tuple[learn.State, types.DeviceBatch]:
+        """Give both arms the same AdamW schedule on the decision heads."""
+        if not self.dense:
+            return super().advance(state, host, index)
+        rate = (
+            self.scale(jnp.asarray(index, jnp.int32)) * self.args.backbone_rate
+        )
+        result, terms = self.dense.advance(state, host, index, rate)
+        return result, dict(terms, backbone_lr=rate)
+
+    def interval(self, cursor: int, last_save: float) -> tuple[bool, bool]:
+        """Checkpoint and measure the same early and quarter-pass milestones."""
+        del last_save
+        probe = cursor in (
+            500,
+            *(round(len(self.steps) * n / 4) for n in range(1, 4)),
+        )
+        return probe or cursor == len(self.steps), probe
+
+    def evaluate(
+        self,
+        params: types.Parameters,
+        step: int,
+        names: tuple[str, ...],
+        limit: int = 0,
+    ) -> None:
+        """Always score all validation rows and compare with the same parent."""
+        del names, limit
+        masters, policy = full.split(params)
+        if self.dense and step:
+            pixels, language = full.compute(masters)
+            encoder = learn.Encoder(self.encoder.tower, pixels)
+        else:
+            language, encoder = self.base, self.encoder
+        results = self.review.evaluate(step, encoder, language, policy)
+        if not step:
+            baseline = files.read_json(
+                self.args.audit.parent, self.args.audit.name
+            )
+            retention.verify(results, baseline)
+        report = {
+            "step": step,
+            "commit": self.commit,
+            "identity": self.identity,
+            "scores": results,
+        }
+        path = self.out / f"retention-{step:08d}.json"
+        if path.exists():
+            previous = files.read_json(self.out, path.name)
+            if previous["scores"] != results or json_io.digest(
+                previous["identity"]
+            ) != json_io.digest(self.identity):
+                raise ValueError(
+                    "Restored scores or experiment identity differ"
+                )
+        else:
+            files.write_json(path, report)
+        if self.args.gcs:
+            persist.upload_report(path, self.args.gcs)
+        stats = jax.devices()[0].memory_stats() or {}
+        print(
+            "REVIEWED",
+            step,
+            json_io.digest(results),
+            "peak_bytes",
+            stats.get("peak_bytes_in_use"),
+            flush=True,
+        )
+
+
+def main() -> None:
+    """Run one arm of the matched additional pass."""
+    parser = train.arguments(__doc__)
+    parser.add_argument("--mode", choices=("lora", "full"), required=True)
+    parser.add_argument("--parent", type=Path, required=True)
+    parser.add_argument("--audit", type=Path, required=True)
+    parser.add_argument("--rate", type=float, default=1e-5)
+    parser.add_argument("--backbone-rate", type=float, default=1e-6)
+    parser.add_argument("--seed", type=int, default=402)
+    args = parser.parse_args()
+    if jax.default_backend() != "tpu" or jax.device_count() != 1:
+        raise RuntimeError("Expected one TPU")
+    Continuation(args).train()
+
+
+if __name__ == "__main__":
+    main()

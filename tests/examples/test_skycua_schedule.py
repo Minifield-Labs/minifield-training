@@ -9,6 +9,7 @@ import pytest
 
 from examples.skycua import audit
 from examples.skycua import compare
+from examples.skycua import continuation
 from examples.skycua import metrics
 from examples.skycua import records
 from examples.skycua import schedule
@@ -74,6 +75,18 @@ def test_curriculum_and_resume() -> None:
                 "action": 4,
                 "handoff": 6,
             }
+
+
+def test_mixed_replay_preserves_multiplicity() -> None:
+    """Drop orientation padding and preserve every actual rehearsal row."""
+    stages = {"grounding": _pool("grounding", 3), "action": _pool("action", 40)}
+    first = schedule.build(stages, 8, 401)
+    mixed = continuation.shuffle(first, 8, 402)
+    assert mixed == continuation.shuffle(first, 8, 402)
+    prompts = [r.prompt for step in mixed for r in step.rows[: step.valid]]
+    original = [r.prompt for step in first for r in step.rows[: step.valid]]
+    assert len(prompts) == 48 and prompts != original
+    assert collections.Counter(prompts) == collections.Counter(original)
 
 
 def test_small_pool_and_validation_order() -> None:

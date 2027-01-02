@@ -1,0 +1,279 @@
+"""Paired decision quality and drift against the first-pass policy."""
+
+import argparse
+import collections
+import contextlib
+import dataclasses
+from pathlib import Path
+
+import jax
+import numpy as np
+from numpy.typing import NDArray
+
+from examples.skycua import audit
+from examples.skycua import compare
+from examples.skycua import learn
+from examples.skycua import metrics
+from examples.skycua import objective
+from examples.skycua import records
+from examples.skycua import schedule
+from examples.skycua import train
+from minifield_training.artifacts import files
+from minifield_training.core import json_io
+from minifield_training.kernels import types
+
+
+@dataclasses.dataclass(frozen=True)
+class Decisions:
+    """Per-row log action probabilities and complete decision outcomes."""
+
+    logp: NDArray[np.float64]
+    correct: NDArray[np.bool_]
+    point: NDArray[np.float32]
+
+
+@dataclasses.dataclass
+class Change:
+    """Match individual wins and regressions on the fixed validation order."""
+
+    total: int = 0
+    lost: int = 0
+    gained: int = 0
+    changed: int = 0
+    divergence: float = 0.0
+    displacement: float = 0.0
+    points: int = 0
+    actions: collections.Counter[int] = dataclasses.field(
+        default_factory=collections.Counter
+    )
+
+    def update(
+        self, old: Decisions, new: Decisions, mask: NDArray[np.bool_]
+    ) -> None:
+        """Measure model drift only on actual members of this group."""
+        self.total += int(mask.sum())
+        self.lost += int(np.count_nonzero(mask & old.correct & ~new.correct))
+        self.gained += int(np.count_nonzero(mask & ~old.correct & new.correct))
+        p, q = old.logp[mask], new.logp[mask]
+        self.changed += int(np.count_nonzero(p.argmax(1) != q.argmax(1)))
+        self.divergence += float(np.sum(np.exp(p) * (p - q)))
+        self.actions.update(q.argmax(1).tolist())
+        spatial = mask & (old.point[:, 0] >= 0)
+        self.points += int(spatial.sum())
+        self.displacement += float(
+            np.linalg.norm(
+                new.point[spatial] - old.point[spatial], axis=1
+            ).sum()
+        )
+
+    def result(self) -> dict[str, float | int]:
+        """Report counts plus the forward KL divergence in nats per decision."""
+        if not self.total:
+            raise ValueError("No observations in comparison")
+        return {
+            "rows": self.total,
+            "lost": self.lost,
+            "gained": self.gained,
+            "top_operation_share": max(self.actions.values()) / self.total,
+            "points": self.points,
+            "mean_point_shift": self.displacement / max(self.points, 1),
+            "changed_operation": self.changed,
+            "mean_kl": self.divergence / self.total,
+        }
+
+
+class Review:
+    """Keep one fixed compact baseline and never feed it to training."""
+
+    def __init__(self, run: train.Run, learner: learn.Learner) -> None:
+        self.run = run
+        self.learner = learner
+        self.parent: dict[tuple[str, int], Decisions] = {}
+        self.classify = jax.jit(self._classify)
+
+    def _classify(
+        self,
+        policy: types.Parameters,
+        language: types.Parameters,
+        inputs: types.DeviceBatch,
+    ) -> types.DeviceBatch:
+        scores = self.learner.scores(policy, language, inputs)
+        return {
+            **objective.decode(scores, inputs["grid"]),
+            "logp": jax.nn.log_softmax(scores["action"]),
+        }
+
+    def stage(
+        self,
+        phase: str,
+        encoder: learn.Encoder,
+        language: types.Parameters,
+        policy: types.Parameters,
+    ) -> dict[str, dict[str, object]]:
+        """Score the whole split. Keep Act and Find groups separate."""
+        batches = schedule.batches(
+            phase, self.run.validation[phase], self.run.recipe.batch_size
+        )
+        reports = collections.defaultdict[str, metrics.Report](metrics.Report)
+        changes = collections.defaultdict[str, Change](Change)
+        screens = collections.defaultdict[str, metrics.Screens](metrics.Screens)
+        with contextlib.closing(self.run.stream(batches)) as inputs:
+            for index, (step, host) in enumerate(
+                zip(batches, inputs, strict=True)
+            ):
+                predictions = jax.device_get(
+                    self.classify(policy, language, encoder(host))
+                )
+                logp = np.asarray(predictions["logp"], np.float64)
+                if not np.isfinite(logp).all():
+                    raise FloatingPointError("Invalid operation distribution")
+                groups = audit.slices(step)
+                hits = reports["all"].update(predictions, host)
+                point = np.where(
+                    host["point"] >= 0, predictions["point"], -1.0
+                ).astype(np.float32)
+                if not np.isfinite(point).all():
+                    raise FloatingPointError("Invalid predicted point")
+                current = Decisions(logp, hits, point)
+                original = self.parent.setdefault((phase, index), current)
+                for group, mask in groups.items():
+                    if group != "all":
+                        reports[group].update(
+                            predictions, dict(host, valid=mask)
+                        )
+                    changes[group].update(original, current, mask)
+                    if group in ("all", "task", "plan"):
+                        screens[group].update(
+                            [step.rows[i] for i in np.flatnonzero(mask)],
+                            hits[mask],
+                        )
+        return {
+            group: {
+                "metrics": report.result(),
+                "drift": changes[group].result(),
+                **(
+                    {"screens": screens[group].result()}
+                    if group in screens
+                    else {}
+                ),
+            }
+            for group, report in reports.items()
+        }
+
+    def evaluate(
+        self,
+        step: int,
+        encoder: learn.Encoder,
+        language: types.Parameters,
+        policy: types.Parameters,
+    ) -> dict[str, object]:
+        """Measure each checkpoint against the same initial decisions."""
+        results: dict[str, object] = {}
+        for phase in records.STAGES:
+            splits = self.stage(phase, encoder, language, policy)
+            results[phase] = splits
+            name = "task" if "task" in splits else "all"
+            group = splits[name]
+            scores = json_io.object_map(group["metrics"])
+            brief = {
+                key: scores[key]
+                for key in (
+                    "recorded_action",
+                    "action_macro_recall",
+                    "action_accuracy",
+                    "action_and_target",
+                )
+            }
+            print(
+                "RETENTION",
+                step,
+                phase,
+                name,
+                json_io.canonical({"drift": group["drift"], **brief}),
+                flush=True,
+            )
+        return results
+
+
+def verify(results: dict[str, object], audit_report: dict[str, object]) -> None:
+    """Block any update if the parent fails the independent checkpoint audit."""
+    scores = json_io.object_map(audit_report["scores"])
+    for phase in records.STAGES:
+        original = json_io.object_map(scores[phase])["collaboration"]
+        current = json_io.object_map(results[phase])
+        measured = {
+            k: json_io.object_map(v)["metrics"] for k, v in current.items()
+        }
+        if original != measured:
+            raise ValueError(f"Parent scores differ for {phase}")
+    grounding = json_io.object_map(results["grounding"])
+    if (
+        json_io.object_map(grounding["all"])["screens"]
+        != audit_report["screens"]
+    ):
+        raise ValueError("Parent grounding decisions differ by screen")
+
+
+def _match(report: dict[str, object], mode: str) -> str:
+    identity = json_io.object_map(report["identity"]).copy()
+    spec = json_io.object_map(identity.pop("continuation"))
+    if spec["mode"] != mode:
+        raise ValueError(f"Expected {mode} results")
+    return json_io.digest([identity, spec["order_seed"], spec["parent"]])
+
+
+def paired(
+    parent: dict[str, object],
+    control: dict[str, object],
+    candidate: dict[str, object],
+) -> dict[str, object]:
+    """Compare corresponding decisions, preserving screenshot clusters."""
+    if (
+        parent["step"] != 0
+        or candidate["step"] != control["step"]
+        or not candidate["step"]
+    ):
+        raise ValueError("Expected step zero and two matched checkpoints")
+    if _match(parent, "full") != _match(candidate, "full") or _match(
+        candidate, "full"
+    ) != _match(control, "lora"):
+        raise ValueError("Different parent, order or training settings")
+    reports = {}
+    for stage in records.STAGES:
+        base, low, dense = (
+            json_io.object_map(json_io.object_map(r["scores"])[stage])
+            for r in (parent, control, candidate)
+        )
+        for group in ("all", "task", "plan"):
+            if group not in base:
+                continue
+            ref, adapter, trained = (
+                json_io.object_map(json_io.object_map(part[group])["screens"])
+                for part in (base, low, dense)
+            )
+            reports[f"{stage}/{group}"] = {
+                "full_parent": compare.paired(trained, ref),
+                "control_parent": compare.paired(adapter, ref),
+                "full_control": compare.paired(trained, adapter),
+            }
+    return {"step": candidate["step"], "comparisons": reports}
+
+
+def main() -> None:
+    """Report complete-decision changes in a matched continuation."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    for role in ("parent", "control", "candidate", "output"):
+        parser.add_argument("--" + role, type=Path, required=True)
+    args = parser.parse_args()
+    reports = [
+        files.read_json(p.parent, p.name)
+        for p in (args.parent, args.control, args.candidate)
+    ]
+    comparison = paired(*reports)
+    files.write_json(args.output, comparison)
+    for group, values in json_io.object_map(comparison["comparisons"]).items():
+        print("PAIRED", group, json_io.canonical(values))
+
+
+if __name__ == "__main__":
+    main()

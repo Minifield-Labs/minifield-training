@@ -73,7 +73,7 @@ def _inspect(directory: Path, *, adapter_only: bool = False) -> dict[str, Any]:
 
 
 def adapter(directory: Path) -> tuple[dict[str, Any], types.Parameters]:
-    """Verify the manifest and read just the adapter and decision heads."""
+    """Load the verified policy weights without the optimizer state."""
     manifest = _inspect(directory, adapter_only=True)
     with safe_open(
         directory / _PARAMS, framework="flax", backend="pread"

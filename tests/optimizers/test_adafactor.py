@@ -20,6 +20,22 @@ def test_stochastic_round_has_unbiased_sub_ulp_updates() -> None:
         assert abs(host.mean() - (1 + 1 / 512)) < 0.0001
 
 
+def test_fp32_mode_preserves_small_steps() -> None:
+    """A tiny dense update moves a master even when BF16 rounds to one."""
+    state = adafactor.initialize({"w": jnp.ones((2,), jnp.float32)}, fp32=True)
+    step = jnp.asarray(2.0**-20)
+    state = adafactor.advance(
+        state, {"w": jnp.array([-3.0, 2.0], jnp.bfloat16)}, 0, step, 10
+    )
+    np.testing.assert_array_equal(
+        state.params["w"], [1 + 2.0**-20, 1 - 2.0**-20]
+    )
+    assert state.params["w"].dtype == jnp.float32
+    np.testing.assert_array_equal(
+        state.params["w"].astype(jnp.bfloat16), [1, 1]
+    )
+
+
 def test_rounding_uses_independent_blocks() -> None:
     """Large leaves should use independent RNG streams across blocks."""
     x = jnp.full((2, 1 << 20), 1 + 1 / 256, dtype=jnp.float32)

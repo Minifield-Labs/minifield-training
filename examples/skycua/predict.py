@@ -10,6 +10,7 @@ from PIL import Image
 from tokenizers import Tokenizer  # type: ignore[import-untyped]
 
 from examples.skycua import batch
+from examples.skycua import full
 from examples.skycua import images
 from examples.skycua import learn
 from examples.skycua import persist
@@ -44,7 +45,8 @@ def predict(
     model: Path, snapshot: Path, image: Image.Image, prompt: str
 ) -> dict[str, object]:
     """Return all parallel head values from one label-free forward pass."""
-    identity, params = persist.adapter(snapshot)
+    identity, weights = persist.adapter(snapshot)
+    masters, params = full.split(weights)
     if identity["version"] != 1 or identity["base"] != pretrained.BASE.revision:
         raise ValueError("Expected a SkyCUA adapter for the pinned D1 revision")
     recipe = learn.Recipe(**identity["recipe"])
@@ -57,6 +59,13 @@ def predict(
     )
     tower = vision.Config()
     pixels, base = policy.load(model, tower)
+    if identity.get("continuation", {}).get("mode") == "full":
+        types.validate_parameter_masters(
+            masters, {k: v.shape for k, v in (pixels | base).items()}
+        )
+        pixels, base = full.compute(masters)
+    elif masters:
+        raise ValueError("Unexpected backbone in an adapter snapshot")
     tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
     tokenizer.no_padding()
     tokenizer.no_truncation()

@@ -1,0 +1,80 @@
+# Matched SkyCUA continuation
+
+Start both arms from the same completed curriculum checkpoint. Use the
+[checkpoint audit](metrics.md#compare-checkpoints) as the independent
+reference. Keep the [original split and targets](records.md).
+
+## Run
+
+On the [training VM](README.md#train), set `PARENT` to the original
+`step-XXXXXXXX` directory and `AUDIT` to its `checkpoints.json`.
+Use a new output directory and private storage prefix for each arm.
+Set `STOP_AT` to the Unix time for the last permitted update.
+
+```sh
+for mode in full lora; do
+  python -u -m examples.skycua.continuation --mode "$mode" \
+    --root "$HOME/sky" --parent "$PARENT" --audit "$AUDIT" \
+    --output "$HOME/sky/$mode" --gcs "$DESTINATION/$mode" \
+    --stop-at "$STOP_AT" || break
+done
+```
+
+Use `--resume` with a complete snapshot from the same arm. The trainer
+rebuilds its reference before restoring optimizer moments and the cursor.
+Use `--evaluate-only` with `--resume` to check a restored snapshot.
+Reuse the output directory to compare with the original scores.
+
+Both arms shuffle all 238,394 first-pass observations with seed 402.
+This includes replay and excludes padding. Batch size stays at 8. Both
+runs reset the optimizer and train the same decision heads. The heads
+use AdamW, gradient norm clipping at 1 and a peak rate of 0.00001.
+Warm up for 300 updates and decay to one quarter with a cosine schedule.
+
+- `lora` continues the rank 32 text factors with the same AdamW settings.
+  The factors and heads have independent clipping groups.
+- `full` keeps the original factors active and fixed. It trains all
+  language weights, the image tower and merger. The unchanged low-rank
+  residual preserves the initial function without a BF16 merge.
+  Adafactor uses FP32 master weights and second moments. It warms up
+  over 3% of the pass to 0.000001 and decays to one tenth.
+
+The full pass uses BF16 forward weights. It differentiates the language
+stack and heads first. The image backward pass recomputes the encoder
+with the gradient of its projected tokens. This bounds activation memory.
+The audio components stay outside both runs.
+
+## Retention
+
+Both arms score the parent before training. Each group must reproduce the
+original audit. The trainer saves weights and optimizer state at update
+500 and every quarter pass. It scores all validation splits at these
+milestones. An explicit stop saves a resumable checkpoint.
+
+Use the final common update, or the same earlier checkpoint for both
+arms. Set `STEP` to the 8-digit cursor.
+
+```sh
+python -m examples.skycua.retention \
+  --parent "$HOME/sky/full/retention-00000000.json" \
+  --control "$HOME/sky/lora/retention-$STEP.json" \
+  --candidate "$HOME/sky/full/retention-$STEP.json" \
+  --output "$HOME/sky/comparison-$STEP.json"
+```
+
+Score [complete decisions](metrics.md) separately on grounding and
+each later stage's Act prompts. Report plan rows separately. The
+validation splits overlap. Keep them separate.
+
+Each report counts gains and losses against the parent on identical
+rows. It records operation flips, the most frequent predicted operation's
+share and the mean forward KL from the parent distribution in nats.
+The mean change in the predicted start point uses normalized screen
+coordinates on rows with labeled points. Per-operation groups reveal
+rare regressions. The routing proxy has separate scores.
+
+The paired comparison resamples whole screenshots 10,000 times. It
+reports the difference in complete decisions and a 95% interval.
+Compare full updates with the second LoRA pass to measure the gain
+from the two training recipes at equal exposure. The optimizers differ.
+These scores measure single decisions on the SkyCUA validation splits.
